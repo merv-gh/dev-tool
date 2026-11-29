@@ -1144,6 +1144,10 @@ var require_config = __commonJS({
         author: c.author || null
       };
     }
+    function getGrafana() {
+      const g = resolved("grafana");
+      return { ...g, url: process.env.DT_GRAFANA_URL || g.url || "", publicUrl: process.env.DT_GRAFANA_PUBLIC_URL || g.publicUrl || "", token: process.env.DT_GRAFANA_TOKEN || g.token || "", user: process.env.DT_GRAFANA_USER || g.user || "admin", password: process.env.DT_GRAFANA_PASSWORD || g.password || "", orgId: g.orgId || 1, gcx: process.env.DT_GCX || g.gcx || "gcx", timeoutMs: Math.min(12e4, Math.max(1e3, g.timeoutMs || 3e4)), embed: process.env.DT_GRAFANA_EMBED ? process.env.DT_GRAFANA_EMBED === "true" : g.embed === true };
+    }
     module2.exports = {
       ROOT,
       HOME,
@@ -1153,6 +1157,7 @@ var require_config = __commonJS({
       ENVS_FILE,
       PATHS,
       NEVER_PUSH,
+      getGrafana,
       envNames: envNames2,
       getEnv: getEnv2,
       getPersonal,
@@ -1182,6 +1187,17 @@ var require_config = __commonJS({
   }
 });
 
+// lib/redaction-context.js
+var require_redaction_context = __commonJS({
+  "lib/redaction-context.js"(exports2, module2) {
+    var { AsyncLocalStorage } = require("node:async_hooks");
+    var scope = new AsyncLocalStorage();
+    var current = () => scope.getStore() || [];
+    var run = (values, fn) => scope.run([...new Set([...current(), ...values].filter((v) => typeof v === "string" && v))], fn);
+    module2.exports = { current, run };
+  }
+});
+
 // lib/redact.js
 var require_redact = __commonJS({
   "lib/redact.js"(exports2, module2) {
@@ -1208,6 +1224,7 @@ var require_redact = __commonJS({
     }
     function clean(value, { known = [] } = {}) {
       const secrets = new Set([...known, ...values(value)].filter((v) => typeof v === "string" && v.length >= 4));
+      for (const value2 of require_redaction_context().current()) if (typeof value2 === "string" && value2) secrets.add(value2);
       try {
         const C = require_config();
         for (const [key, v] of Object.entries({ ...C.parseEnvFile(C.SECRETS_FILE), ...C.parseEnvFile(require("path").join(C.HOME, ".env.personal")) })) if (sensitive(key) && v.length >= 4) secrets.add(v);
@@ -18248,7 +18265,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "2d489287b84d331554dd0375077baa25d580e778a62857c037206618d6133abf",
+      sourceDigest: "eafe5263a7d7e866e9036233c48714c7ffb50289e67b66bd26fdce4e77107ec2",
       machines: [
         {
           id: "IO.atomic-file",
@@ -19722,7 +19739,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/tools.js",
-              line: 1053,
+              line: 1055,
               snippet: "const activation=require('./state-machine').create(require('./lifecycles').registry,prior?'active':'missing');"
             }
           ],
@@ -23200,6 +23217,11 @@ var require_self_model_catalog = __commonJS({
             snippet: "const ciWait = define('SM81.ci-wait', 'checking', { checking: ['sleeping','complete','pending','cancelled','failed'], sleeping: ['checking','pending','cancelled','failed'], complete: [], pending: [], cancelled: [], failed: [] }, ['complete','pending','cancelled','failed']);\nconst uiPageRun = define('UI-page.run', 'ready', { ready: ['reading'], reading: ['composing','cancelled','failed'], composing: ['retaining','cancelled','failed'], retaining: ['done','cancelled','failed'], done: [], cancelled: [], failed: [] }, ['done','cancelled','failed']);\nconst mappingRead = define('Mapping-debugger.read', 'running', { running: ['done','error','cancelled'], done: [], error: [], cancelled: [] }, ['done','error','cancelled']);\nmodule.exports = { mappingRead, uiPageRun, ciWait, projectContextPublication, diagnosticStore, bundle, configMigration, starter, docsRefresh, compiler, execution, job, admission, worker, session, sandbox, cell, settlement, process, span, networkAdmission, runnerRequest, circuit, store, storeClose, writer, config, registry, transaction, scratch, template, lease, leaseReset, publication, edgeSnapshot, catalogWriter, descriptor, handshake, fixture, scenario, collection, semantic, sftp, sftpOperation, control, archive, archiveRemoval, contextArchive, context, captureCall, pit, identity, mcp, effects, action, quietWindow, semanticPublication, knowledgeRefresh, observation, preparation, mavenPrepare, deepQuery, adapter, capture, scenarioState, script, retry, gitFetch, workspacePush, refresh, passport, realm, http, migration, testInvocation, testProof, generatedResource, searchBackend, passportEdit, mapEdit, architectureEdit, definition, apiReplay, browserLease, result, sourceSpan, reportFile, markup, traversal, enumeration };\n"
           },
           consumers: [
+            {
+              file: "lib/investigations.js",
+              line: 54,
+              snippet: "const key=crypto.randomBytes(12).toString('hex'),indexRows=index().list();if(indexRows.filter(r=>r.kind==='run').length>=200||indexRows.reduce((n,r)=>n+(r.bytes||0),0)>256*1048576)throw bad('Recording budget reached; remove old owned state before running');const record={key:'run-'+key,id:r.id,run:key,kind:'run',revision:r.revision,definition:d,params:require('./redact').clean(params),at:new Date()"
+            },
             {
               file: "lib/ui-pages.js",
               line: 62,
@@ -81290,7 +81312,7 @@ var require_api_client = __commonJS({
     }
     function normalize(entry, source = {}, { resolve: resolve2 = R().resolve } = {}) {
       if (!entry || typeof entry !== "object") throw new Error("exchange must be an object");
-      const ctx = { params: {}, redactions: [], gaps: [], secrets: /* @__PURE__ */ new Set() };
+      const ctx = { params: {}, redactions: [], gaps: [], secrets: new Set(require_redaction_context().current()) };
       const req = entry.request || entry, res = entry.response || {};
       const requestHeaders = headers(req.headers), responseHeaders = headers(res.headers);
       const method = String(req.method || "GET").toUpperCase();
@@ -82507,6 +82529,1244 @@ var require_tools_named_views = __commonJS({
       { name: "named_view", group: "views", origin: "built-in", strictInput: true, logArgs: ["action", "slug", "scope"], description: "Name a /show view with a human-readable slug. Shared page definitions by default; admins publish. Retained result aliases default private to this principal/chat; publishing their data requires scope=shared and share=true, returning an explicit capability URL. Saving/opening never runs sources or actions. Compare expected_revision before replacing a name; revisionUrl and original immutable result links remain valid.", input: { action: { type: "string", enum: ["save", "get", "list"] }, name: { type: "string", maxLength: 160 }, slug: { type: "string", maxLength: 80 }, scope: { type: "string", enum: ["private", "shared"] }, revision: { type: "string" }, expected_revision: { type: ["string", "null"] }, target: { type: "object", additionalProperties: true, description: '{type:"page",id,scope?,revision?} or {type:"result",id}. Page targets pin an immutable definition revision.' }, share: { type: "boolean", default: false }, q: { type: "string" } }, required: ["action"], run: (a) => require_named_views().tool(a) },
       { name: "ui_event", group: "views", origin: "built-in", strictInput: true, logArgs: ["action", "channel", "type"], description: "Scoped UI/backend event bus. Emit only signals in the current principal/chat; no event executes an API request or refresh. Read bounded events after an opaque reconnect cursor; expired cursors return reset=true. ui.* event names are reserved for backend lifecycle signals.", input: { action: { type: "string", enum: ["publish", "read"] }, channel: { type: "string" }, type: { type: "string" }, data: { type: "object", additionalProperties: true }, after: { type: "string" } }, required: ["action", "channel"], run: (a) => require_ui_events().tool(a) }
     ];
+  }
+});
+
+// lib/grafana-example.js
+var require_grafana_example = __commonJS({
+  "lib/grafana-example.js"(exports2, module2) {
+    function dashboard(a = {}) {
+      const G = require_grafana(), config = require_config(), env = a.env || config.envNames()[0];
+      require_access().checkEnv(env);
+      const dt = G.url(a.dtUrl || "http://dt:4000"), browser = G.url(a.dtPublicUrl || config.getServer().publicUrl), datasource = { type: "yesoreyeram-infinity-datasource", uid: a.datasourceUid || "dev-tool-json" };
+      const target = (kind, columns) => ({ refId: "A", type: "json", source: "url", parser: "backend", format: "table", url: dt + "/api/grafana/data/" + kind + (kind === "health" ? "?env=" + encodeURIComponent(env) : ""), root_selector: "rows", columns: columns.map(([selector, type]) => ({ selector, text: selector, type })), url_options: { method: "GET" } });
+      const common = { datasource, fieldConfig: { defaults: { custom: { align: "auto" }, color: { mode: "thresholds" }, thresholds: { mode: "absolute", steps: [{ color: "green", value: null }, { color: "red", value: 1 }] } }, overrides: [] } };
+      return { uid: G.uid(a.uid || "dt-services"), title: a.title || "Services and API explorer", schemaVersion: 39, version: 0, editable: true, tags: ["dev-tool", "example"], refresh: "30s", timezone: "browser", time: { from: "now-1h", to: "now" }, links: [{ title: "SQL notebooks", url: browser + "/notebooks", targetBlank: true }, { title: "API explorer", url: browser + "/api-client", targetBlank: true }, { title: "Environment health", url: browser + "/dash?env=" + encodeURIComponent(env), targetBlank: true }], panels: [
+        { id: 1, type: "text", title: "Investigate", gridPos: { x: 0, y: 0, w: 24, h: 3 }, options: { mode: "markdown", content: "[Open API explorer](" + browser + "/api-client) \xB7 [Open environment health](" + browser + "/dash?env=" + encodeURIComponent(env) + ")\n\nLive service health and observed API routes. Select a route below, then use the API explorer to prepare and explicitly send requests. No request executes when this dashboard opens." } },
+        { ...common, id: 2, type: "stat", title: "Service instances passing", gridPos: { x: 0, y: 3, w: 8, h: 5 }, targets: [target("health", [["service", "string"], ["passing", "number"]])], options: { reduceOptions: { calcs: ["sum"], fields: "passing", values: false }, colorMode: "value", graphMode: "none", textMode: "value_and_name" } },
+        { ...common, id: 3, type: "stat", title: "Critical checks", gridPos: { x: 8, y: 3, w: 8, h: 5 }, targets: [target("health", [["critical", "number"]])], options: { reduceOptions: { calcs: ["sum"], fields: "critical", values: false }, colorMode: "background", graphMode: "none" } },
+        { ...common, id: 4, type: "stat", title: "Known API routes", gridPos: { x: 16, y: 3, w: 8, h: 5 }, targets: [target("routes", [["path", "string"]])], options: { reduceOptions: { calcs: ["count"], fields: "path", values: false }, graphMode: "none", colorMode: "none" } },
+        { ...common, id: 5, type: "table", title: "Service health", gridPos: { x: 0, y: 8, w: 24, h: 10 }, targets: [target("health", [["service", "string"], ["status", "string"], ["passing", "number"], ["warning", "number"], ["critical", "number"], ["failing", "string"]])], fieldConfig: { defaults: { custom: { filterable: true }, links: [{ title: "Open API explorer", url: browser + "/api-client", targetBlank: true }], actions: [{ title: "Check dt availability", type: "fetch", confirmation: "Run the read-only dt health check?", fetch: { url: browser + "/health", method: "GET", headers: [], queryParams: [] } }] }, overrides: [{ matcher: { id: "byName", options: "status" }, properties: [{ id: "custom.cellOptions", value: { type: "color-text" } }, { id: "mappings", value: [{ type: "value", options: { healthy: { text: "Healthy", color: "green" }, degraded: { text: "Degraded", color: "orange" }, down: { text: "Down", color: "red" } } }] }] }] }, options: { showHeader: true, cellHeight: "sm", footer: { show: false } } },
+        { ...common, id: 6, type: "table", title: "API explorer \u2014 observed and declared routes", gridPos: { x: 0, y: 18, w: 24, h: 12 }, targets: [target("routes", [["service", "string"], ["method", "string"], ["path", "string"], ["seen", "number"], ["statuses", "string"], ["handler", "string"]])], fieldConfig: { defaults: { custom: { filterable: true }, links: [{ title: "Prepare a request in API explorer", url: browser + "/api-client", targetBlank: true }] }, overrides: [] }, options: { showHeader: true, cellHeight: "sm" } }
+      ] };
+    }
+    module2.exports = { dashboard };
+  }
+});
+
+// lib/grafana.js
+var require_grafana = __commonJS({
+  "lib/grafana.js"(exports2, module2) {
+    var fs3 = require("node:fs");
+    var os = require("node:os");
+    var path3 = require("node:path");
+    var { spawn } = require("node:child_process");
+    var A = () => require_access();
+    var C = () => require_config().getGrafana();
+    function url(value) {
+      const u = new URL(value);
+      if (!["http:", "https:"].includes(u.protocol) || u.username || u.password || u.search || u.hash) throw Error("Grafana URL must be HTTP(S), without credentials, query or fragment");
+      return u.href.replace(/\/$/, "");
+    }
+    function uid(value) {
+      if (typeof value !== "string" || !/^[-a-zA-Z0-9_]{1,40}$/.test(value)) throw Error("Grafana uid must contain 1\u201340 letters, digits, _ or -");
+      return value;
+    }
+    function redact(value, c = C()) {
+      let text = String(value);
+      for (const secret of [c.token, c.password].filter(Boolean)) text = text.split(secret).join("[redacted]");
+      return text;
+    }
+    async function api(resource, { method = "GET", body } = {}) {
+      const c = C();
+      if (!c.url) throw Error("Configure grafana.url (or DT_GRAFANA_URL) first");
+      const server = url(c.url);
+      if (!/^\/api\/(?:health$|search\?|dashboards\/(?:db$|uid\/[-\w]+$)|datasources(?:$|\/uid\/[-\w]+$)|ds\/query$|folders(?:$|\/[-\w]+$))/.test(resource)) throw Error("Unsupported Grafana resource");
+      if (!["GET", "POST", "PUT", "DELETE"].includes(method)) throw Error("Unsupported Grafana method");
+      if (method !== "GET" && resource !== "/api/ds/query") A().requireAdmin();
+      const dir = fs3.mkdtempSync(path3.join(os.tmpdir(), "dt-gcx-"));
+      const file = path3.join(dir, "config.json");
+      const grafana = { server, "org-id": c.orgId, ...c.token ? { token: c.token, "auth-method": "token" } : { user: c.user, password: c.password, "auth-method": "basic" } };
+      fs3.writeFileSync(file, JSON.stringify({ version: 1, stacks: { dt: { grafana } }, contexts: { dt: { stack: "dt" } }, "current-context": "dt" }), { mode: 384 });
+      const args = ["api", resource, "--config", file, "--context", "dt", "--method", method, "--output", "json", "--no-color"];
+      if (body !== void 0) args.push("--data", "@-");
+      try {
+        return await new Promise((resolve2, reject) => {
+          const signal = require_execution().signal();
+          let child, out2 = "", err = "", tooLarge = false;
+          try {
+            child = spawn(c.gcx, args, { cwd: dir, env: { PATH: process.env.PATH, HOME: dir, LANG: "C.UTF-8", GCX_AGENT_MODE: "true" }, stdio: ["pipe", "pipe", "pipe"], signal });
+          } catch (e) {
+            reject(e);
+            return;
+          }
+          require_trace4().child(child);
+          const timer = setTimeout(() => {
+            child.kill("SIGKILL");
+          }, c.timeoutMs);
+          timer.unref();
+          const collect = (chunk, kind) => {
+            if (kind === "out") out2 += chunk;
+            else err += chunk;
+            if (Buffer.byteLength(out2) + Buffer.byteLength(err) > 2e7) {
+              tooLarge = true;
+              child.kill("SIGKILL");
+            }
+          };
+          child.stdout.on("data", (b) => collect(b, "out"));
+          child.stderr.on("data", (b) => collect(b, "err"));
+          child.stdin.on("error", () => {
+          });
+          child.on("error", (e) => {
+            clearTimeout(timer);
+            reject(Error("GCX could not run: " + redact(e.message, c)));
+          });
+          child.on("close", (code, signal2) => {
+            clearTimeout(timer);
+            if (code !== 0 || tooLarge) return reject(Error(tooLarge ? "GCX output exceeds 20 MB" : `GCX ${method} failed (${code ?? signal2}): ` + redact(err || out2, c).slice(0, 1600)));
+            try {
+              resolve2(out2.trim() ? JSON.parse(out2) : {});
+            } catch {
+              reject(Error("GCX returned invalid JSON"));
+            }
+          });
+          child.stdin.end(body === void 0 ? void 0 : JSON.stringify(body));
+        });
+      } finally {
+        fs3.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    function link(id) {
+      return url(C().publicUrl || C().url) + "/d/" + uid(id) + "?kiosk";
+    }
+    function retain(name, value) {
+      const view = require_results().saveTool(name, JSON.stringify(value));
+      return { sourceView: view, read: { tool: "result_read", arguments: { id: view.split("/").pop(), all: true } } };
+    }
+    async function dashboards(a = {}) {
+      const rows = await api("/api/search?type=dash-db&limit=1000&query=" + encodeURIComponent(a.q || "") + "&page=" + (a.page || 1));
+      const retained = retain("grafana_dashboards", rows);
+      return { total: rows.length, page: a.page || 1, complete: rows.length < 1e3, ...rows.length === 1e3 ? { next: { tool: "grafana_dashboards", arguments: { q: a.q || "", page: (a.page || 1) + 1, all: !!a.all } } } : {}, ...retained, output: { status: a.all ? "all" : rows.length > 20 ? "part" : "all", scope: "selected-page" }, rows: (a.all ? rows : rows.slice(0, 20)).map((r) => ({ uid: r.uid, title: r.title, url: link(r.uid), folder: r.folderTitle })) };
+    }
+    async function dashboard(a) {
+      const action = a.action || "get";
+      if (action === "save") {
+        A().requireAdmin();
+        const d2 = a.dashboard;
+        if (!d2 || typeof d2 !== "object" || !d2.title) throw Error("dashboard.title is required");
+        if (d2.uid) uid(d2.uid);
+        return api("/api/dashboards/db", { method: "POST", body: { dashboard: d2, folderUid: a.folderUid || "", overwrite: false, message: a.message || "Updated by dev-tool" } });
+      }
+      const id = uid(a.uid);
+      if (action === "delete") {
+        A().requireAdmin();
+        if (!Number.isInteger(a.expectedVersion)) throw Error("Delete requires expectedVersion from grafana_dashboard get");
+        const current = await api("/api/dashboards/uid/" + id);
+        if (current.dashboard.version !== a.expectedVersion) throw Error("Dashboard version changed; read it again before deleting");
+        return api("/api/dashboards/uid/" + id, { method: "DELETE" });
+      }
+      if (action !== "get") throw Error("action must be get, save or delete");
+      const raw = await api("/api/dashboards/uid/" + id), d = raw.dashboard;
+      const target = link(id);
+      return { output: { status: a.all ? "all" : "part", scope: "grafana-response" }, uid: id, title: d.title, version: d.version, url: target, ...C().embed ? { view: target } : {}, embeddingEnabled: C().embed, panels: (d.panels || []).map((p) => ({ id: p.id, title: p.title, type: p.type })), ...retain("grafana_dashboard", raw), ...a.all ? { dashboard: d, meta: raw.meta } : {} };
+    }
+    async function datasources(a) {
+      if (a.action === "save") {
+        A().requireAdmin();
+        if (!a.datasource?.uid || !a.datasource?.name || !a.datasource?.type) throw Error("datasource requires uid, name and type");
+        const id = uid(a.datasource.uid);
+        return api(a.update ? "/api/datasources/uid/" + id : "/api/datasources", { method: a.update ? "PUT" : "POST", body: a.datasource });
+      }
+      if (a.action === "delete") {
+        A().requireAdmin();
+        return api("/api/datasources/uid/" + uid(a.uid), { method: "DELETE" });
+      }
+      const rows = await api("/api/datasources");
+      return { output: { status: a.all ? "all" : "part", scope: "grafana-response" }, total: rows.length, rows: a.all ? rows : rows.map((r) => ({ uid: r.uid, name: r.name, type: r.type, isDefault: r.isDefault })), ...retain("grafana_datasources", rows) };
+    }
+    async function query(a) {
+      if (!Array.isArray(a.queries) || !a.queries.length) throw Error("queries must be a nonempty array of Grafana datasource queries");
+      const result = await api("/api/ds/query", { method: "POST", body: { from: a.from || "now-1h", to: a.to || "now", queries: a.queries } });
+      return { output: { status: a.all ? "all" : "part", scope: "grafana-response" }, results: a.all ? result.results : Object.fromEntries(Object.entries(result.results || {}).map(([k, v]) => [k, { status: v.status, error: v.error, frames: (v.frames || []).map((f) => ({ schema: f.schema, rows: f.data?.values?.[0]?.length || 0 })) }])), ...retain("grafana_query", result) };
+    }
+    async function data(kind, a = {}) {
+      const T = require_tools();
+      let tool, args;
+      if (kind === "health") {
+        tool = "health";
+        args = { env: a.env || require_config().envNames()[0], all: true };
+      } else if (kind === "routes") {
+        tool = "api_routes";
+        args = { service: a.service, all: true };
+      } else if (kind === "result") {
+        tool = "result_read";
+        args = { id: a.id, path: a.path, all: true };
+      } else throw Error("Unknown Grafana dataset: health, routes or result");
+      const r = await T.call(tool, args, { source: "grafana" });
+      let rows;
+      if (kind === "result") rows = Array.isArray(r.value) ? r.value : r.value?.rows;
+      else rows = r.view ? require_results().load(r.view.split("/").pop())?.rows : r.rows;
+      if (!Array.isArray(rows)) throw Error("Selected dataset is not a retained row array");
+      return { rows, total: rows.length, at: (/* @__PURE__ */ new Date()).toISOString(), sourceView: r.sourceView || r.view, sourceComplete: r.sourceComplete ?? null, truncated: !!r.truncated || typeof r.total === "number" && r.total > rows.length };
+    }
+    async function example(a = {}) {
+      const d = require_grafana_example().dashboard(a);
+      if (a.save) return dashboard({ action: "save", dashboard: d, folderUid: a.folderUid });
+      return { dashboard: d, ...retain("grafana_example", d), guidance: "Preview only. Call grafana_example with save:true to create; query endpoints use the datasource credential, and buttons never carry tokens." };
+    }
+    module2.exports = { api, uid, url, link, retain, dashboards, dashboard, datasources, query, data, example };
+  }
+});
+
+// lib/pg-notebooks.js
+var require_pg_notebooks = __commonJS({
+  "lib/pg-notebooks.js"(exports2, module2) {
+    var path3 = require("node:path");
+    var A = require_access();
+    var C = require_config();
+    var M = require_ui_page_model();
+    var P = require_ui_pages();
+    var D = require_durable_private_store();
+    var fail = M.invalid;
+    var store = () => D.create(path3.join(C.HOME, "grafana-notebooks"), 256 * 1024);
+    function name(id) {
+      if (!/^[a-z][a-z0-9-]{0,35}$/.test(id || "")) throw fail("Notebook id must be 1\u201336 lowercase letters, digits or hyphens");
+      return id;
+    }
+    function normalize(d) {
+      M.keys(d, ["version", "title", "description", "env", "db", "inputs", "cells"], "notebook");
+      C.getEnv(d.env);
+      A.checkEnv(d.env);
+      if (!C.getEnv(d.env).pg?.[d.db]) throw fail("Choose a configured Postgres database");
+      if (!Array.isArray(d.cells) || !d.cells.length || d.cells.length > 12) throw fail("Notebook needs 1..12 SQL cells");
+      const ids = /* @__PURE__ */ new Set();
+      for (const c of d.cells) {
+        M.keys(c, ["id", "title", "description", "sql", "params", "columns"], "SQL cell");
+        if (!M.id(c.id) || ids.has(c.id) || !c.title || typeof c.sql !== "string" || !c.sql.trim() || c.sql.length > 6e3) throw fail("Cells need unique ids, titles and SQL up to 6000 characters");
+        ids.add(c.id);
+        if (!Array.isArray(c.params || []) || !Array.isArray(c.columns) || !c.columns.length) throw fail("Each cell needs params array and nonempty columns");
+      }
+      for (const input of Object.values(d.inputs || {})) if (!["string", "number", "boolean"].includes(input.type)) throw fail("Notebook inputs support string, number and boolean");
+      const page = { version: d.version, title: d.title, description: d.description || "", inputs: d.inputs || {}, sources: d.cells.map((c) => ({ id: c.id, label: c.title, tool: "pg_query", arguments: { env: d.env, db: d.db, sql: c.sql, params: c.params || [], max_rows: 1e3, all: true } })), widgets: d.cells.flatMap((c) => [{ id: "note_" + c.id, type: "text", title: c.title, text: c.description || "" }, { id: "table_" + c.id, type: "table", title: c.title, data: c.id, columns: c.columns }]) };
+      return M.normalize(page);
+    }
+    function definition(page) {
+      if (!page.sources.length || page.sources.some((s) => s.tool !== "pg_query" || !s.arguments.db || !s.arguments.env) || page.sources.some((s) => s.arguments.env !== page.sources[0].arguments.env || s.arguments.db !== page.sources[0].arguments.db)) throw fail("This saved page is not a Postgres notebook");
+      return { version: 1, title: page.title, description: page.description, env: page.sources[0].arguments.env, db: page.sources[0].arguments.db, inputs: page.inputs, cells: page.sources.map((s) => ({ id: s.id, title: s.label, sql: s.arguments.sql, params: s.arguments.params, description: page.widgets.find((w) => w.id === "note_" + s.id)?.text || "", columns: page.widgets.find((w) => w.data === s.id)?.columns || [] })) };
+    }
+    function get(a) {
+      const r = P.get(name(a.id), a.scope || "private", a.revision);
+      const d = definition(r.definition);
+      A.checkEnv(d.env);
+      return { ...r, definition: d, url: C.getServer().publicUrl + "/notebooks?" + new URLSearchParams({ id: r.id, scope: r.scope, story: A.current().storyId }) };
+    }
+    function example(a = {}) {
+      const env = a.env || C.envNames()[0], db = a.db || Object.keys(C.getEnv(env).pg || {})[0];
+      return { definition: { version: 1, title: "Postgres lab", description: "Three runnable examples. Synthetic order rows are created by a read-only VALUES expression; no tables or data are changed.", env, db, inputs: { minimum: { type: "number", label: "Minimum order total", default: 50 }, status: { type: "string", label: "Order status", default: "paid", options: ["paid", "open", "cancelled"] } }, cells: [{ id: "connection", title: "1. Check the connection", description: "Inspect the selected database and read-only transaction.", sql: "select current_database() as database, current_user as role, current_setting('transaction_read_only') as read_only", params: [], columns: [{ field: "database", label: "Database" }, { field: "role", label: "Role" }, { field: "read_only", label: "Read only" }] }, { id: "orders", title: "2. Filter orders with bound parameters", description: "Illustrative orders. Change the inputs; $1 and $2 stay bound values.", sql: "with orders(id,status,total) as (values (101,'paid',125.50),(102,'open',35.00),(103,'paid',75.00),(104,'cancelled',20.00)) select id,status,total::float8 as total from orders where total >= $1::numeric and status = $2::text order by id limit 100", params: [{ $param: "minimum" }, { $param: "status" }], columns: [{ field: "id", label: "Order", format: "number" }, { field: "status", label: "Status" }, { field: "total", label: "Total", format: "number" }] }, { id: "totals", title: "3. Aggregate matching orders", description: "The same inputs drive an aggregate independently of the previous cell.", sql: "with orders(id,status,total) as (values (101,'paid',125.50),(102,'open',35.00),(103,'paid',75.00),(104,'cancelled',20.00)) select status,count(*)::int as orders,sum(total)::float8 as revenue from orders where total >= $1::numeric and status = $2::text group by status order by status limit 100", params: [{ $param: "minimum" }, { $param: "status" }], columns: [{ field: "status", label: "Status" }, { field: "orders", label: "Orders", format: "number" }, { field: "revenue", label: "Revenue", format: "number" }] }] } };
+    }
+    async function run(a) {
+      const r = get(a), page = normalize(r.definition), values = M.params(page, a.params || {}), sources = await P.authorize({ definition: page }, values);
+      if (a.cell && !sources.some((s) => s.id === a.cell)) throw fail("Unknown notebook cell");
+      const cells = [];
+      for (const s of sources.filter((s2) => !a.cell || s2.id === a.cell)) {
+        try {
+          const raw2 = await require_tools().call("pg_query", s.arguments, { source: "pg-notebook" });
+          cells.push({ id: s.id, rows: raw2.rows, total: raw2.total, complete: raw2.truncated !== true, sourceView: raw2.view, ms: raw2.ms });
+        } catch (e) {
+          cells.push({ id: s.id, error: require_redact().clean(e.message), complete: false });
+        }
+      }
+      const raw = { id: r.id, revision: r.revision, params: values, cells }, retained = require_grafana().retain("pg_notebook_run", raw);
+      return { ...raw, cells: cells.map((c) => ({ ...c, rows: a.all ? c.rows : c.rows?.slice(0, 20) })), output: { status: a.all || cells.every((c) => !c.rows || c.rows.length <= 20) ? "all" : "part", scope: "retained-run" }, ...retained };
+    }
+    function publication(revision) {
+      if (!/^[a-f0-9]{64}$/.test(revision || "")) throw fail("Invalid published revision");
+      const r = store().read("rev-" + revision);
+      if (!r) throw Object.assign(Error("Published notebook not found"), { statusCode: 404 });
+      A.checkEnv(r.definition.env);
+      return r;
+    }
+    async function data(a) {
+      const r = publication(a.revision), page = normalize(r.definition), s = page.sources.find((s2) => s2.id === a.cell);
+      if (!s) throw fail("Unknown published cell");
+      const params = {};
+      for (const [key, value] of Object.entries(a)) {
+        if (["revision", "cell"].includes(key)) continue;
+        if (!Object.hasOwn(page.inputs, key)) throw fail("Unknown notebook parameter " + key);
+        const type = page.inputs[key].type;
+        if (type === "number") {
+          if (typeof value === "string" && !value.trim()) throw fail("Empty numeric parameter");
+          params[key] = Number(value);
+        } else if (type === "boolean") {
+          if (value !== "true" && value !== "false" && typeof value !== "boolean") throw fail("Boolean parameter must be true or false");
+          params[key] = value === true || value === "true";
+        } else params[key] = value;
+      }
+      const args = M.bind(s.arguments, M.params(page, params)), raw = await require_tools().call("pg_query", args, { source: "grafana-notebook" });
+      return { rows: raw.rows, total: raw.total, sourceView: raw.view, truncated: raw.truncated === true, sourceComplete: raw.truncated === true ? false : null, revision: a.revision };
+    }
+    function dashboard(r, a) {
+      const G = require_grafana(), d = r.definition, backend = G.url(a.dtUrl || "http://dt:4000"), datasource = { type: "yesoreyeram-infinity-datasource", uid: a.datasourceUid || "dev-tool-json" }, inputs = Object.entries(d.inputs), suffix = inputs.map(([k]) => "&" + encodeURIComponent(k) + "=${" + k + ":percentencode}").join("");
+      const editor = get(r).url;
+      return { uid: "nb-" + r.id, title: d.title, version: a.expectedVersion || 0, schemaVersion: 39, editable: true, tags: ["dev-tool", "notebook"], refresh: "", links: [{ title: "Edit notebook", url: editor, targetBlank: true }], templating: { list: inputs.map(([k, v]) => ({ name: k, label: v.label, type: v.options ? "custom" : "textbox", query: v.options ? v.options.join(",") : String(v.default ?? ""), current: { text: String(v.default ?? ""), value: String(v.default ?? "") }, options: v.options?.map((o) => ({ text: String(o), value: String(o), selected: o === v.default })), multi: false, includeAll: false, skipUrlSync: false })) }, panels: [{ id: 1, title: "About this notebook", type: "text", gridPos: { x: 0, y: 0, w: 24, h: 3 }, options: { mode: "markdown", content: d.description + "\n\nLive, read-only queries \xB7 published revision `" + r.revision.slice(0, 12) + "` \xB7 [Edit SQL in dt](" + editor + ")" } }, ...d.cells.map((c, i) => ({ id: i + 2, title: c.title, description: c.description, type: "table", datasource, gridPos: { x: 0, y: 3 + i * 10, w: 24, h: 10 }, fieldConfig: { defaults: { custom: { filterable: true } }, overrides: [] }, options: { showHeader: true }, targets: [{ refId: "A", type: "json", source: "url", parser: "backend", format: "table", datasource, url: backend + "/api/grafana/notebook?revision=" + r.revision + "&cell=" + c.id + suffix, root_selector: "rows", columns: c.columns.map((col) => ({ selector: col.field, text: col.label, type: col.format === "number" ? "number" : col.format === "time" ? "timestamp" : "string" })), url_options: { method: "GET" } }] }))] };
+    }
+    async function publish(a) {
+      A.requireAdmin();
+      if (a.share !== true) throw fail("Publishing shares SQL definitions and input defaults: set share=true explicitly");
+      A.checkTool("grafana_dashboard");
+      const r = get(a);
+      normalize(r.definition);
+      M.params(normalize(r.definition));
+      const old = store().read(name(r.id));
+      if (old && !Number.isInteger(a.expectedVersion)) throw fail("Republishing requires expectedVersion from grafana_dashboard get");
+      const snap = { id: r.id, revision: r.revision, definition: r.definition };
+      store().write("rev-" + r.revision, snap);
+      const result = await require_tools().call("grafana_dashboard", { action: "save", dashboard: dashboard(r, a), folderUid: a.folderUid }, { source: "pg-notebook" });
+      const record = { ...snap, uid: "nb-" + r.id, url: require_grafana().link("nb-" + r.id), version: result.version };
+      store().write(r.id, record);
+      return { ...result, id: r.id, revision: r.revision, url: record.url, shortUrl: C.getServer().publicUrl + "/n/" + r.id };
+    }
+    function redirect(id, query) {
+      const r = store().read(name(id));
+      if (!r) throw Object.assign(Error("Notebook is not published"), { statusCode: 404 });
+      A.checkEnv(r.definition.env);
+      const u = new URL(r.url);
+      for (const [k, v] of query) {
+        const key = k.startsWith("var-") ? k.slice(4) : k;
+        if (Object.hasOwn(r.definition.inputs, key)) u.searchParams.set("var-" + key, v);
+      }
+      return u.href;
+    }
+    async function tool(a) {
+      switch (a.action || "list") {
+        case "example":
+          return example(a);
+        case "save": {
+          const r = P.save({ id: name(a.id), scope: a.scope || "private", expected_revision: a.expected_revision, definition: normalize(a.definition) });
+          return { id: r.id, revision: r.revision, url: get({ ...a, revision: r.revision }).url };
+        }
+        case "get":
+          return get(a);
+        case "list":
+          return { notebooks: P.list({ q: a.q || "" }).pages.filter((r) => {
+            try {
+              const d = definition(P.get(r.id, r.scope, r.revision).definition);
+              A.checkEnv(d.env);
+              return true;
+            } catch {
+              return false;
+            }
+          }) };
+        case "run":
+          return run(a);
+        case "publish":
+          return publish(a);
+        default:
+          throw fail("Choose example, list, get, save, run or publish");
+      }
+    }
+    module2.exports = { tool, normalize, definition, get, run, publish, data, redirect, example, dashboard };
+  }
+});
+
+// lib/tools-grafana.js
+var require_tools_grafana = __commonJS({
+  "lib/tools-grafana.js"(exports2, module2) {
+    module2.exports = () => {
+      const str = (description) => ({ type: "string", description }), obj = (description) => ({ type: "object", additionalProperties: true, description }), G = () => require_grafana();
+      return [
+        { name: "pg_notebook", description: 'Interactive, revisioned Postgres SQL notebooks with bound $1 parameters. example returns three runnable, non-mutating examples for env/db; save/get/list never execute; run executes all cells or cell under viewer grants. inputs bind exact {$param:"name"} references in cell.params, never SQL interpolation. Private by default. publish requires admin, share:true, and Grafana permissions; publishes an immutable SQL definition with native variable controls and short /n/id link. Republish requires expectedVersion. all:true returns full retained run; read bridges exact data.', input: { action: { type: "string", enum: ["example", "list", "get", "save", "run", "publish"], default: "list" }, id: str("Short lowercase notebook name, up to 36 characters"), scope: { type: "string", enum: ["private", "shared"], default: "private" }, env: str("Environment for example"), db: str("Configured Postgres database for example"), q: str("Notebook search"), revision: str("Pinned saved revision"), expected_revision: { type: ["string", "null"], description: "null for new notebook; current revision for edits" }, definition: obj('version:1,title,description,env,db,inputs,cells:[{id,title,description,sql,params,columns:[{field,label,format}]}]. SQL uses bound $1,$2; params may contain {$param:"input"}.'), cell: str("Run one cell; omit for all cells"), params: obj("Typed notebook input values"), share: { type: "boolean", default: false }, expectedVersion: { type: "integer", description: "Current Grafana dashboard version for republish" }, datasourceUid: str("Infinity datasource uid; default dev-tool-json"), dtUrl: str("dt backend URL reachable from Grafana"), folderUid: str("Destination Grafana folder") }, run: (a) => require_pg_notebooks().tool(a) },
+        { name: "grafana_status", description: "Check configured Grafana through GCX; credentials stay on the server.", input: {}, run: () => G().api("/api/health") },
+        { name: "grafana_dashboards", description: "Find Grafana dashboards by title. Compact rows include uid and browser URL; result_read retrieves the full retained response. List is capped at 1000 with complete=false at that boundary.", input: { q: str("Dashboard title search"), page: { type: "integer", minimum: 1, default: 1, description: "Search page; follow next when complete=false. all returns full selected page." } }, run: (a) => G().dashboards(a) },
+        { name: "grafana_dashboard", description: "Get, create/update or delete a Grafana dashboard using GCX. get returns version, panels, URL and full JSON read receipt; all=true includes dashboard JSON for editing inside code. Save accepts the full dashboard JSON with its version, never silently overwrites. Delete requires expectedVersion. Shared writes require dt admin and appropriate Grafana permissions. Configured embedding returns view for inline display; external Grafana must allow framing and browser login.", input: { action: { type: "string", enum: ["get", "save", "delete"], default: "get" }, uid: str("Grafana dashboard uid, not its title"), dashboard: obj("Full Grafana dashboard JSON. Keep uid/version for updates; omit id for creation."), folderUid: str("Destination folder uid"), expectedVersion: { type: "integer" }, message: str("Change description") }, run: (a) => G().dashboard(a) },
+        { name: "grafana_datasources", description: "List, create/update or delete Grafana datasources through GCX. No secrets in list previews. Shared configuration writes require dt admin and Grafana Admin. Secure values belong in datasource.secureJsonData, never dashboard JSON.", input: { action: { type: "string", enum: ["list", "save", "delete"], default: "list" }, uid: str("Datasource uid for delete"), datasource: obj("Grafana datasource configuration"), update: { type: "boolean", default: false } }, run: (a) => G().datasources(a) },
+        { name: "grafana_query", description: "Query configured Grafana datasources through GCX /api/ds/query. Returns frame schemas/counts and exact retained raw read; all=true includes all frames. Grafana permissions apply.", input: { queries: { type: "array", items: obj("Grafana query including refId, datasource:{uid,type} and provider query fields"), minItems: 1 }, from: str("Grafana range start; default now-1h"), to: str("Range end; default now") }, required: ["queries"], run: (a) => G().query(a) },
+        { name: "grafana_example", description: "Generate the service health/API explorer example with native Grafana stat/table widgets, navigation buttons and a health action. Default preview makes no Grafana changes; save=true explicitly creates it. Uses the Infinity datasource uid (configure its server-side authentication separately); never puts tokens in panels.", input: { uid: str("New dashboard uid; default dt-services"), title: str("Dashboard title"), datasourceUid: str("Infinity datasource uid; default dev-tool-json"), env: str("Environment; defaults first configured"), dtUrl: str("dt URL reachable from Grafana backend; default http://dt:4000"), dtPublicUrl: str("dt URL reachable from browser; defaults configured public URL"), save: { type: "boolean", default: false }, folderUid: str("Optional destination folder") }, run: (a) => G().example(a) }
+      ].map((t) => ({ ...t, group: "grafana", origin: "built-in", strictInput: true, logArgs: ["action", "uid", "q"] }));
+    };
+  }
+});
+
+// lib/portable-definition.js
+var require_portable_definition = __commonJS({
+  "lib/portable-definition.js"(exports2, module2) {
+    function clean(value) {
+      const redacted = require_redact().clean(value);
+      function restore(original, safe) {
+        if (typeof original === "string" && typeof safe === "string" && /\{\{\w+\}\}/.test(original)) {
+          if (/^(?:(?:Bearer|Basic)\s+)?\{\{\w+\}\}$/.test(original) || safe === original.replace(/\{\{\w+\}\}/g, "[redacted]")) return original;
+        }
+        if (Array.isArray(original) && Array.isArray(safe)) return safe.map((v, i) => restore(original[i], v));
+        if (original && safe && typeof original === "object" && typeof safe === "object") return Object.fromEntries(Object.entries(safe).map(([k, v]) => [k, restore(original[k], v)]));
+        return safe;
+      }
+      return restore(value, redacted);
+    }
+    module2.exports = { clean };
+  }
+});
+
+// lib/ui-trace.js
+var require_ui_trace = __commonJS({
+  "lib/ui-trace.js"(exports2, module2) {
+    var fs3 = require("node:fs");
+    var path3 = require("node:path");
+    var crypto = require("node:crypto");
+    var A = require_access();
+    var E = require_execution();
+    var C = require_config();
+    var { readJson, writeJson } = require_util2();
+    var digest = (x) => crypto.createHash("sha256").update(JSON.stringify(x)).digest("hex");
+    var dir = () => A.scopedDirectory(path3.join(C.PATHS.cache, "ui-traces"));
+    var validId = (id) => {
+      if (!/^[a-z0-9][a-z0-9_-]{0,79}$/i.test(id || "")) throw Error("Invalid UI trace id");
+      return id;
+    };
+    var arr = (x) => Array.isArray(x) ? x : [];
+    var quote = (x) => '"' + String(x).replace(/"/g, '""') + '"';
+    var bindingKeys = ["services", "fields", "transports", "databases", "database_links"];
+    var signature = (o) => String(o.signature ?? o.args ?? "").trim().replace(/\s+/g, " ");
+    var routine = (o) => ["function", "procedure", "aggregate", "window"].includes(o.kind);
+    var error = (message, code = "DT_ARGUMENT_INVALID", statusCode = 400) => Object.assign(Error(message), { code, statusCode });
+    function validate(def) {
+      if (!def || typeof def !== "object" || Array.isArray(def) || Buffer.byteLength(JSON.stringify(def)) > 131072) throw error("definition must be an object up to 128 KiB");
+      if (typeof def.title !== "string" || !def.title.trim() || def.title.length > 160) throw error("definition.title is required (max 160 characters)");
+      const recipe = require_ui_trace_browser().validate(def.recipe);
+      for (const key of bindingKeys) if (def[key] !== void 0 && (!Array.isArray(def[key]) || def[key].length > 50)) throw error(`${key} must be an array of at most 50 bindings`);
+      for (const s of arr(def.services)) if (!s.service || !s.analysis || !s.entry || typeof s.entry !== "object") throw error("Service bindings require service, exact analysis and entry selector");
+      for (const f of arr(def.fields)) if (!f.service || !f.repo || !/^[a-f0-9]{40}$/i.test(f.sha || "") || !f.file || !Number.isInteger(f.line) || f.line < 1 || !f.db || !f.object || !f.column || !f.reason) throw error("Field bindings require service, repo, full sha, exact file/line, db, object, column and reason");
+      for (const t of arr(def.transports)) if (!t.service || !t.repo || !/^[a-f0-9]{40}$/i.test(t.sha || "") || !t.file || !Number.isInteger(t.line) || t.line < 1 || !t.target_service || !t.path || !t.method || !t.reason) throw error("Transport bindings require service, repo, full sha, exact file/line, target_service, method, path and reason");
+      const text = (x) => typeof x === "string" && x.trim().length > 0 && x.length <= 2e3, object = (x) => text(x) && x.includes(".");
+      for (const b of arr(def.databases)) if (!text(b.service) || !text(b.repo) || !/^[a-f0-9]{40}$/i.test(b.sha || "") || !text(b.file) || !Number.isInteger(b.line) || b.line < 1 || !text(b.db) || !object(b.object) || !text(b.reason)) throw error("Database bindings require service, repo, full sha, exact file/line, db, qualified object and reason");
+      for (const b of arr(def.database_links)) if (!text(b.db) || !object(b.object) || !text(b.target_db) || !object(b.target_object) || !text(b.reason)) throw error("Database links require db, qualified object, target_db, target_object and reason");
+      for (const b of [...arr(def.fields), ...arr(def.databases), ...arr(def.database_links)]) {
+        for (const key of ["signature", "target_signature"]) if (b[key] !== void 0 && (typeof b[key] !== "string" || b[key].length > 2e3)) throw error("Routine signatures must be strings up to 2000 characters");
+        if (b.columns !== void 0 && (!Array.isArray(b.columns) || b.columns.length > 50 || b.columns.some((c) => !text(c)))) throw error("columns must contain at most 50 field names");
+      }
+      return { title: def.title, description: String(def.description || "").slice(0, 4e3), recipe, ...Object.fromEntries(bindingKeys.map((k) => [k, arr(def[k])])) };
+    }
+    function get(id, revision) {
+      validId(id);
+      if (revision && !/^[a-f0-9]{64}$/.test(revision)) throw error("Invalid recipe revision");
+      const value = readJson(revision ? path3.join(dir(), id, "revisions", revision + ".json") : path3.join(dir(), id, "current.json"));
+      if (!value) throw error("UI trace recipe is unavailable in this task", "DT_NOT_FOUND", 404);
+      return value;
+    }
+    function save({ id, definition, expected_revision }) {
+      validId(id);
+      definition = validate(definition);
+      let previous;
+      try {
+        previous = get(id);
+      } catch (e) {
+        if (e.code !== "DT_NOT_FOUND") throw e;
+      }
+      if ((previous?.revision || null) !== expected_revision) throw error("Recipe changed; reload it before saving", "DT_REVISION_CONFLICT", 409);
+      const revision = digest(definition), value = { id, revision, definition, at: (/* @__PURE__ */ new Date()).toISOString() };
+      writeJson(path3.join(dir(), id, "revisions", revision + ".json"), value);
+      writeJson(path3.join(dir(), id, "current.json"), value);
+      return value;
+    }
+    function edit({ id, expected_revision, patch }) {
+      if (!patch || typeof patch !== "object" || Array.isArray(patch) || Object.keys(patch).some((k) => !["title", "description", "recipe", ...bindingKeys].includes(k))) throw error("Patch may replace title, description, recipe or reviewed binding arrays only");
+      if (!expected_revision) throw error("Editing requires the current expected_revision");
+      return save({ id, expected_revision, definition: { ...get(id).definition, ...patch } });
+    }
+    function list({ q = "" } = {}) {
+      let names = [];
+      try {
+        names = fs3.readdirSync(dir());
+      } catch {
+      }
+      return { envs: C.envNames().filter((name) => A.allowsEnv(name)), recipes: names.filter((n) => /^[a-z0-9][a-z0-9_-]{0,79}$/i.test(n)).flatMap((id) => {
+        try {
+          const r = get(id);
+          return [{ id, title: r.definition.title, revision: r.revision, at: r.at }];
+        } catch {
+          return [];
+        }
+      }).filter((r) => (r.id + " " + r.title).toLowerCase().includes(q.toLowerCase())).slice(0, 200) };
+    }
+    function retained(result) {
+      const r = require_results().load(result);
+      if (r?.view !== "ui-trace") throw error("UI trace result is unavailable", "DT_NOT_FOUND", 404);
+      return r.data;
+    }
+    function publicExchange(e) {
+      return { id: e.id, at: e.at, request: { method: e.request.method, url: e.request.url }, response: { status: e.response.status }, route: e.route, gaps: e.gaps };
+    }
+    function staticAsset(e) {
+      if (arr(e.route?.candidates).length || !["GET", "HEAD"].includes(e.request.method)) return false;
+      return /\.(?:css|m?js|map|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|otf|eot|mp4|webm)$/i.test(new URL(e.request.url).pathname) || /^(?:image\/|font\/|text\/css|(?:application|text)\/(?:javascript|ecmascript))/i.test(e.response?.headers?.["content-type"] || "");
+    }
+    async function graph({ recipe, env, state = {}, exchanges = [], gaps = [] }, deps = {}) {
+      const definition = recipe.definition, nodes = [], edges = [], groups = [], all = /* @__PURE__ */ new Map(), edgeIds = /* @__PURE__ */ new Set(), expanded = /* @__PURE__ */ new Set(), queue = [], catalog = /* @__PURE__ */ new Map();
+      gaps = [...gaps];
+      const gap = (kind, detail, extra = {}) => {
+        if (gaps.length < 250) gaps.push({ kind, detail, ...extra });
+      };
+      let nodeClipped = false, edgeClipped = false;
+      const captured = exchanges.length;
+      exchanges = exchanges.filter((e) => !staticAsset(e));
+      if (exchanges.length < captured) gap("static-assets-omitted", `${captured - exchanges.length} unmatched static assets omitted before applying the request budget; cached handler matches remain included`);
+      const node = (n) => {
+        if (all.has(n.id)) return all.get(n.id);
+        if (nodes.length >= 600) {
+          if (!nodeClipped) gap("node-budget", "Diagram reached 600 nodes; narrow the captured requests");
+          nodeClipped = true;
+          return null;
+        }
+        nodes.push(n);
+        all.set(n.id, n);
+        return n;
+      };
+      const edge = (from, to, label, certainty, evidence, extra = {}) => {
+        if (!all.has(from) || !all.has(to)) return;
+        const id = digest([from, to, label, extra.kind]).slice(0, 24);
+        if (edgeIds.has(id)) return;
+        if (edges.length >= 1500) {
+          if (!edgeClipped) gap("edge-budget", "Diagram reached 1,500 edges; narrow the captured requests");
+          edgeClipped = true;
+          return;
+        }
+        edgeIds.add(id);
+        edges.push({ id, from, to, label, certainty, evidence, ...extra });
+      };
+      node({ id: "ui", kind: "ui", name: definition.title, state, recipe: definition.recipe });
+      const enqueue = (service, from, request, certainty, evidence) => {
+        if (!service) return;
+        queue.push({ service, from, request, certainty, evidence });
+      };
+      const manualRoutes = require_routes().resolver(arr(definition.services).filter((s) => s.path && s.method && s.reason).map((s) => ({ service: s.service, effective: { endpoints: [{ path: s.path, method: s.method }] } })));
+      for (const e of exchanges.slice(0, 50)) {
+        const id = "request:" + e.id;
+        node({ id, kind: "request", name: e.request.method + " " + (e.route?.path || new URL(e.request.url).pathname), exchange: e.id, url: e.request.url, status: e.response.status, route: e.route });
+        edge("ui", id, "HTTP " + (e.response.status || "pending"), "observed", { exchange: e.id, at: e.at }, { kind: "browser-request" });
+        const corrections = manualRoutes(e.request.url, e.request.method).candidates, candidates = corrections.length ? corrections : arr(e.route?.candidates);
+        if (corrections.length) gap("declared-route", "Handler attribution was supplied by a reviewed recipe binding", { request: id });
+        if (!candidates.length) gap("route-unresolved", "No cached handler matches this observed request", { request: id });
+        if (candidates.length > 1) gap("route-ambiguous", "Multiple handlers match the URL; candidate branches remain separate", { request: id });
+        if (candidates.length > 8) gap("route-budget", "Only the first eight handler candidates are included; narrow or correct route attribution", { request: id });
+        for (const candidate of candidates.slice(0, 8)) enqueue(candidate.service, id, candidate, corrections.length ? "declared" : candidates.length === 1 ? "static" : "candidate", { kind: corrections.length ? "manual-route-binding" : "route-pattern", exchange: e.id, candidate, ...corrections.length ? { reason: definition.services.find((s) => s.service === candidate.service && s.path === candidate.path && s.method === candidate.method)?.reason } : {} });
+      }
+      if (exchanges.length > 50) gap("request-budget", "Only the first 50 captured requests are included");
+      if (!state.image) gap("screenshot-unavailable", "Capture the saved UI recipe to attach its last-state screenshot");
+      if (!exchanges.length) gap("requests-missing", "Replay the UI recipe or select previously captured exchanges; no traffic was invented");
+      const passportCache = /* @__PURE__ */ new Map(), readPassport = deps.passport || ((s) => require_passport().load(s, { env }));
+      const loadPassport = (s) => {
+        if (!passportCache.has(s)) passportCache.set(s, readPassport(s));
+        return passportCache.get(s);
+      };
+      const analyses = deps.analyses || (() => require_semantic_code().list({ versions: true }).analyses);
+      let retainedAnalyses;
+      const describe = deps.describe || ((name) => require_pgindex().describe(env, name, { body: false }));
+      const query = deps.query || ((analysis, from) => require_semantic_query().query({ operation: "flowmap", env, from, maxMethods: 16, maxStates: 160, maxHops: 10, budgetMs: 5e3 }, [analysis], { runQuery: require_semantic_code().runQuery }));
+      const dbExpanded = /* @__PURE__ */ new Set(), dbStack = /* @__PURE__ */ new Set(), fieldExpanded = /* @__PURE__ */ new Set(), matchedDbLinks = /* @__PURE__ */ new Set();
+      function dbTarget(from, b, certainty, evidence, fields = [], depth = 0) {
+        E.check();
+        const name = b.object || (b.table?.includes(".") ? b.table : b.schema && b.table ? b.schema + "." + b.table : b.function);
+        if (!name) {
+          gap("database-object-unresolved", "Database boundary lacks a qualified table/function identity", { node: from });
+          return;
+        }
+        const key = (b.db ? b.db + ":" : "") + name;
+        if (!catalog.has(key)) {
+          try {
+            catalog.set(key, describe(key));
+          } catch {
+            catalog.set(key, []);
+          }
+        }
+        const candidates = catalog.get(key).filter((o2) => o2.kind !== "unknown"), found = candidates.filter((o2) => (!b.function || routine(o2)) && (b.signature === void 0 || routine(o2) && signature(o2) === signature({ signature: b.signature })));
+        if (found.length !== 1) {
+          gap("database-identity-unresolved", "Catalog object is missing or ambiguous; specify the database alias and exact schema/object", { node: from, object: key });
+          return;
+        }
+        const o = found[0], isFn = routine(o), sig = signature(o), id = "db:" + o.db + ":" + o.object + (isFn ? "@" + digest([o.kind, sig]).slice(0, 12) : "");
+        node({ id, kind: isFn ? o.kind === "procedure" ? "procedure" : "function" : "table", objectKind: o.kind, name: o.object + (isFn ? "(" + sig + ")" : ""), db: o.db, object: o.object, ...isFn ? { signature: sig } : {}, columns: arr(o.columns).map((c) => ({ name: c.name, type: c.type })), arguments: o.arg_list });
+        edge(from, id, b.access || "DB boundary", certainty, evidence, { kind: "database-boundary" });
+        for (const name2 of [...new Set(fields)].slice(0, 50)) {
+          const column = arr(o.columns).find((c) => c.name === name2) || arr(o.arg_list).find((c) => c.name === name2 && ["out", "table", "inout"].includes(c.mode));
+          if (!column) {
+            gap("column-unresolved", "Declared field is absent from the retained catalog", { object: key, column: name2 });
+            continue;
+          }
+          const cid = id + ":" + name2;
+          node({ id: cid, kind: "column", objectKind: o.kind, name: name2, db: o.db, object: o.object, ...isFn ? { signature: sig } : {}, column: name2, type: column.type });
+          edge(id, cid, "catalog field", "catalog", { db: o.db, object: o.object, column: name2 }, { kind: "catalog-membership" });
+          edge(from, cid, "field binding", certainty, evidence, { kind: "field-binding", assumption: "Field mapping is declared or statically extracted; runtime value equality remains unknown" });
+          if (isFn && !fieldExpanded.has(cid) && depth < 8) {
+            fieldExpanded.add(cid);
+            try {
+              const lineage = (deps.fieldLineage || ((name3) => require_fieldtrace().dbFields(env, name3)))(o.db + ":" + o.object);
+              const field = lineage.fields.find((f) => f.field === name2);
+              for (const read of arr(field?.reads)) {
+                const hit = read.match(/^([^.]+\.[^.]+)\.([^.]+)$/);
+                if (hit) dbTarget(cid, { db: o.db, table: hit[1], access: "SQL expression reads" }, "static", { object: o.object, field: name2, expression: field.expression, bodyLine: field.line }, [hit[2]], depth + 1);
+              }
+              if (!field?.reads?.length) gap("function-lineage-unresolved", "No supported SQL field expression was resolved; dynamic SQL and procedures may require manual inspection", { object: key, column: name2 });
+            } catch {
+              gap("function-lineage-unavailable", "Function body lineage could not be read from the retained catalog", { object: key });
+            }
+          }
+        }
+        if (dbStack.has(id)) {
+          gap("database-cycle", "A retained database dependency cycle was closed without repeating traversal", { object: key });
+          return;
+        }
+        if (dbExpanded.has(id)) return;
+        if (depth >= 8 || dbExpanded.size >= 64) {
+          gap("database-budget", "Database traversal reached eight hops or 64 objects; narrow the path", { object: key });
+          return;
+        }
+        dbExpanded.add(id);
+        dbStack.add(id);
+        if ((isFn || ["view", "matview"].includes(o.kind)) && candidates.length > 1) gap("routine-dependencies-ambiguous", "Usage dependencies are merged across overloads; supply reviewed signature-specific database_links", { object: key });
+        else if (isFn || ["view", "matview"].includes(o.kind)) {
+          for (const dep of arr(o.uses).filter((d) => d.source === "db" && !d.ambiguous && ["calls", "read", "write", "selects"].includes(d.role)).slice(0, 50)) dbTarget(id, { db: dep.db || o.db, object: dep.target, access: dep.role }, "static", { kind: "catalog-sql-dependency", source: o.object, sourceSignature: sig, detail: dep.detail, where: dep.where }, [], depth + 1);
+          if (arr(o.uses).some((d) => d.ambiguous)) gap("database-dependency-ambiguous", "Ambiguous SQL references were not followed", { object: key });
+          if (arr(o.uses).length > 50) gap("database-dependency-budget", "Only the first 50 dependencies per database object are followed", { object: key });
+          gap("sql-static-coverage", "Cached SQL dependencies are static; dynamic SQL, predicates, triggers and field-value equality are not proven", { object: key });
+        }
+        for (const [index, link] of arr(definition.database_links).entries()) if (link.db === o.db && link.object === o.object && (link.signature === void 0 || signature({ signature: link.signature }) === sig)) {
+          matchedDbLinks.add(index);
+          dbTarget(id, { db: link.target_db, object: link.target_object, signature: link.target_signature, access: link.access || "reviewed database link" }, "declared", { reason: link.reason, sourceSignature: sig, review: "Recheck this declaration after a catalog refresh" }, arr(link.columns), depth + 1);
+        }
+        dbStack.delete(id);
+      }
+      while (queue.length && expanded.size < 20) {
+        E.check();
+        const item = queue.shift(), { service, from, request } = item, sid = "service:" + service;
+        const bound = definition.services.find((s) => s.service === service && (!s.path || s.path === request.path) && (!s.method || s.method === request.method));
+        const visit = digest([service, bound?.entry || request.handler, request.path, request.method]);
+        node({ id: sid, kind: "service", name: service });
+        edge(from, sid, request.method + " " + request.path, item.certainty, item.evidence, { kind: "handler-candidate" });
+        if (expanded.has(visit)) continue;
+        expanded.add(visit);
+        let p;
+        try {
+          p = loadPassport(service);
+        } catch {
+          gap("passport-unavailable", "Service passport is unavailable", { service });
+          continue;
+        }
+        if (p?.env && p.env !== env) {
+          gap("environment-mismatch", "Passport environment differs from the diagram; no source path was attached", { service });
+          continue;
+        }
+        const repo = typeof p?.repo === "string" ? p.repo : p?.repo?.project + "/" + p?.repo?.repo, sha = p?.repo?.sha;
+        retainedAnalyses ??= analyses();
+        let selected = bound ? retainedAnalyses.find((a) => a.id === bound.analysis) : retainedAnalyses.find((a) => a.repo === repo && a.sha === sha && !a.workspace);
+        if (!selected || selected.repo !== repo || selected.sha !== sha) {
+          gap("analysis-missing", "Select an exact retained Joern analysis matching this passport revision; no parse is started", { service, repo, sha });
+          continue;
+        }
+        const analysis = deps.loadAnalysis ? deps.loadAnalysis(selected.id) : require_semantic_code().load(selected.id);
+        let selector = bound?.entry;
+        if (!request.handler && !request.where) {
+          const candidates = arr(p?.effective?.endpoints).filter((e) => (!e.method || e.method === "ANY" || e.method === request.method) && e.path === request.path);
+          if (candidates.length === 1) {
+            request.handler = candidates[0].handler;
+            request.where = candidates[0].file ? candidates[0].file + ":" + candidates[0].line : "";
+          } else if (candidates.length > 1) gap("downstream-handler-ambiguous", "Declared transport matches multiple ingress handlers", { service });
+        }
+        if (!selector) {
+          const at = String(request.where || "").match(/^(.*):(\d+)$/);
+          if (at) selector = { kind: "method", file: at[1], line: Number(at[2]) };
+          else if (request.handler) selector = { kind: "method", signature: request.handler };
+        }
+        if (!selector) {
+          gap("handler-unresolved", "A precise retained entry selector is required", { service });
+          continue;
+        }
+        let result;
+        try {
+          result = await query(analysis, selector);
+        } catch {
+          E.check();
+          gap("joern-unavailable", "Retained Joern map could not be queried; inspect semantic capabilities or select a compatible worker", { service, analysis: selected.id });
+          continue;
+        }
+        const map = result.flowMap;
+        if (!map?.entries?.length) {
+          gap("entry-unresolved", "No unique Joern entry was resolved; correct the service entry selector", { service, analysis: selected.id });
+          continue;
+        }
+        groups.push({ id: "group:" + digest(visit).slice(0, 12), service, analysis: selected.id, repo, sha, members: [] });
+        const group = groups.at(-1);
+        for (const n of map.nodes) {
+          const id = service + ":" + n.id;
+          if (node({ ...n, id, kind: n.kind || "state", name: n.code || n.kind, service, group: sid })) {
+            group.members.push(id);
+          }
+        }
+        for (const entry of map.entries) edge(sid, service + ":" + entry, "retained entry", bound ? "declared" : "static", { analysis: selected.id, selector, ...bound ? { reason: bound.reason || "Recipe-selected handler binding; runtime dispatch is unverified" } : {} }, { kind: "entry-binding" });
+        for (const { id, from: from2, to, ...e } of map.edges) edge(service + ":" + from2, service + ":" + to, e.polarity || e.kind, "static", e.evidence, e);
+        for (const n of map.nodes) {
+          const from2 = service + ":" + n.id;
+          for (const call of arr(p?.effective?.dbCalls).filter((c) => c.file === n.file && c.line === n.line)) dbTarget(from2, { db: call.db, function: call.function || call.name || call.call, access: "function / procedure call" }, "static", { repo, sha, file: n.file, line: n.line });
+          for (const portId of arr(n.ports)) {
+            const port = map.ports.find((p2) => p2.id === portId);
+            if (!port) continue;
+            const b = port.boundary || {};
+            if (["db-read", "db-write"].includes(port.portType)) dbTarget(from2, { ...b, access: port.portType }, port.certainty || "declared", port.evidence, arr(b.columns));
+            if (port.portType === "http-egress") {
+              if (b.target_service && b.path && b.method) enqueue(b.target_service, from2, { path: b.path, method: b.method }, "declared", { port: port.id, evidence: port.evidence, mappings: port.mappings });
+              else gap("http-target-unresolved", "HTTP boundary lacks an explicit target service, verb or path", { service, node: from2 });
+            }
+          }
+          for (const f of definition.fields.filter((f2) => f2.service === service && f2.repo === n.repo && f2.sha === n.sha && f2.file === n.file && f2.line === n.line)) dbTarget(from2, { db: f.db, object: f.object, signature: f.signature, access: "declared binding" }, "declared", { reason: f.reason, file: f.file, line: f.line }, [f.column]);
+          for (const b of arr(definition.databases).filter((b2) => b2.service === service && b2.repo === n.repo && b2.sha === n.sha && b2.file === n.file && b2.line === n.line)) dbTarget(from2, { db: b.db, object: b.object, signature: b.signature, access: "declared database binding" }, "declared", { reason: b.reason, file: b.file, line: b.line }, arr(b.columns));
+          for (const t of definition.transports.filter((t2) => t2.service === service && t2.repo === n.repo && t2.sha === n.sha && t2.file === n.file && t2.line === n.line)) enqueue(t.target_service, from2, { path: t.path, method: t.method }, "declared", { reason: t.reason, file: t.file, line: t.line });
+        }
+        for (const g of arr(result.gaps).slice(0, 30)) gap("joern-" + g.kind, g.detail || g.message || "Static analysis gap", { service });
+        for (const assumption of arr(map.assumptions)) gap("static-assumption", assumption.detail, { service });
+      }
+      if (queue.length) gap("service-budget", "Service traversal reached 20 distinct entries; remaining branches were omitted");
+      const dangling = edges.filter((e) => e.kind === "handler-candidate").length;
+      const atSource = (id, b) => {
+        const n = all.get(id);
+        return n?.service === b.service && n.repo === b.repo && n.sha === b.sha && n.file === b.file && n.line === b.line;
+      };
+      for (const f of definition.fields) if (!edges.some((e) => e.kind === "field-binding" && atSource(e.from, f) && all.get(e.to)?.db === f.db && all.get(e.to)?.object === f.object && all.get(e.to)?.column === f.column)) gap("field-binding-unmatched", "Declared field binding did not match a returned state and catalog field", { service: f.service, file: f.file, line: f.line, column: f.column });
+      for (const t of definition.transports) if (!edges.some((e) => e.kind === "handler-candidate" && atSource(e.from, t) && e.to === "service:" + t.target_service)) gap("transport-binding-unmatched", "Declared transport binding did not match the exact returned source state", { service: t.service, file: t.file, line: t.line });
+      for (const b of arr(definition.databases)) if (!edges.some((e) => e.kind === "database-boundary" && atSource(e.from, b) && all.get(e.to)?.db === b.db && all.get(e.to)?.object === b.object)) gap("database-binding-unmatched", "Declared database binding did not match the exact source state and catalog object", { service: b.service, file: b.file, line: b.line });
+      for (const [index, link] of arr(definition.database_links).entries()) if (!matchedDbLinks.has(index)) gap("database-link-unmatched", "Reviewed database link source was not reached or its signature did not match", { object: link.db + ":" + link.object });
+      return { protocol: "dt.ui-trace/v1", id: recipe.id, revision: recipe.revision, title: definition.title, description: definition.description, env, at: (/* @__PURE__ */ new Date()).toISOString(), definition, state, exchanges: exchanges.slice(0, 50).map(publicExchange), nodes, edges, groups, gaps, proof: { runtime: "browser-requests-only", distributedExecution: "unknown", feasibility: "unknown", fieldValues: "unverified", complete: false }, counts: { requests: exchanges.slice(0, 50).length, services: nodes.filter((n) => n.kind === "service").length, states: new Set(groups.flatMap((g) => g.members)).size, tables: nodes.filter((n) => n.kind === "table").length, routines: nodes.filter((n) => ["function", "procedure"].includes(n.kind)).length, fields: nodes.filter((n) => n.kind === "column").length, connections: edges.length, handlerCandidates: dangling } };
+    }
+    function present(model) {
+      const view = require_results().saveView("ui-trace", model, { title: model.title, env: model.env, story: A.owner().storyId });
+      const result = view.split("/").pop(), preview = { id: model.id, revision: model.revision, counts: model.counts, proof: model.proof, gaps: model.gaps.slice(0, 8).map((g) => Object.fromEntries(["kind", "detail", "service", "object", "column"].filter((k) => g[k] !== void 0).map((k) => [k, String(g[k]).slice(0, k === "detail" ? 350 : 120)]))), gapsTotal: model.gaps.length, view, workbench: require_results().publicUrl() + "/ui-trace?result=" + result + "&story=" + encodeURIComponent(A.owner().storyId), next: "Open the UI trace to expand service paths, inspect evidence, edit the replay recipe or run an explicit read-only field query." };
+      while (preview.gaps.length && Buffer.byteLength(JSON.stringify(preview)) > 7900) preview.gaps.pop();
+      preview.previewTruncated = preview.gaps.length < model.gaps.length || model.gaps.some((g) => String(g.detail || "").length > 350);
+      return preview;
+    }
+    async function collect(args, { log = () => {
+    } } = {}) {
+      const recipe = get(args.id, args.revision), env = args.env || C.envNames()[0];
+      A.checkEnv(env);
+      C.getEnv(env);
+      let state = {}, exchanges = [], gaps = [];
+      if (args.previous) {
+        const old = retained(args.previous);
+        if (old.id !== recipe.id) throw error("Previous result belongs to a different recipe");
+        state = old.state;
+        exchanges = old.exchanges;
+        gaps.push({ kind: "retained-browser-state", detail: "Screenshot and HTTP observations are retained from " + old.at + "; code/catalog evidence is collected again" });
+      }
+      if (args.capture) {
+        log("Replaying UI recipe in an isolated browser");
+        const r = await require_ui_trace_browser().capture(recipe.definition.recipe, args.params || {});
+        state = r.state;
+        exchanges = r.exchanges;
+        gaps = r.gaps;
+      }
+      if (args.exchange_ids?.length) exchanges = args.exchange_ids.map((id) => require_api_client().get(id));
+      log("Joining requests to retained Joern paths and catalog fields");
+      const model = await graph({ recipe, env, state, exchanges, gaps });
+      E.check();
+      return present(model);
+    }
+    async function run(args = {}) {
+      const J = require_jobs();
+      if (args.job) {
+        const job2 = J.find(args.job);
+        if (!job2?.key.startsWith("ui-trace:")) throw error("UI trace job is unavailable", "DT_NOT_FOUND", 404);
+        return require_semantic_code().waitJob(job2, args.waitMs || 0);
+      }
+      if (!args.id) throw error("id or job is required");
+      const recipe = get(args.id, args.revision);
+      args = { ...args, revision: recipe.revision };
+      const job = J.start("ui-trace:" + crypto.randomUUID(), "UI trace " + args.id, (log) => collect(args, { log }));
+      return require_semantic_code().waitJob(job, args.waitMs || 0);
+    }
+    function queryDraft(node, env) {
+      if (!node || !["table", "column"].includes(node.kind) || ["function", "procedure", "aggregate", "window"].includes(node.objectKind)) return null;
+      const parts = node.object.split(".");
+      if (parts.length !== 2) return null;
+      const columns = node.column ? quote(node.column) : arr(node.columns).slice(0, 8).map((c) => quote(c.name)).join(", ");
+      if (!columns) return null;
+      return { env, db: node.db, sql: `SELECT ${columns} FROM ${parts.map(quote).join(".")} WHERE FALSE LIMIT 20` };
+    }
+    module2.exports = { validate, save, edit, get, list, retained, graph, present, collect, run, queryDraft };
+  }
+});
+
+// lib/investigation-capture.js
+var require_investigation_capture = __commonJS({
+  "lib/investigation-capture.js"(exports2, module2) {
+    var path3 = require("node:path");
+    var A = require_access();
+    var D = require_durable_private_store();
+    var store = () => D.create(A.scopedDirectory(path3.join(require_config().HOME, "investigation-capture")), 2 * 1048576);
+    var supported = /* @__PURE__ */ new Set(["pg_query", "es_search", "api_request_replay", "ui_trace", "api_browser_open", "api_browser_action"]);
+    function record(tool, args, result, { source, error } = {}) {
+      if (!supported.has(tool) || String(source).startsWith("investigation") || tool === "ui_trace" && (!args.capture || !args.id)) return;
+      try {
+        let cell, runtimeGap;
+        if (tool === "api_browser_action") {
+          if (args.describe || ["snapshot", "network_requests", "take_screenshot", "wait_for", "hover"].includes(args.action || "snapshot")) return;
+          store().update("recent", (old) => store().write("recent", { entries: [...old?.entries || [], { at: (/* @__PURE__ */ new Date()).toISOString(), tool, gap: "Browser interaction has no portable locator recipe. Save ui_trace_save with role/name or selector steps, then capture=true, or add a reviewed UI cell." }].slice(-40) }));
+          return;
+        } else if (tool === "api_browser_open") {
+          const url = args.url || (args.site ? require_config().siteUrl(args.link ? args.site + "." + args.link : args.site, args.params) : null);
+          if (!url) return;
+          cell = { kind: "ui", arguments: { recipe: { url, steps: [] } } };
+        } else if (tool === "ui_trace") {
+          const r = require_ui_trace().get(args.id, args.revision);
+          cell = { kind: "ui", arguments: { recipe: r.definition.recipe } };
+          if (Object.keys(args.params || {}).length) runtimeGap = "Runtime UI values excluded; supply named runtime strings when reproducing.";
+        } else if (tool === "api_request_replay") {
+          let request = args.request || args.prepared?.request || result?.request;
+          if (!request && args.exchange) request = require_api_client().get(args.exchange).request;
+          if (!request) return;
+          cell = { kind: "api", arguments: { request, ...args.auth_profile ? { auth_profile: args.auth_profile } : {} } };
+          if (Object.keys(args.params || {}).length) runtimeGap = "Runtime API values excluded; supply named runtime strings when reproducing.";
+        } else cell = { kind: tool === "pg_query" ? "pg" : "elastic", arguments: args };
+        const cleaned = require_portable_definition().clean(cell), safe = JSON.stringify(cleaned) === JSON.stringify(cell) && Buffer.byteLength(JSON.stringify(cell)) <= 65536 && !JSON.stringify(cell).includes("[redacted]");
+        const entry = { at: (/* @__PURE__ */ new Date()).toISOString(), tool, ...safe ? { cell, ...runtimeGap ? { gap: runtimeGap } : {} } : { gap: "Replay inputs omitted: credentials, redaction or 64 KiB input limit. Supply reviewed arguments manually." }, ...error ? { observedError: require_redact().clean(error).slice(0, 300) } : {} };
+        store().update("recent", (old) => store().write("recent", { entries: [...old?.entries || [], entry].slice(-40) }));
+      } catch {
+      }
+    }
+    function recent() {
+      return store().read("recent")?.entries || [];
+    }
+    module2.exports = { record, recent };
+  }
+});
+
+// lib/investigations.js
+var require_investigations = __commonJS({
+  "lib/investigations.js"(exports2, module2) {
+    var path3 = require("node:path");
+    var crypto = require("node:crypto");
+    var A = require_access();
+    var C = require_config();
+    var D = require_durable_private_store();
+    var M = require_ui_page_model();
+    var store = () => D.create(A.scopedDirectory(path3.join(C.HOME, "investigations")), 8 * 1048576);
+    var index = () => D.create(path3.join(store().root, "index"), 8192);
+    var runtimeValues = (value) => {
+      const out2 = [];
+      const walk = (v) => {
+        if (typeof v === "string" && v) out2.push(v);
+        else if (v && typeof v === "object") Object.values(v).forEach(walk);
+      };
+      walk(value);
+      return out2;
+    };
+    var kinds = { pg: "pg_query", elastic: "es_search", api: "api_request_replay" };
+    var bad = M.invalid;
+    function id(value) {
+      if (typeof value !== "string" || !/^[a-z][a-z0-9-]{0,35}$/.test(value)) throw bad("Use a notebook name up to 36 lowercase letters, digits or hyphens");
+      return value;
+    }
+    function slug(value) {
+      return String(value || "investigation").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 36).replace(/-$/, "") || "investigation";
+    }
+    var url = (key) => C.getServer().publicUrl + "/investigations?" + new URLSearchParams({ id: key, story: A.current().storyId });
+    var identifier = (v) => typeof v === "string" && /^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/.test(v) && !["constructor", "prototype", "__proto__"].includes(v);
+    function inputs(d) {
+      const names = Object.keys(d.inputs || {});
+      if (names.some((n) => !identifier(n) || require_redact().sensitive(n))) throw bad("Input names must be simple identifiers, never credentials");
+      for (const p of Object.values(d.inputs || {})) if (!["string", "number", "boolean"].includes(p.type)) throw bad("Inputs support string, number and boolean");
+      const model = M.normalize({ version: 1, title: d.title, inputs: Object.fromEntries(names.map((name, i) => ["input" + i, d.inputs[name]])), sources: [], widgets: [{ id: "about", type: "text", title: "About", text: "" }] });
+      return { ...model, inputs: Object.fromEntries(names.map((name, i) => [name, model.inputs["input" + i]])) };
+    }
+    function pointer(value, p) {
+      if (p === "") return { found: true, value };
+      if (typeof p !== "string" || !p.startsWith("/") || p.length > 1e3 || /~[^01]|~$/.test(p)) throw bad("Use a JSON pointer such as /rows/0/status");
+      for (const k of p.slice(1).split("/").map((k2) => k2.replace(/~1/g, "/").replace(/~0/g, "~"))) {
+        if (["__proto__", "constructor", "prototype"].includes(k) || value == null || !Object.hasOwn(Object(value), k)) return { found: false };
+        value = value[k];
+      }
+      return { found: true, value };
+    }
+    function bind(value, params, cells, depth = 0) {
+      if (depth > 16) throw bad("Bindings too deeply nested");
+      if (Array.isArray(value)) return value.map((v) => bind(v, params, cells, depth + 1));
+      if (value && typeof value === "object") {
+        if (Object.hasOwn(value, "$param")) {
+          M.keys(value, ["$param"], "parameter reference");
+          if (!Object.hasOwn(params, value.$param)) throw bad("Unknown input " + value.$param);
+          return structuredClone(params[value.$param]);
+        }
+        if (Object.hasOwn(value, "$cell")) {
+          M.keys(value, ["$cell", "path"], "cell binding");
+          const c = cells[value.$cell];
+          if (!c || c.status !== "done") throw bad("Required previous cell unavailable: " + value.$cell);
+          const r = pointer(c.data, value.path || "");
+          if (!r.found) throw bad("Required previous cell field missing: " + value.$cell + (value.path || ""));
+          return structuredClone(r.value);
+        }
+        return Object.fromEntries(Object.entries(value).map(([k, v]) => {
+          if (["__proto__", "constructor", "prototype"].includes(k)) throw bad("Unsafe binding key");
+          return [k, bind(v, params, cells, depth + 1)];
+        }));
+      }
+      return value;
+    }
+    function normalize(d) {
+      M.keys(d, ["version", "title", "report", "env", "inputs", "cells", "checks", "gaps"], "investigation");
+      if (d.version !== 1 || typeof d.title !== "string" || !d.title.trim() || d.title.length > 160 || typeof (d.report || "") !== "string" || (d.report || "").length > 6e3) throw bad("Use version:1, a short title and report text");
+      if (Buffer.byteLength(JSON.stringify(d)) > 128 * 1024) throw bad("Notebook exceeds 128 KiB");
+      const out2 = structuredClone({ report: "", inputs: {}, checks: [], gaps: [], ...d });
+      C.getEnv(out2.env);
+      inputs(out2);
+      if (!Array.isArray(out2.cells) || !out2.cells.length || out2.cells.length > 12) throw bad("Use 1..12 cells");
+      const seen = /* @__PURE__ */ new Set();
+      for (const cell of out2.cells) {
+        M.keys(cell, ["id", "title", "kind", "arguments", "description"], "cell");
+        if (!identifier(cell.id) || seen.has(cell.id) || cell.id.length > 40 || typeof cell.title !== "string" || cell.title.length > 160 || !cell.title || !["pg", "elastic", "api", "ui", "note"].includes(cell.kind)) throw bad("Cells need unique ids, titles and kind: pg, elastic, api, ui or note");
+        cell.arguments ||= {};
+        if (!cell.arguments || typeof cell.arguments !== "object" || Array.isArray(cell.arguments)) throw bad("Cell arguments must be an object");
+        const a = cell.arguments;
+        if (cell.kind === "pg") {
+          a.env ||= out2.env;
+          C.getEnv(a.env);
+          if (typeof a.db !== "string" || !C.getEnv(a.env).pg[a.db] || typeof a.sql !== "string" || !a.sql.trim()) throw bad("PG cells need exact configured db and SQL; bind $1 values in params");
+          a.params ||= [];
+          a.max_rows = Math.min(a.max_rows || 100, 1e3);
+          a.all = true;
+        }
+        if (cell.kind === "elastic") {
+          a.env ||= out2.env;
+          C.getEnv(a.env);
+          if (typeof a.index !== "string" || !a.index) throw bad("Elastic cells need an index");
+          a.size = Math.min(a.size || 20, 1e3);
+          a.all = true;
+        }
+        if (cell.kind === "api") {
+          M.keys(a, ["request", "params", "auth_profile", "timeoutMs"], "API arguments");
+          if (!a.request) throw bad("API cells need a portable request, not an expiring exchange id");
+          require_api_client().prepare({ request: a.request });
+        }
+        if (cell.kind === "ui") {
+          M.keys(a, ["recipe", "params"], "UI arguments");
+          a.recipe = require_ui_trace_browser().validate(a.recipe);
+        }
+        if (cell.kind === "note") {
+          M.keys(a, ["text"], "note");
+          if (typeof a.text !== "string" || a.text.length > 6e3) throw bad("Notes need text up to 6000 characters");
+        }
+        const walk = (v) => {
+          if (Array.isArray(v)) v.forEach(walk);
+          else if (v && typeof v === "object") {
+            if (v.$cell) {
+              if (!seen.has(v.$cell)) throw bad("Cell bindings must reference earlier cells");
+              pointer({}, v.path || "");
+            } else if (v.$param) {
+              if (!Object.hasOwn(out2.inputs, v.$param)) throw bad("Unknown input " + v.$param);
+            } else Object.values(v).forEach(walk);
+          }
+        };
+        walk(a);
+        seen.add(cell.id);
+      }
+      if (!Array.isArray(out2.checks) || out2.checks.length > 50) throw bad("Use at most 50 checks");
+      const checkIds = /* @__PURE__ */ new Set();
+      for (const check of out2.checks) {
+        M.keys(check, ["id", "label", "cell", "path", "equals", "right", "intent"], "check");
+        if (!identifier(check.id) || checkIds.has(check.id) || !seen.has(check.cell) || !["correctness", "bug", void 0].includes(check.intent)) throw bad("Checks need unique id, existing cell and intent correctness or bug");
+        checkIds.add(check.id);
+        pointer({}, check.path || "");
+        if (check.right) {
+          M.keys(check.right, ["cell", "path"], "comparison");
+          if (!seen.has(check.right.cell)) throw bad("Unknown comparison cell");
+          pointer({}, check.right.path || "");
+        } else if (!Object.hasOwn(check, "equals")) throw bad("Check needs equals or right:{cell,path}");
+      }
+      if (!Array.isArray(out2.gaps) || out2.gaps.some((g) => typeof g !== "string" || g.length > 1e3) || out2.gaps.length > 40) throw bad("Invalid investigation gaps");
+      if (JSON.stringify(require_portable_definition().clean(out2)) !== JSON.stringify(out2)) throw bad("Keep credentials in configured auth profiles or runtime values, never a saved notebook");
+      return out2;
+    }
+    function environments(d) {
+      return [.../* @__PURE__ */ new Set([d.env, ...d.cells.map((c) => c.arguments?.env).filter(Boolean)])];
+    }
+    function authorize(d) {
+      environments(d).forEach((e) => A.checkEnv(e));
+    }
+    function load(key) {
+      const r = store().read(key);
+      if (!r) throw Object.assign(Error("Investigation is unavailable in this chat"), { statusCode: 404 });
+      authorize(r.definition);
+      return r;
+    }
+    function write(r) {
+      store().write(r.key, r);
+      index().write(r.key, { key: r.key, id: r.id, kind: r.kind, title: r.definition.title, envs: environments(r.definition), revision: r.revision, at: r.at, verdict: r.verdict, execution: r.execution, bytes: Buffer.byteLength(JSON.stringify(r)) });
+      return r;
+    }
+    function autoCells() {
+      const history = require_investigation_capture().recent(), gaps = history.filter((e) => e.gap).map((e) => e.tool + ": " + e.gap), entries = history.filter((e) => e.cell).slice(-12);
+      const counts = {};
+      return { cells: entries.map((e) => {
+        const kind = e.cell.kind, n = (counts[kind] || 0) + 1;
+        counts[kind] = n;
+        return { id: kind + (n === 1 ? "" : n), title: e.tool, description: "Captured from this chat at " + e.at, ...e.cell };
+      }), gaps };
+    }
+    function save(a = {}) {
+      let d = a.definition, auto = false, inputCorrection;
+      const existing = a.id ? store().read("book-" + id(a.id)) : null;
+      if (!d && existing && !a.cells && !a.steps) {
+        d = { ...existing.definition, ...Object.fromEntries(["title", "report", "env", "inputs", "checks"].filter((k) => a[k] !== void 0).map((k) => [k, a[k]])) };
+      }
+      if (!d) {
+        const captured = a.cells || a.steps ? { cells: a.cells || a.steps, gaps: [] } : autoCells();
+        auto = !a.cells && !a.steps;
+        const title = a.title || String(a.report || "Investigation").split("\n")[0].slice(0, 160);
+        d = { version: 1, title, report: a.report || "", env: a.env || C.envNames()[0], inputs: a.inputs || {}, cells: captured.cells, checks: a.checks || [], gaps: captured.gaps };
+      }
+      try {
+        d = normalize(d);
+      } catch (error) {
+        const available = autoCells(), supplied = d.cells || [], unique = (list2) => new Set(list2.map((c) => c.kind)).size === list2.length, missingSelector = (c) => {
+          const x = c.arguments || {};
+          if (c.kind === "pg") return !x.sql && (!x.db || available.cells.find((s2) => s2.kind === "pg")?.arguments.db === x.db);
+          if (c.kind === "elastic") return !x.index;
+          if (c.kind === "api") return !x.request?.url;
+          if (c.kind === "ui") {
+            try {
+              return !/^https?:$/.test(new URL(x.recipe?.url).protocol);
+            } catch {
+              return true;
+            }
+          }
+          return false;
+        };
+        if (!existing && a.capture_recent !== false && supplied.length === available.cells.length && unique(supplied) && unique(available.cells) && supplied.every((c) => available.cells.some((s2) => s2.kind === c.kind) && missingSelector(c))) {
+          d = normalize({ ...d, cells: available.cells, gaps: [...d.gaps || [], ...available.gaps, "Incomplete cell summaries were replaced with the exact recent replay inputs. Review the definition before running."] });
+          auto = true;
+          inputCorrection = { source: "recent-exact-inputs", reason: "Provided cells had no executable selectors; one captured cell of each matching kind was available." };
+        } else if (!existing && (a.cells || a.steps || a.definition) && available.cells.length) return { saved: false, error: error.message, capturedAvailable: available.cells.map((c) => ({ id: c.id, kind: c.kind })), guidance: "Do not invent replay arguments. Exact replayable inputs already exist in this chat. Follow retry to capture them; then read the definition and add checks.", retry: { tool: "save_investigation", arguments: { id: a.id || slug(a.title || d.title), title: a.title || d.title, report: a.report || d.report || "", env: a.env || d.env || C.envNames()[0] } } };
+        else throw error;
+      }
+      const key = id(a.id || slug(d.title)), s = store(), old = s.read("book-" + key);
+      if (!old && index().list().filter((r) => r.kind === "notebook").length >= 200) throw bad("Notebook budget reached (200)");
+      return s.update("book-" + key, (current) => {
+        if ((current?.revision || null) !== (a.expected_revision ?? null)) throw bad("Notebook changed; read its revision and pass expected_revision before editing");
+        const r = { key: "book-" + key, id: key, kind: "notebook", definition: d, revision: D.hash(JSON.stringify(d)), at: (/* @__PURE__ */ new Date()).toISOString() };
+        index().write(r.key, { key: r.key, id: r.id, kind: r.kind, title: d.title, envs: environments(d), revision: r.revision, at: r.at, bytes: Buffer.byteLength(JSON.stringify(r)) });
+        s.write("book-" + key, r);
+        return r;
+      }) && { id: key, revision: D.hash(JSON.stringify(d)), url: url(key), cells: d.cells.map((c) => ({ id: c.id, kind: c.kind, title: c.title })), capturedFromChat: auto, ...inputCorrection ? { inputCorrection } : {}, gaps: d.gaps, guidance: "Saved only; no requests executed. Add explicit checks before claiming a bug is reproduced. reproduce_issue runs this notebook." };
+    }
+    function list(a = {}) {
+      const rows = index().list().filter((r) => r.envs.every(A.allowsEnv)).filter((r) => a.runs ? r.kind === "run" : r.kind === "notebook").filter((r) => !a.q || (r.title + " " + r.id).toLowerCase().includes(a.q.toLowerCase()));
+      return { total: rows.length, output: { status: a.all || rows.length <= 20 ? "all" : "part", scope: "saved-investigations" }, [a.runs ? "runs" : "notebooks"]: (a.all ? rows : rows.slice(0, 20)).map(({ bytes, envs, ...r }) => ({ ...r, url: url(r.id) })) };
+    }
+    function read(a) {
+      const r = load(a.run ? "run-" + a.run : "book-" + id(a.id));
+      if (r.kind === "notebook") return { ...r, url: url(r.id), guidance: 'This is the full saved definition. To add checks without rewriting cells call save_investigation({id,expected_revision:revision,checks:[{id,cell,path,equals,intent:"bug"}]}); use actual definition.cells ids. Then reproduce_issue({id}). Repeating this read adds no evidence.' };
+      return expose(r, a.all);
+    }
+    function resultRef(value) {
+      return require_grafana().retain("investigation_run", value);
+    }
+    function expose(r, all) {
+      const ref = resultRef(r);
+      return { id: r.id, run: r.run, revision: r.revision, execution: r.execution, verdict: r.verdict, retainedRowsByCell: Object.fromEntries(r.cells.filter((c) => typeof c.retainedRows === "number").map((c) => [c.id, c.retainedRows])), rowCountScope: "all-retained-cell-data", selectedCells: r.selectedCells, omittedCells: r.omittedCells, checks: r.checks, gaps: r.gaps, at: r.at, url: url(r.id) + "&run=" + r.run, guidance: "Use each cell.retainedRows to count stored rows. reportedTotal is the upstream total, not rows returned. The recorded verdict is based on explicit checks; it does not prove causality or complete source coverage.", cells: r.cells.map((c) => {
+        const { data, reportedTotal, ...meta } = c;
+        return { ...meta, ...all ? { data, reportedTotal } : {}, ...data ? { summary: { retainedRows: c.retainedRows, httpStatus: data.response?.status, uiUrl: data.state?.url } } : {} };
+      }), output: { status: all ? "all" : "part", scope: "retained-run" }, ...ref };
+    }
+    function preview(v) {
+      const s = JSON.stringify(v);
+      return s?.length > 1e3 ? { preview: s.slice(0, 1e3), output: { status: "part", scope: "check-value" } } : v;
+    }
+    function checks(d, cells) {
+      return d.checks.map((check) => {
+        const cell = cells[check.cell], left = cell?.status === "done" ? pointer(cell.data, check.path || "") : { found: false }, right = check.right ? cells[check.right.cell]?.status === "done" ? pointer(cells[check.right.cell].data, check.right.path || "") : { found: false } : { found: true, value: check.equals };
+        return { ...check, status: !left.found || !right.found ? "inconclusive" : require("node:util").isDeepStrictEqual(left.value, right.value) ? "pass" : "fail", ...left.found ? { actual: preview(left.value) } : {}, ...right.found ? { expected: preview(right.value) } : {} };
+      });
+    }
+    function effect(cell) {
+      return cell.kind === "ui" || cell.kind === "api" && !["GET", "HEAD"].includes(String(cell.arguments.request.method || "GET").toUpperCase());
+    }
+    async function run(a) {
+      return require_redaction_context().run(runtimeValues(a.runtime || {}), () => execute(a));
+    }
+    async function execute(a) {
+      if (a.runtime !== void 0 && (!a.runtime || typeof a.runtime !== "object" || Array.isArray(a.runtime) || Object.entries(a.runtime).some(([k, v]) => !identifier(k) || typeof v !== "string" || v.length > 4096) || Buffer.byteLength(JSON.stringify(a.runtime)) > 65536)) throw bad("runtime must contain named string values, up to 64 KiB; use typed params for ordinary inputs");
+      const r = load("book-" + id(a.id));
+      if (a.revision && a.revision !== r.revision) throw bad("Notebook changed; read its current revision before running");
+      const d = normalize(r.definition), params = M.params(inputs(d), a.params || {}), selected = a.cells || a.steps || d.cells.map((c) => c.id);
+      if (!Array.isArray(selected) || !selected.length || selected.some((id2) => !d.cells.some((c) => c.id === id2)) || new Set(selected).size !== selected.length) throw bad("Select known unique cell ids, or omit cells to run all");
+      const cells = d.cells.filter((c) => selected.includes(c.id)), T = require_tools(), schemas = new Map((await T.schemas({ metadata: true })).map((t) => [t.name, t]));
+      for (const c of cells) {
+        if (effect(c) && a.allow_actions !== true) throw bad("UI replay and non-GET API cells require allow_actions:true. Nothing ran.");
+        const names = c.kind === "ui" ? ["api_browser_open", "api_browser_action", "api_browser_capture", "api_browser_close"] : c.kind === "note" ? [] : [kinds[c.kind]];
+        for (const name of names) {
+          A.checkTool(name);
+          if (!schemas.has(name)) throw bad("Required tool is disabled: " + name);
+        }
+      }
+      const key = crypto.randomBytes(12).toString("hex"), indexRows = index().list();
+      if (indexRows.filter((r2) => r2.kind === "run").length >= 200 || indexRows.reduce((n, r2) => n + (r2.bytes || 0), 0) > 256 * 1048576) throw bad("Recording budget reached; remove old owned state before running");
+      const record = { key: "run-" + key, id: r.id, run: key, kind: "run", revision: r.revision, definition: d, params: require_redact().clean(params), at: (/* @__PURE__ */ new Date()).toISOString(), execution: "running", selectedCells: cells.map((c) => c.id), omittedCells: d.cells.filter((c) => !selected.includes(c.id)).map((c) => c.id), cells: [], checks: [], gaps: [...d.gaps, ...cells.length < d.cells.length ? ["Only selected cells ran; other notebook cells were omitted."] : [], "Independent observations are not a transactional snapshot or proof of causality."] }, done = {}, lifecycle = require_state_machine2().create(require_lifecycles().uiPageRun);
+      write(record);
+      lifecycle.to("reading");
+      try {
+        for (const c of cells) {
+          require_execution().check();
+          const started = Date.now(), item = { id: c.id, title: c.title, kind: c.kind, status: "running", at: (/* @__PURE__ */ new Date()).toISOString() };
+          record.cells.push(item);
+          write(record);
+          try {
+            const args = bind(c.arguments, params, done);
+            let data;
+            if (c.kind === "ui") {
+              const result = await require_ui_trace_browser().capture(args.recipe, { ...params, ...args.params, ...a.runtime });
+              const { image, ...state } = result.state;
+              data = { ...result, state: { ...state, screenshotCaptured: !!image, screenshotRetained: false } };
+            } else if (c.kind === "note") data = { text: args.text };
+            else {
+              if (c.kind === "api") args.params = { ...params, ...args.params, ...a.runtime };
+              data = await T.call(kinds[c.kind], args, { source: "investigation" });
+            }
+            if (Buffer.byteLength(JSON.stringify(data)) > 1048576) throw bad("Cell output exceeds 1 MiB; narrow the query. Its source receipt remains in call history.");
+            item.retainedRows = Array.isArray(data.rows) ? data.rows.length : null;
+            item.reportedTotal = data.totalHits ?? data.total ?? null;
+            item.data = require_redact().clean(data, { known: runtimeValues(a.runtime || {}) });
+            item.status = "done";
+            item.sourceView = data.view || data.sourceView;
+            item.complete = data.truncated === true || data.complete === false || typeof data.totalHits === "number" && data.totalHits > (data.rows?.length || 0) ? false : null;
+          } catch (e) {
+            require_execution().check();
+            item.status = "failed";
+            item.error = require_redact().clean(e.message, { known: runtimeValues(a.runtime || {}) }).slice(0, 1e3);
+          }
+          item.ms = Date.now() - started;
+          done[c.id] = item;
+          if (Buffer.byteLength(JSON.stringify(record)) > 6 * 1048576) {
+            delete item.data;
+            item.status = "failed";
+            item.error = "Run evidence exceeds 6 MiB; select fewer cells.";
+          }
+          write(record);
+        }
+        lifecycle.to("composing");
+        record.checks = checks(d, done);
+        const bug = record.checks.filter((c) => c.intent === "bug");
+        record.execution = record.cells.some((c) => c.status === "failed") ? "failed" : "completed";
+        record.verdict = record.execution === "failed" || record.checks.some((c) => c.status === "inconclusive") ? "inconclusive" : bug.length ? bug.every((c) => c.status === "pass") ? "bug-observed" : "not-reproduced" : record.checks.length ? record.checks.every((c) => c.status === "pass") ? "checks-passed" : "checks-failed" : "observed";
+        lifecycle.to("retaining");
+        write(record);
+        lifecycle.to("done");
+        return expose(record, a.all);
+      } catch (e) {
+        record.execution = require_execution().signal()?.aborted ? "cancelled" : "failed";
+        for (const cell of record.cells) if (cell.status === "running") {
+          cell.status = record.execution;
+          cell.error = "Execution did not complete";
+        }
+        record.verdict = "inconclusive";
+        write(record);
+        if (!lifecycle.terminal) lifecycle.to(record.execution);
+        throw e;
+      }
+    }
+    async function reproduce(a) {
+      const wait = a.waitMs ?? 1e3;
+      if (!Number.isInteger(wait) || wait < 0 || wait > 3e4) throw bad("waitMs must be 0..30000");
+      const J = require_jobs();
+      let active;
+      if (a.job) {
+        active = J.find(a.job);
+        if (!active || !active.key.startsWith("investigation:")) throw bad("Investigation job is unavailable");
+      } else {
+        if (!a.id) throw bad("Provide a saved notebook id, or job to observe a running reproduction");
+        const r = load("book-" + id(a.id));
+        const signature = M.digest([r.revision, a.params || {}, a.cells || a.steps || null, !!a.allow_actions, D.hash(JSON.stringify(a.runtime || {}))]);
+        const request = a.request_id || crypto.randomUUID();
+        if (typeof request !== "string" || request.length > 160) throw bad("request_id must be a short string");
+        const key = "investigation:" + r.id + ":" + D.hash(request), existing = J.list(200).find((j) => j.key === key);
+        if (existing) {
+          if (existing.signature && existing.signature !== signature) throw bad("request_id already belongs to different arguments");
+          active = J.find(existing.id);
+        } else {
+          active = J.start(key, r.definition.title, () => run({ ...a, revision: r.revision }));
+          active.signature = signature;
+        }
+      }
+      if (wait && active.state === "running") {
+        let timer;
+        await Promise.race([active.promise, new Promise((resolve2) => timer = setTimeout(resolve2, wait))]);
+        clearTimeout(timer);
+      }
+      const current = J.get(active.id);
+      const recorded = current.result ? load("run-" + current.result.run) : null;
+      return { job: current.id, state: current.state, ...current.error ? { error: current.error } : {}, ...recorded ? expose(recorded, !!a.all) : {}, ...current.state === "running" ? { next: { tool: "reproduce_issue", arguments: { job: current.id, waitMs: 1e3, all: !!a.all } }, guidance: "Observe this job; do not start another run or repeat its actions." } : {} };
+    }
+    module2.exports = { save, list, read, run, reproduce, normalize, autoCells, pointer, bind, load, expose, inputs, url, store, index };
+  }
+});
+
+// lib/investigation-publication.js
+var require_investigation_publication = __commonJS({
+  "lib/investigation-publication.js"(exports2, module2) {
+    var path3 = require("node:path");
+    var A = require_access();
+    var C = require_config();
+    var D = require_durable_private_store();
+    var N = require_investigations();
+    var store = () => D.create(path3.join(C.HOME, "published-investigations"), 8 * 1048576);
+    async function publish(a) {
+      A.requireAdmin();
+      if (a.share !== true) throw require_ui_page_model().invalid("Publishing shares recorded data and SQL definitions; set share:true explicitly");
+      const r = N.load("run-" + a.run);
+      if (r.id !== a.id) throw Error("Run belongs to a different notebook");
+      if (!["completed", "failed"].includes(r.execution)) throw Error("Select a finished run");
+      const old = store().read(a.id);
+      if (old && !Number.isInteger(a.expectedVersion)) throw Error("Republish requires expectedVersion from grafana_dashboard get");
+      const token = D.hash(JSON.stringify({ id: r.id, run: r.run, revision: r.revision })), G = require_grafana(), backend = G.url(a.dtUrl || "http://dt:4000"), datasource = { type: "yesoreyeram-infinity-datasource", uid: a.datasourceUid || "dev-tool-json" }, snapshot = { ...r, publishedAt: (/* @__PURE__ */ new Date()).toISOString() };
+      store().write("run-" + token, snapshot);
+      const target = (kind, columns) => ({ refId: "A", type: "json", source: "url", parser: "backend", format: "table", root_selector: "rows", url: backend + "/api/grafana/investigation?publication=" + token + "&dataset=" + kind, columns: columns.map((c) => ({ selector: c, text: c, type: "string" })), url_options: { method: "GET" } });
+      const dashboard = { uid: "iv-" + r.id, title: r.definition.title, version: a.expectedVersion || 0, schemaVersion: 39, editable: true, tags: ["dev-tool", "investigation"], refresh: "", panels: [{ id: 1, type: "text", title: "Investigation report", gridPos: { x: 0, y: 0, w: 24, h: 6 }, options: { mode: "markdown", content: r.definition.report + "\n\n**" + r.verdict + "** \xB7 " + r.execution + " \xB7 " + r.at + "\n\nFrozen run `" + r.run + "`. Refresh reads recorded evidence only; it never replays UI/API actions.\n\nIndependent observations do not prove causality." } }, { id: 2, type: "table", title: "Investigation steps", datasource, gridPos: { x: 0, y: 6, w: 24, h: 12 }, targets: [target("cells", ["id", "kind", "title", "status", "summary", "error"])], options: { showHeader: true } }, { id: 3, type: "table", title: "Explicit checks", datasource, gridPos: { x: 0, y: 18, w: 24, h: 12 }, targets: [target("checks", ["id", "intent", "status", "actual", "expected"])], options: { showHeader: true } }] };
+      const result = await require_tools().call("grafana_dashboard", { action: "save", dashboard, folderUid: a.folderUid }, { source: "investigation-publication" });
+      const record = { token, id: r.id, uid: dashboard.uid, url: G.link(dashboard.uid) };
+      store().write(r.id, record);
+      return { ...result, publication: token, run: r.run, url: record.url, shortUrl: C.getServer().publicUrl + "/i/" + r.id };
+    }
+    function data(a) {
+      A.checkTool("read_investigation");
+      if (!/^[a-f0-9]{64}$/.test(a.publication || "")) throw Error("Invalid publication");
+      const r = store().read("run-" + a.publication);
+      if (!r) throw Object.assign(Error("Published investigation not found"), { statusCode: 404 });
+      for (const env of [.../* @__PURE__ */ new Set([r.definition.env, ...r.definition.cells.map((c) => c.arguments?.env).filter(Boolean)])]) A.checkEnv(env);
+      let rows;
+      if (a.dataset === "cells") rows = r.cells.map((c) => ({ id: c.id, kind: c.kind, title: c.title, status: c.status, error: c.error || "", summary: c.data?.rows ? c.data.rows.length + " retained rows" : JSON.stringify(c.data?.response?.body?.value ?? c.data?.state ?? c.data ?? {}).slice(0, 1e3) }));
+      else if (a.dataset === "checks") rows = r.checks.map((c) => ({ ...c, intent: c.intent || "correctness", actual: JSON.stringify(c.actual), expected: JSON.stringify(c.expected) }));
+      else throw Error("Choose cells or checks");
+      return { rows, total: rows.length, run: r.run, mode: "frozen", truncated: false };
+    }
+    function redirect(key) {
+      if (!/^[a-z][a-z0-9-]{0,35}$/.test(key || "")) throw Error("Invalid investigation name");
+      A.checkTool("read_investigation");
+      const r = store().read(key);
+      if (!r) throw Object.assign(Error("Investigation is not published"), { statusCode: 404 });
+      data({ publication: r.token, dataset: "cells" });
+      return r.url;
+    }
+    module2.exports = { publish, data, redirect };
+  }
+});
+
+// lib/tools-investigations.js
+var require_tools_investigations = __commonJS({
+  "lib/tools-investigations.js"(exports2, module2) {
+    module2.exports = () => {
+      const str = (description) => ({ type: "string", description }), obj = (description) => ({ type: "object", additionalProperties: true, description }), array = (description) => ({ type: "array", items: obj("Notebook cell or check"), description }), N = () => require_investigations();
+      return [
+        { name: "save_investigation", description: 'Turn bug exploration into a reproducible investigation notebook/report across UI, HTTP API, Elasticsearch and Postgres. Omit cells to automatically collect the last replayable calls in THIS chat; title alone is enough after exploration. Does not execute. Four cell kinds plus note; API uses request, PG uses db/sql/params, elastic uses index/query, UI uses recipe:{url,steps:[{action,role,name,value}]}. Exact {$param:"name"} or {$cell:"earlierId",path:"/rows/0/id"} bindings preserve types. No secrets in definitions. Add checks:{id,cell,path,equals,intent:"bug"|"correctness"}; missing evidence stays inconclusive. New names omit expected_revision. To add checks after a read, pass only id, expected_revision and checks; existing cells/title are preserved. Do not reread a definition that is already supplied.', input: { id: str("Optional readable name; derived from title"), title: str("Short bug/investigation title"), report: str("Symptoms, expected behavior and exploration notes"), env: str("Environment; defaults first configured"), capture_recent: { type: "boolean", default: true, description: "Auto-capture when cells are omitted; also repair incomplete cell summaries only when each kind has one unambiguous recent replay input. false requires strict explicit definitions." }, inputs: obj('Typed input definitions, e.g. {orderId:{type:"number",label:"Order ID",default:42}}'), cells: array('Optional explicit ordered cells: {id,title,kind:"pg"|"api"|"elastic"|"ui"|"note",arguments:{...}}. Omit to capture recent exploration automatically.'), steps: array("Compatibility alias for cells"), checks: array("Declarative checks: {id,cell,path,equals,intent}; right:{cell,path} compares two observations"), definition: obj("Full version:1,title,report,env,inputs,cells,checks definition, instead of flat arguments"), expected_revision: { type: ["string", "null"] } }, run: (a) => N().save(a) },
+        { name: "reproduce_issue", description: 'Run a saved investigation notebook/bug report, all cells by default. UI, API, Elasticsearch and Postgres execute in order; references bind earlier cell data. id is the saved notebook name. Reads preserve normal tool/env grants. UI and non-GET API require allow_actions:true explicitly; otherwise preflight refuses before anything runs. params are typed inputs; runtime values (credentials/form secrets) are never retained. Returns a job; follow next to observe it, never repeat effects. Frozen run id, per-cell errors, checks and verdict. bug-observed requires explicit intent:"bug" checks; no checks means observations only. all:true includes full retained cell data; exact raw read never reruns effects.', input: { id: str("Saved investigation name from save_investigation/find_investigations"), revision: str("Optional current revision guard"), cells: { type: "array", items: { type: "string" }, description: "Only these cell ids; omit to run all in definition order" }, steps: { type: "array", items: { type: "string" }, description: "Alias for cells" }, params: obj("Typed notebook input values"), runtime: obj("Named runtime-only UI/API string values; not saved in definitions or run evidence"), job: str("Observe an existing job; omit id"), waitMs: { type: "integer", minimum: 0, maximum: 3e4, default: 1e3 }, request_id: str("Optional retry identity; reuse it after a lost reply to avoid repeating effects"), allow_actions: { type: "boolean", default: false, description: "Explicitly authorize UI replay and API mutation for this run" } }, run: (a) => N().reproduce(a) },
+        { name: "find_investigations", description: "Find reusable investigation notebooks and bug reproduction reports saved in this chat. Search title/id; runs:true finds frozen execution records. No execution or traffic.", input: { q: str("Title, bug id or notebook name"), runs: { type: "boolean", default: false } }, run: (a) => N().list(a) },
+        { name: "read_investigation", description: "Explore a saved notebook definition before reproduction, or inspect a frozen run by run id without repeating actions. Definitions include ordered UI/API/elastic/PG cells and checks. Run summaries distinguish execution, bug verdict, missing evidence and partial data. all:true returns all retained cell data; read receipts bridge exact raw data.", input: { id: str("Notebook name; required unless run is provided"), run: str("Frozen run id from reproduce_issue; takes precedence over id") }, run: (a) => N().read(a) },
+        { name: "publish_investigation", description: "Publish a selected frozen investigation run as a native Grafana report, with a short /i/name URL. Never reruns UI or API actions when a dashboard opens. Shares bounded recorded data and the reviewed definition, so admin and share:true are required. Republish requires expectedVersion from grafana_dashboard.", input: { id: str("Notebook short name"), run: str("Frozen run id to publish"), share: { type: "boolean", default: false }, expectedVersion: { type: "integer" }, dtUrl: str("dt backend URL reachable from Grafana; default http://dt:4000"), datasourceUid: str("Infinity datasource uid; default dev-tool-json"), folderUid: str("Grafana folder") }, required: ["id", "run"], run: (a) => require_investigation_publication().publish(a) }
+      ].map((t) => ({ ...t, group: "investigations", origin: "built-in", strictInput: true, logArgs: ["id", "run", "title", "allow_actions"] }));
+    };
   }
 });
 
@@ -84096,7 +85356,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "2d489287b84d331554dd0375077baa25d580e778a62857c037206618d6133abf";
+      if (true) return "eafe5263a7d7e866e9036233c48714c7ffb50289e67b66bd26fdce4e77107ec2";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -85033,6 +86293,8 @@ var require_tool_profiles = __commonJS({
       "tool_execute"
     ];
     var PROFILES = {
+      investigations: { description: "Save bug exploration automatically as a general UI/API/Elasticsearch/Postgres notebook, inspect definitions, reproduce with explicit checks and publish frozen reports to Grafana.", includeCore: false, names: [...DISCOVERY, "save_investigation", "reproduce_issue", "find_investigations", "read_investigation", "publish_investigation", "code", "result_read", "job_cancel", "pg_query", "es_search", "api_request_replay", "ui_trace", "ui_trace_save"] },
+      grafana: { description: "Grafana discovery, dashboard CRUD, datasource queries and dt dashboard examples; compose through code. Normal grants apply.", includeCore: false, names: ["save_investigation", "reproduce_issue", "find_investigations", "read_investigation", "publish_investigation", "pg_notebook", "grafana_status", "grafana_dashboards", "grafana_dashboard", "grafana_datasources", "grafana_query", "grafana_example", "code", "result_read", "tool_search", "tool_describe"] },
       "semantic-read": { description: 'Four read-only Joern question tools: discover retained analyses, map entry behavior, trace a value, and inspect or aggregate retained evidence. Reuse supplied analysis ids; otherwise discover once. Combined map AND trace: call what_happens_from with analysis,entry,parameter,sink,argument,assumptions. Use ready summaries and copy their requested fields, evidence URLs and literal predicates exactly. Keep requested mapView/traceView fields even for counts-only questions. When JSON is requested, return the requested JSON without prose or fences. If a fact/link is missing, query it; never invent it. Follow explicit retry arguments after a failed identity lookup instead of repeating unchanged filters. For filtered row calculations, pass where to result_read with aggregate:"summary" and the numeric field; value.count is matched rows, retainedRows is the input count before filtering. Static evidence does not verify runtime behavior. Normal grants apply.', includeCore: false, names: ["which_analyses_exist", "what_happens_from", "where_value_flows", "result_read"] },
       "code-semantic": { description: "Question-shaped retained Joern tools plus code for composition and calculation. Native discovery is available; normal grants apply.", includeCore: false, names: ["code", "tool_search", "tool_describe", "result_read", "which_analyses_exist", "what_happens_from", "where_value_flows"] },
       "code-discovery": { description: "Native capability search and schema discovery; execute queries and calculations inside code. Normal grants apply.", includeCore: false, names: ["code", "tool_search", "tool_describe"] },
@@ -95318,392 +96580,6 @@ var require_tools_kafka_actions = __commonJS({
   }
 });
 
-// lib/ui-trace.js
-var require_ui_trace = __commonJS({
-  "lib/ui-trace.js"(exports2, module2) {
-    var fs3 = require("node:fs");
-    var path3 = require("node:path");
-    var crypto = require("node:crypto");
-    var A = require_access();
-    var E = require_execution();
-    var C = require_config();
-    var { readJson, writeJson } = require_util2();
-    var digest = (x) => crypto.createHash("sha256").update(JSON.stringify(x)).digest("hex");
-    var dir = () => A.scopedDirectory(path3.join(C.PATHS.cache, "ui-traces"));
-    var validId = (id) => {
-      if (!/^[a-z0-9][a-z0-9_-]{0,79}$/i.test(id || "")) throw Error("Invalid UI trace id");
-      return id;
-    };
-    var arr = (x) => Array.isArray(x) ? x : [];
-    var quote = (x) => '"' + String(x).replace(/"/g, '""') + '"';
-    var bindingKeys = ["services", "fields", "transports", "databases", "database_links"];
-    var signature = (o) => String(o.signature ?? o.args ?? "").trim().replace(/\s+/g, " ");
-    var routine = (o) => ["function", "procedure", "aggregate", "window"].includes(o.kind);
-    var error = (message, code = "DT_ARGUMENT_INVALID", statusCode = 400) => Object.assign(Error(message), { code, statusCode });
-    function validate(def) {
-      if (!def || typeof def !== "object" || Array.isArray(def) || Buffer.byteLength(JSON.stringify(def)) > 131072) throw error("definition must be an object up to 128 KiB");
-      if (typeof def.title !== "string" || !def.title.trim() || def.title.length > 160) throw error("definition.title is required (max 160 characters)");
-      const recipe = require_ui_trace_browser().validate(def.recipe);
-      for (const key of bindingKeys) if (def[key] !== void 0 && (!Array.isArray(def[key]) || def[key].length > 50)) throw error(`${key} must be an array of at most 50 bindings`);
-      for (const s of arr(def.services)) if (!s.service || !s.analysis || !s.entry || typeof s.entry !== "object") throw error("Service bindings require service, exact analysis and entry selector");
-      for (const f of arr(def.fields)) if (!f.service || !f.repo || !/^[a-f0-9]{40}$/i.test(f.sha || "") || !f.file || !Number.isInteger(f.line) || f.line < 1 || !f.db || !f.object || !f.column || !f.reason) throw error("Field bindings require service, repo, full sha, exact file/line, db, object, column and reason");
-      for (const t of arr(def.transports)) if (!t.service || !t.repo || !/^[a-f0-9]{40}$/i.test(t.sha || "") || !t.file || !Number.isInteger(t.line) || t.line < 1 || !t.target_service || !t.path || !t.method || !t.reason) throw error("Transport bindings require service, repo, full sha, exact file/line, target_service, method, path and reason");
-      const text = (x) => typeof x === "string" && x.trim().length > 0 && x.length <= 2e3, object = (x) => text(x) && x.includes(".");
-      for (const b of arr(def.databases)) if (!text(b.service) || !text(b.repo) || !/^[a-f0-9]{40}$/i.test(b.sha || "") || !text(b.file) || !Number.isInteger(b.line) || b.line < 1 || !text(b.db) || !object(b.object) || !text(b.reason)) throw error("Database bindings require service, repo, full sha, exact file/line, db, qualified object and reason");
-      for (const b of arr(def.database_links)) if (!text(b.db) || !object(b.object) || !text(b.target_db) || !object(b.target_object) || !text(b.reason)) throw error("Database links require db, qualified object, target_db, target_object and reason");
-      for (const b of [...arr(def.fields), ...arr(def.databases), ...arr(def.database_links)]) {
-        for (const key of ["signature", "target_signature"]) if (b[key] !== void 0 && (typeof b[key] !== "string" || b[key].length > 2e3)) throw error("Routine signatures must be strings up to 2000 characters");
-        if (b.columns !== void 0 && (!Array.isArray(b.columns) || b.columns.length > 50 || b.columns.some((c) => !text(c)))) throw error("columns must contain at most 50 field names");
-      }
-      return { title: def.title, description: String(def.description || "").slice(0, 4e3), recipe, ...Object.fromEntries(bindingKeys.map((k) => [k, arr(def[k])])) };
-    }
-    function get(id, revision) {
-      validId(id);
-      if (revision && !/^[a-f0-9]{64}$/.test(revision)) throw error("Invalid recipe revision");
-      const value = readJson(revision ? path3.join(dir(), id, "revisions", revision + ".json") : path3.join(dir(), id, "current.json"));
-      if (!value) throw error("UI trace recipe is unavailable in this task", "DT_NOT_FOUND", 404);
-      return value;
-    }
-    function save({ id, definition, expected_revision }) {
-      validId(id);
-      definition = validate(definition);
-      let previous;
-      try {
-        previous = get(id);
-      } catch (e) {
-        if (e.code !== "DT_NOT_FOUND") throw e;
-      }
-      if ((previous?.revision || null) !== expected_revision) throw error("Recipe changed; reload it before saving", "DT_REVISION_CONFLICT", 409);
-      const revision = digest(definition), value = { id, revision, definition, at: (/* @__PURE__ */ new Date()).toISOString() };
-      writeJson(path3.join(dir(), id, "revisions", revision + ".json"), value);
-      writeJson(path3.join(dir(), id, "current.json"), value);
-      return value;
-    }
-    function edit({ id, expected_revision, patch }) {
-      if (!patch || typeof patch !== "object" || Array.isArray(patch) || Object.keys(patch).some((k) => !["title", "description", "recipe", ...bindingKeys].includes(k))) throw error("Patch may replace title, description, recipe or reviewed binding arrays only");
-      if (!expected_revision) throw error("Editing requires the current expected_revision");
-      return save({ id, expected_revision, definition: { ...get(id).definition, ...patch } });
-    }
-    function list({ q = "" } = {}) {
-      let names = [];
-      try {
-        names = fs3.readdirSync(dir());
-      } catch {
-      }
-      return { envs: C.envNames().filter((name) => A.allowsEnv(name)), recipes: names.filter((n) => /^[a-z0-9][a-z0-9_-]{0,79}$/i.test(n)).flatMap((id) => {
-        try {
-          const r = get(id);
-          return [{ id, title: r.definition.title, revision: r.revision, at: r.at }];
-        } catch {
-          return [];
-        }
-      }).filter((r) => (r.id + " " + r.title).toLowerCase().includes(q.toLowerCase())).slice(0, 200) };
-    }
-    function retained(result) {
-      const r = require_results().load(result);
-      if (r?.view !== "ui-trace") throw error("UI trace result is unavailable", "DT_NOT_FOUND", 404);
-      return r.data;
-    }
-    function publicExchange(e) {
-      return { id: e.id, at: e.at, request: { method: e.request.method, url: e.request.url }, response: { status: e.response.status }, route: e.route, gaps: e.gaps };
-    }
-    function staticAsset(e) {
-      if (arr(e.route?.candidates).length || !["GET", "HEAD"].includes(e.request.method)) return false;
-      return /\.(?:css|m?js|map|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|otf|eot|mp4|webm)$/i.test(new URL(e.request.url).pathname) || /^(?:image\/|font\/|text\/css|(?:application|text)\/(?:javascript|ecmascript))/i.test(e.response?.headers?.["content-type"] || "");
-    }
-    async function graph({ recipe, env, state = {}, exchanges = [], gaps = [] }, deps = {}) {
-      const definition = recipe.definition, nodes = [], edges = [], groups = [], all = /* @__PURE__ */ new Map(), edgeIds = /* @__PURE__ */ new Set(), expanded = /* @__PURE__ */ new Set(), queue = [], catalog = /* @__PURE__ */ new Map();
-      gaps = [...gaps];
-      const gap = (kind, detail, extra = {}) => {
-        if (gaps.length < 250) gaps.push({ kind, detail, ...extra });
-      };
-      let nodeClipped = false, edgeClipped = false;
-      const captured = exchanges.length;
-      exchanges = exchanges.filter((e) => !staticAsset(e));
-      if (exchanges.length < captured) gap("static-assets-omitted", `${captured - exchanges.length} unmatched static assets omitted before applying the request budget; cached handler matches remain included`);
-      const node = (n) => {
-        if (all.has(n.id)) return all.get(n.id);
-        if (nodes.length >= 600) {
-          if (!nodeClipped) gap("node-budget", "Diagram reached 600 nodes; narrow the captured requests");
-          nodeClipped = true;
-          return null;
-        }
-        nodes.push(n);
-        all.set(n.id, n);
-        return n;
-      };
-      const edge = (from, to, label, certainty, evidence, extra = {}) => {
-        if (!all.has(from) || !all.has(to)) return;
-        const id = digest([from, to, label, extra.kind]).slice(0, 24);
-        if (edgeIds.has(id)) return;
-        if (edges.length >= 1500) {
-          if (!edgeClipped) gap("edge-budget", "Diagram reached 1,500 edges; narrow the captured requests");
-          edgeClipped = true;
-          return;
-        }
-        edgeIds.add(id);
-        edges.push({ id, from, to, label, certainty, evidence, ...extra });
-      };
-      node({ id: "ui", kind: "ui", name: definition.title, state, recipe: definition.recipe });
-      const enqueue = (service, from, request, certainty, evidence) => {
-        if (!service) return;
-        queue.push({ service, from, request, certainty, evidence });
-      };
-      const manualRoutes = require_routes().resolver(arr(definition.services).filter((s) => s.path && s.method && s.reason).map((s) => ({ service: s.service, effective: { endpoints: [{ path: s.path, method: s.method }] } })));
-      for (const e of exchanges.slice(0, 50)) {
-        const id = "request:" + e.id;
-        node({ id, kind: "request", name: e.request.method + " " + (e.route?.path || new URL(e.request.url).pathname), exchange: e.id, url: e.request.url, status: e.response.status, route: e.route });
-        edge("ui", id, "HTTP " + (e.response.status || "pending"), "observed", { exchange: e.id, at: e.at }, { kind: "browser-request" });
-        const corrections = manualRoutes(e.request.url, e.request.method).candidates, candidates = corrections.length ? corrections : arr(e.route?.candidates);
-        if (corrections.length) gap("declared-route", "Handler attribution was supplied by a reviewed recipe binding", { request: id });
-        if (!candidates.length) gap("route-unresolved", "No cached handler matches this observed request", { request: id });
-        if (candidates.length > 1) gap("route-ambiguous", "Multiple handlers match the URL; candidate branches remain separate", { request: id });
-        if (candidates.length > 8) gap("route-budget", "Only the first eight handler candidates are included; narrow or correct route attribution", { request: id });
-        for (const candidate of candidates.slice(0, 8)) enqueue(candidate.service, id, candidate, corrections.length ? "declared" : candidates.length === 1 ? "static" : "candidate", { kind: corrections.length ? "manual-route-binding" : "route-pattern", exchange: e.id, candidate, ...corrections.length ? { reason: definition.services.find((s) => s.service === candidate.service && s.path === candidate.path && s.method === candidate.method)?.reason } : {} });
-      }
-      if (exchanges.length > 50) gap("request-budget", "Only the first 50 captured requests are included");
-      if (!state.image) gap("screenshot-unavailable", "Capture the saved UI recipe to attach its last-state screenshot");
-      if (!exchanges.length) gap("requests-missing", "Replay the UI recipe or select previously captured exchanges; no traffic was invented");
-      const passportCache = /* @__PURE__ */ new Map(), readPassport = deps.passport || ((s) => require_passport().load(s, { env }));
-      const loadPassport = (s) => {
-        if (!passportCache.has(s)) passportCache.set(s, readPassport(s));
-        return passportCache.get(s);
-      };
-      const analyses = deps.analyses || (() => require_semantic_code().list({ versions: true }).analyses);
-      let retainedAnalyses;
-      const describe = deps.describe || ((name) => require_pgindex().describe(env, name, { body: false }));
-      const query = deps.query || ((analysis, from) => require_semantic_query().query({ operation: "flowmap", env, from, maxMethods: 16, maxStates: 160, maxHops: 10, budgetMs: 5e3 }, [analysis], { runQuery: require_semantic_code().runQuery }));
-      const dbExpanded = /* @__PURE__ */ new Set(), dbStack = /* @__PURE__ */ new Set(), fieldExpanded = /* @__PURE__ */ new Set(), matchedDbLinks = /* @__PURE__ */ new Set();
-      function dbTarget(from, b, certainty, evidence, fields = [], depth = 0) {
-        E.check();
-        const name = b.object || (b.table?.includes(".") ? b.table : b.schema && b.table ? b.schema + "." + b.table : b.function);
-        if (!name) {
-          gap("database-object-unresolved", "Database boundary lacks a qualified table/function identity", { node: from });
-          return;
-        }
-        const key = (b.db ? b.db + ":" : "") + name;
-        if (!catalog.has(key)) {
-          try {
-            catalog.set(key, describe(key));
-          } catch {
-            catalog.set(key, []);
-          }
-        }
-        const candidates = catalog.get(key).filter((o2) => o2.kind !== "unknown"), found = candidates.filter((o2) => (!b.function || routine(o2)) && (b.signature === void 0 || routine(o2) && signature(o2) === signature({ signature: b.signature })));
-        if (found.length !== 1) {
-          gap("database-identity-unresolved", "Catalog object is missing or ambiguous; specify the database alias and exact schema/object", { node: from, object: key });
-          return;
-        }
-        const o = found[0], isFn = routine(o), sig = signature(o), id = "db:" + o.db + ":" + o.object + (isFn ? "@" + digest([o.kind, sig]).slice(0, 12) : "");
-        node({ id, kind: isFn ? o.kind === "procedure" ? "procedure" : "function" : "table", objectKind: o.kind, name: o.object + (isFn ? "(" + sig + ")" : ""), db: o.db, object: o.object, ...isFn ? { signature: sig } : {}, columns: arr(o.columns).map((c) => ({ name: c.name, type: c.type })), arguments: o.arg_list });
-        edge(from, id, b.access || "DB boundary", certainty, evidence, { kind: "database-boundary" });
-        for (const name2 of [...new Set(fields)].slice(0, 50)) {
-          const column = arr(o.columns).find((c) => c.name === name2) || arr(o.arg_list).find((c) => c.name === name2 && ["out", "table", "inout"].includes(c.mode));
-          if (!column) {
-            gap("column-unresolved", "Declared field is absent from the retained catalog", { object: key, column: name2 });
-            continue;
-          }
-          const cid = id + ":" + name2;
-          node({ id: cid, kind: "column", objectKind: o.kind, name: name2, db: o.db, object: o.object, ...isFn ? { signature: sig } : {}, column: name2, type: column.type });
-          edge(id, cid, "catalog field", "catalog", { db: o.db, object: o.object, column: name2 }, { kind: "catalog-membership" });
-          edge(from, cid, "field binding", certainty, evidence, { kind: "field-binding", assumption: "Field mapping is declared or statically extracted; runtime value equality remains unknown" });
-          if (isFn && !fieldExpanded.has(cid) && depth < 8) {
-            fieldExpanded.add(cid);
-            try {
-              const lineage = (deps.fieldLineage || ((name3) => require_fieldtrace().dbFields(env, name3)))(o.db + ":" + o.object);
-              const field = lineage.fields.find((f) => f.field === name2);
-              for (const read of arr(field?.reads)) {
-                const hit = read.match(/^([^.]+\.[^.]+)\.([^.]+)$/);
-                if (hit) dbTarget(cid, { db: o.db, table: hit[1], access: "SQL expression reads" }, "static", { object: o.object, field: name2, expression: field.expression, bodyLine: field.line }, [hit[2]], depth + 1);
-              }
-              if (!field?.reads?.length) gap("function-lineage-unresolved", "No supported SQL field expression was resolved; dynamic SQL and procedures may require manual inspection", { object: key, column: name2 });
-            } catch {
-              gap("function-lineage-unavailable", "Function body lineage could not be read from the retained catalog", { object: key });
-            }
-          }
-        }
-        if (dbStack.has(id)) {
-          gap("database-cycle", "A retained database dependency cycle was closed without repeating traversal", { object: key });
-          return;
-        }
-        if (dbExpanded.has(id)) return;
-        if (depth >= 8 || dbExpanded.size >= 64) {
-          gap("database-budget", "Database traversal reached eight hops or 64 objects; narrow the path", { object: key });
-          return;
-        }
-        dbExpanded.add(id);
-        dbStack.add(id);
-        if ((isFn || ["view", "matview"].includes(o.kind)) && candidates.length > 1) gap("routine-dependencies-ambiguous", "Usage dependencies are merged across overloads; supply reviewed signature-specific database_links", { object: key });
-        else if (isFn || ["view", "matview"].includes(o.kind)) {
-          for (const dep of arr(o.uses).filter((d) => d.source === "db" && !d.ambiguous && ["calls", "read", "write", "selects"].includes(d.role)).slice(0, 50)) dbTarget(id, { db: dep.db || o.db, object: dep.target, access: dep.role }, "static", { kind: "catalog-sql-dependency", source: o.object, sourceSignature: sig, detail: dep.detail, where: dep.where }, [], depth + 1);
-          if (arr(o.uses).some((d) => d.ambiguous)) gap("database-dependency-ambiguous", "Ambiguous SQL references were not followed", { object: key });
-          if (arr(o.uses).length > 50) gap("database-dependency-budget", "Only the first 50 dependencies per database object are followed", { object: key });
-          gap("sql-static-coverage", "Cached SQL dependencies are static; dynamic SQL, predicates, triggers and field-value equality are not proven", { object: key });
-        }
-        for (const [index, link] of arr(definition.database_links).entries()) if (link.db === o.db && link.object === o.object && (link.signature === void 0 || signature({ signature: link.signature }) === sig)) {
-          matchedDbLinks.add(index);
-          dbTarget(id, { db: link.target_db, object: link.target_object, signature: link.target_signature, access: link.access || "reviewed database link" }, "declared", { reason: link.reason, sourceSignature: sig, review: "Recheck this declaration after a catalog refresh" }, arr(link.columns), depth + 1);
-        }
-        dbStack.delete(id);
-      }
-      while (queue.length && expanded.size < 20) {
-        E.check();
-        const item = queue.shift(), { service, from, request } = item, sid = "service:" + service;
-        const bound = definition.services.find((s) => s.service === service && (!s.path || s.path === request.path) && (!s.method || s.method === request.method));
-        const visit = digest([service, bound?.entry || request.handler, request.path, request.method]);
-        node({ id: sid, kind: "service", name: service });
-        edge(from, sid, request.method + " " + request.path, item.certainty, item.evidence, { kind: "handler-candidate" });
-        if (expanded.has(visit)) continue;
-        expanded.add(visit);
-        let p;
-        try {
-          p = loadPassport(service);
-        } catch {
-          gap("passport-unavailable", "Service passport is unavailable", { service });
-          continue;
-        }
-        if (p?.env && p.env !== env) {
-          gap("environment-mismatch", "Passport environment differs from the diagram; no source path was attached", { service });
-          continue;
-        }
-        const repo = typeof p?.repo === "string" ? p.repo : p?.repo?.project + "/" + p?.repo?.repo, sha = p?.repo?.sha;
-        retainedAnalyses ??= analyses();
-        let selected = bound ? retainedAnalyses.find((a) => a.id === bound.analysis) : retainedAnalyses.find((a) => a.repo === repo && a.sha === sha && !a.workspace);
-        if (!selected || selected.repo !== repo || selected.sha !== sha) {
-          gap("analysis-missing", "Select an exact retained Joern analysis matching this passport revision; no parse is started", { service, repo, sha });
-          continue;
-        }
-        const analysis = deps.loadAnalysis ? deps.loadAnalysis(selected.id) : require_semantic_code().load(selected.id);
-        let selector = bound?.entry;
-        if (!request.handler && !request.where) {
-          const candidates = arr(p?.effective?.endpoints).filter((e) => (!e.method || e.method === "ANY" || e.method === request.method) && e.path === request.path);
-          if (candidates.length === 1) {
-            request.handler = candidates[0].handler;
-            request.where = candidates[0].file ? candidates[0].file + ":" + candidates[0].line : "";
-          } else if (candidates.length > 1) gap("downstream-handler-ambiguous", "Declared transport matches multiple ingress handlers", { service });
-        }
-        if (!selector) {
-          const at = String(request.where || "").match(/^(.*):(\d+)$/);
-          if (at) selector = { kind: "method", file: at[1], line: Number(at[2]) };
-          else if (request.handler) selector = { kind: "method", signature: request.handler };
-        }
-        if (!selector) {
-          gap("handler-unresolved", "A precise retained entry selector is required", { service });
-          continue;
-        }
-        let result;
-        try {
-          result = await query(analysis, selector);
-        } catch {
-          E.check();
-          gap("joern-unavailable", "Retained Joern map could not be queried; inspect semantic capabilities or select a compatible worker", { service, analysis: selected.id });
-          continue;
-        }
-        const map = result.flowMap;
-        if (!map?.entries?.length) {
-          gap("entry-unresolved", "No unique Joern entry was resolved; correct the service entry selector", { service, analysis: selected.id });
-          continue;
-        }
-        groups.push({ id: "group:" + digest(visit).slice(0, 12), service, analysis: selected.id, repo, sha, members: [] });
-        const group = groups.at(-1);
-        for (const n of map.nodes) {
-          const id = service + ":" + n.id;
-          if (node({ ...n, id, kind: n.kind || "state", name: n.code || n.kind, service, group: sid })) {
-            group.members.push(id);
-          }
-        }
-        for (const entry of map.entries) edge(sid, service + ":" + entry, "retained entry", bound ? "declared" : "static", { analysis: selected.id, selector, ...bound ? { reason: bound.reason || "Recipe-selected handler binding; runtime dispatch is unverified" } : {} }, { kind: "entry-binding" });
-        for (const { id, from: from2, to, ...e } of map.edges) edge(service + ":" + from2, service + ":" + to, e.polarity || e.kind, "static", e.evidence, e);
-        for (const n of map.nodes) {
-          const from2 = service + ":" + n.id;
-          for (const call of arr(p?.effective?.dbCalls).filter((c) => c.file === n.file && c.line === n.line)) dbTarget(from2, { db: call.db, function: call.function || call.name || call.call, access: "function / procedure call" }, "static", { repo, sha, file: n.file, line: n.line });
-          for (const portId of arr(n.ports)) {
-            const port = map.ports.find((p2) => p2.id === portId);
-            if (!port) continue;
-            const b = port.boundary || {};
-            if (["db-read", "db-write"].includes(port.portType)) dbTarget(from2, { ...b, access: port.portType }, port.certainty || "declared", port.evidence, arr(b.columns));
-            if (port.portType === "http-egress") {
-              if (b.target_service && b.path && b.method) enqueue(b.target_service, from2, { path: b.path, method: b.method }, "declared", { port: port.id, evidence: port.evidence, mappings: port.mappings });
-              else gap("http-target-unresolved", "HTTP boundary lacks an explicit target service, verb or path", { service, node: from2 });
-            }
-          }
-          for (const f of definition.fields.filter((f2) => f2.service === service && f2.repo === n.repo && f2.sha === n.sha && f2.file === n.file && f2.line === n.line)) dbTarget(from2, { db: f.db, object: f.object, signature: f.signature, access: "declared binding" }, "declared", { reason: f.reason, file: f.file, line: f.line }, [f.column]);
-          for (const b of arr(definition.databases).filter((b2) => b2.service === service && b2.repo === n.repo && b2.sha === n.sha && b2.file === n.file && b2.line === n.line)) dbTarget(from2, { db: b.db, object: b.object, signature: b.signature, access: "declared database binding" }, "declared", { reason: b.reason, file: b.file, line: b.line }, arr(b.columns));
-          for (const t of definition.transports.filter((t2) => t2.service === service && t2.repo === n.repo && t2.sha === n.sha && t2.file === n.file && t2.line === n.line)) enqueue(t.target_service, from2, { path: t.path, method: t.method }, "declared", { reason: t.reason, file: t.file, line: t.line });
-        }
-        for (const g of arr(result.gaps).slice(0, 30)) gap("joern-" + g.kind, g.detail || g.message || "Static analysis gap", { service });
-        for (const assumption of arr(map.assumptions)) gap("static-assumption", assumption.detail, { service });
-      }
-      if (queue.length) gap("service-budget", "Service traversal reached 20 distinct entries; remaining branches were omitted");
-      const dangling = edges.filter((e) => e.kind === "handler-candidate").length;
-      const atSource = (id, b) => {
-        const n = all.get(id);
-        return n?.service === b.service && n.repo === b.repo && n.sha === b.sha && n.file === b.file && n.line === b.line;
-      };
-      for (const f of definition.fields) if (!edges.some((e) => e.kind === "field-binding" && atSource(e.from, f) && all.get(e.to)?.db === f.db && all.get(e.to)?.object === f.object && all.get(e.to)?.column === f.column)) gap("field-binding-unmatched", "Declared field binding did not match a returned state and catalog field", { service: f.service, file: f.file, line: f.line, column: f.column });
-      for (const t of definition.transports) if (!edges.some((e) => e.kind === "handler-candidate" && atSource(e.from, t) && e.to === "service:" + t.target_service)) gap("transport-binding-unmatched", "Declared transport binding did not match the exact returned source state", { service: t.service, file: t.file, line: t.line });
-      for (const b of arr(definition.databases)) if (!edges.some((e) => e.kind === "database-boundary" && atSource(e.from, b) && all.get(e.to)?.db === b.db && all.get(e.to)?.object === b.object)) gap("database-binding-unmatched", "Declared database binding did not match the exact source state and catalog object", { service: b.service, file: b.file, line: b.line });
-      for (const [index, link] of arr(definition.database_links).entries()) if (!matchedDbLinks.has(index)) gap("database-link-unmatched", "Reviewed database link source was not reached or its signature did not match", { object: link.db + ":" + link.object });
-      return { protocol: "dt.ui-trace/v1", id: recipe.id, revision: recipe.revision, title: definition.title, description: definition.description, env, at: (/* @__PURE__ */ new Date()).toISOString(), definition, state, exchanges: exchanges.slice(0, 50).map(publicExchange), nodes, edges, groups, gaps, proof: { runtime: "browser-requests-only", distributedExecution: "unknown", feasibility: "unknown", fieldValues: "unverified", complete: false }, counts: { requests: exchanges.slice(0, 50).length, services: nodes.filter((n) => n.kind === "service").length, states: new Set(groups.flatMap((g) => g.members)).size, tables: nodes.filter((n) => n.kind === "table").length, routines: nodes.filter((n) => ["function", "procedure"].includes(n.kind)).length, fields: nodes.filter((n) => n.kind === "column").length, connections: edges.length, handlerCandidates: dangling } };
-    }
-    function present(model) {
-      const view = require_results().saveView("ui-trace", model, { title: model.title, env: model.env, story: A.owner().storyId });
-      const result = view.split("/").pop(), preview = { id: model.id, revision: model.revision, counts: model.counts, proof: model.proof, gaps: model.gaps.slice(0, 8).map((g) => Object.fromEntries(["kind", "detail", "service", "object", "column"].filter((k) => g[k] !== void 0).map((k) => [k, String(g[k]).slice(0, k === "detail" ? 350 : 120)]))), gapsTotal: model.gaps.length, view, workbench: require_results().publicUrl() + "/ui-trace?result=" + result + "&story=" + encodeURIComponent(A.owner().storyId), next: "Open the UI trace to expand service paths, inspect evidence, edit the replay recipe or run an explicit read-only field query." };
-      while (preview.gaps.length && Buffer.byteLength(JSON.stringify(preview)) > 7900) preview.gaps.pop();
-      preview.previewTruncated = preview.gaps.length < model.gaps.length || model.gaps.some((g) => String(g.detail || "").length > 350);
-      return preview;
-    }
-    async function collect(args, { log = () => {
-    } } = {}) {
-      const recipe = get(args.id, args.revision), env = args.env || C.envNames()[0];
-      A.checkEnv(env);
-      C.getEnv(env);
-      let state = {}, exchanges = [], gaps = [];
-      if (args.previous) {
-        const old = retained(args.previous);
-        if (old.id !== recipe.id) throw error("Previous result belongs to a different recipe");
-        state = old.state;
-        exchanges = old.exchanges;
-        gaps.push({ kind: "retained-browser-state", detail: "Screenshot and HTTP observations are retained from " + old.at + "; code/catalog evidence is collected again" });
-      }
-      if (args.capture) {
-        log("Replaying UI recipe in an isolated browser");
-        const r = await require_ui_trace_browser().capture(recipe.definition.recipe, args.params || {});
-        state = r.state;
-        exchanges = r.exchanges;
-        gaps = r.gaps;
-      }
-      if (args.exchange_ids?.length) exchanges = args.exchange_ids.map((id) => require_api_client().get(id));
-      log("Joining requests to retained Joern paths and catalog fields");
-      const model = await graph({ recipe, env, state, exchanges, gaps });
-      E.check();
-      return present(model);
-    }
-    async function run(args = {}) {
-      const J = require_jobs();
-      if (args.job) {
-        const job2 = J.find(args.job);
-        if (!job2?.key.startsWith("ui-trace:")) throw error("UI trace job is unavailable", "DT_NOT_FOUND", 404);
-        return require_semantic_code().waitJob(job2, args.waitMs || 0);
-      }
-      if (!args.id) throw error("id or job is required");
-      const recipe = get(args.id, args.revision);
-      args = { ...args, revision: recipe.revision };
-      const job = J.start("ui-trace:" + crypto.randomUUID(), "UI trace " + args.id, (log) => collect(args, { log }));
-      return require_semantic_code().waitJob(job, args.waitMs || 0);
-    }
-    function queryDraft(node, env) {
-      if (!node || !["table", "column"].includes(node.kind) || ["function", "procedure", "aggregate", "window"].includes(node.objectKind)) return null;
-      const parts = node.object.split(".");
-      if (parts.length !== 2) return null;
-      const columns = node.column ? quote(node.column) : arr(node.columns).slice(0, 8).map((c) => quote(c.name)).join(", ");
-      if (!columns) return null;
-      return { env, db: node.db, sql: `SELECT ${columns} FROM ${parts.map(quote).join(".")} WHERE FALSE LIMIT 20` };
-    }
-    module2.exports = { validate, save, edit, get, list, retained, graph, present, collect, run, queryDraft };
-  }
-});
-
 // lib/tools-ui-trace.js
 var require_tools_ui_trace = __commonJS({
   "lib/tools-ui-trace.js"(exports2, module2) {
@@ -96841,6 +97717,8 @@ var require_tools = __commonJS({
     TOOLS.push(...require_tools_workbench()());
     TOOLS.push(...require_tools_ui_pages()());
     TOOLS.push(...require_tools_named_views()());
+    TOOLS.push(...require_tools_grafana()());
+    TOOLS.push(...require_tools_investigations()());
     TOOLS.push(...require_tools_workspace_editor()({ str, int }));
     TOOLS.push(...require_studio_present().wrap(require_tools_gradle_inventory()({ str, int })));
     TOOLS.push(...require_studio_present().wrap(require_tools_automation_flow()({ str, int })));
@@ -97263,8 +98141,10 @@ var require_tools = __commonJS({
         } catch {
         }
         responseFacts = require_observations().toolResult(name === "tool_execute" ? args.name : name, r);
+        require_investigation_capture().record(name, args, r, { source });
         return r;
       } catch (e) {
+        require_investigation_capture().record(name, args, e.exchange ? { request: e.exchange.request } : null, { source, error: e.message });
         error = e.message;
         observedError = e;
         throw e;
@@ -104588,6 +105468,34 @@ var require_server2 = __commonJS({
     var routes = [
       ["GET", "/model/v1/models", true, (req, res) => require_model_gateway().handle(req, res, "models")],
       ["POST", "/model/v1/chat/completions", true, async (req, res) => require_model_gateway().handle(req, res, "chat/completions", await readJsonBody(req))],
+      ["GET", "/investigations", true, page("investigations.html")],
+      ["GET", "/api/grafana/investigation", true, (req, res, url) => {
+        res.setHeader("cache-control", "no-store");
+        send(res, 200, require_investigation_publication().data(Object.fromEntries(url.searchParams)));
+      }],
+      ["GET", "/i/*", true, (req, res, url) => {
+        res.writeHead(302, { location: require_investigation_publication().redirect(url.pathname.split("/").pop()), "cache-control": "no-store" });
+        res.end();
+      }],
+      ["GET", "/api/grafana/notebook", true, async (req, res, url) => {
+        res.setHeader("cache-control", "no-store");
+        send(res, 200, await require_pg_notebooks().data(Object.fromEntries(url.searchParams)));
+      }],
+      ["GET", "/n/*", true, (req, res, url) => {
+        res.writeHead(302, { location: require_pg_notebooks().redirect(url.pathname.split("/").pop(), url.searchParams), "cache-control": "no-store" });
+        res.end();
+      }],
+      ["GET", "/notebooks", true, (req, res, url) => {
+        if (url.searchParams.get("grafana") === "1") {
+          res.writeHead(302, { location: require_pg_notebooks().redirect(url.searchParams.get("id"), url.searchParams), "cache-control": "no-store" });
+          res.end();
+        } else page("notebooks.html")(req, res, url);
+      }],
+      ["GET", "/api/grafana/data/*", true, async (req, res, url) => {
+        const args = Object.fromEntries(url.searchParams);
+        res.setHeader("cache-control", "no-store");
+        send(res, 200, await require_grafana().data(url.pathname.split("/").pop(), args));
+      }],
       ["GET", "/api/capabilities", true, async (req, res, url) => send(res, 200, await require_capability_map().graph({ env: url.searchParams.get("env") || void 0 }))],
       ["GET", "/ui-trace", true, page("ui-trace.html")],
       ["GET", "/handbook", true, page("handbook.html")],

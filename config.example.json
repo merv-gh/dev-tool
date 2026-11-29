@@ -122,5 +122,12 @@
   "results": { "maxMb": 500 },
 
   "llm": { "contextWindow": "${LLM_CONTEXT_WINDOW}", "compactAt": "${LLM_COMPACT_AT}", "compactionMode": "${LLM_COMPACTION_MODE}" },
-  "server": { "securityProfile": "local", "publicUrl": "http://127.0.0.1:4000", "apiKey": "${DT_API_KEY}", "accessTokens": [], "allowedOrigins": ["*"], "trustedProxies": [], "ratePerSec": 1, "networkBudgets": {} }
+  "server": { "securityProfile": "local", "publicUrl": "http://127.0.0.1:4000", "apiKey": "${DT_API_KEY}", "accessTokens": [], "allowedOrigins": ["*"], "trustedProxies": [], "ratePerSec": 1, "networkBudgets": {} },
+  "grafana": {
+    "url": "${DT_GRAFANA_URL}",
+    "publicUrl": "${DT_GRAFANA_PUBLIC_URL}",
+    "token": "${DT_GRAFANA_TOKEN}",
+    "gcx": "${DT_GCX:-gcx}",
+    "embed": false
+  }
 }

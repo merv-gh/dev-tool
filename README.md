@@ -1292,3 +1292,9 @@ Use **Open request** on an API route, HTTP port or exchange to enter the interac
 | ![Editable passport boundary graph](docs/screenshots/ux-passport-graph.png) **Correct ports in the graph** | ![Task memory and tool scratchpad](docs/screenshots/ux-context-scratchpad.png) **Keep investigation evidence together** |
 
 Run `node demo/ui-ux.js` for a disposable local demonstration. [Current screenshots](docs/screenshots/README.md#current-investigation-workspace) and [capture instructions](demo/README.md#investigation-ui-playground) include fixture limitations.
+
+Grafana integration: use a configured existing instance or the optional `grafana` Compose profile. GCX-backed tools manage dashboards and datasources, query frames, and generate a native-widget service-health/API-explorer example; dt can serve authenticated JSON datasets. See [Grafana and code mode](docs/grafana.md) for setup, CRUD examples and the disposable live demo.
+
+Interactive [Postgres notebooks](docs/postgres-notebooks.md) provide editable SQL cells, bound parameters and runnable examples; publish them as native Grafana dashboards with short `/n/<name>` links.
+
+[Investigation notebooks](docs/investigation-notebooks.md) turn recent UI/API/Elasticsearch/Postgres exploration into replayable bug reports: `save_investigation`, `read_investigation`, `reproduce_issue`, and frozen Grafana publication.

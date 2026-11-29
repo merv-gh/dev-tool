@@ -152,6 +152,13 @@ async function pageAccess(){if(!(await tools.schemas()).some(t=>t.name==='ui_pag
 const routes = [
   ['GET','/model/v1/models',true,(req,res)=>require('./lib/model-gateway').handle(req,res,'models')],
   ['POST','/model/v1/chat/completions',true,async(req,res)=>require('./lib/model-gateway').handle(req,res,'chat/completions',await readJsonBody(req))],
+  ['GET','/investigations',true,page('investigations.html')],
+  ['GET','/api/grafana/investigation',true,(req,res,url)=>{res.setHeader('cache-control','no-store');send(res,200,require('./lib/investigation-publication').data(Object.fromEntries(url.searchParams)));}],
+  ['GET','/i/*',true,(req,res,url)=>{res.writeHead(302,{location:require('./lib/investigation-publication').redirect(url.pathname.split('/').pop()),'cache-control':'no-store'});res.end();}],
+  ['GET','/api/grafana/notebook',true,async(req,res,url)=>{res.setHeader('cache-control','no-store');send(res,200,await require('./lib/pg-notebooks').data(Object.fromEntries(url.searchParams)));}],
+  ['GET','/n/*',true,(req,res,url)=>{res.writeHead(302,{location:require('./lib/pg-notebooks').redirect(url.pathname.split('/').pop(),url.searchParams),'cache-control':'no-store'});res.end();}],
+  ['GET','/notebooks',true,(req,res,url)=>{if(url.searchParams.get('grafana')==='1'){res.writeHead(302,{location:require('./lib/pg-notebooks').redirect(url.searchParams.get('id'),url.searchParams),'cache-control':'no-store'});res.end();}else page('notebooks.html')(req,res,url);}],
+  ['GET','/api/grafana/data/*',true,async(req,res,url)=>{const args=Object.fromEntries(url.searchParams);res.setHeader('cache-control','no-store');send(res,200,await require('./lib/grafana').data(url.pathname.split('/').pop(),args));}],
   ['GET', '/api/capabilities', true, async (req,res,url) => send(res,200,await require('./lib/capability-map').graph({env:url.searchParams.get('env')||undefined}))],
   ['GET', '/ui-trace', true, page('ui-trace.html')],
   ['GET', '/handbook', true, page('handbook.html')],

@@ -1,6 +1,6 @@
 {
   "protocol": "dt.release-inventory/v1",
-  "sourceDigest": "2d489287b84d331554dd0375077baa25d580e778a62857c037206618d6133abf",
+  "sourceDigest": "eafe5263a7d7e866e9036233c48714c7ffb50289e67b66bd26fdce4e77107ec2",
   "tools": [
     {
       "name": "find",
@@ -43,8 +43,10 @@
         "test/fastrun.live.test.js",
         "test/flows.live.test.js",
         "test/gradle.live.test.js",
+        "test/grafana.live.test.js",
         "test/javacheck.live.test.js",
         "test/lombok-coverage.live.test.js",
+        "test/pg-notebooks.live.test.js",
         "test/pg.live.test.js",
         "test/reproduction.live.test.js",
         "test/semantic-branches.live.test.js",
@@ -178,8 +180,12 @@
         "test/context-ui.test.js",
         "test/context.test.js",
         "test/experiments.test.js",
+        "test/investigations.live.test.js",
+        "test/investigations.test.js",
         "test/offline-js.test.js",
         "test/person-mutations.test.js",
+        "test/pg-notebooks.live.test.js",
+        "test/pg-notebooks.test.js",
         "test/pgindex.test.js",
         "test/request-events.test.js",
         "test/server.test.js",
@@ -196,7 +202,10 @@
         "test/workbench-explorer-ui.test.js",
         "test/workbench.test.js"
       ],
-      "integrationReferences": []
+      "integrationReferences": [
+        "test/investigations.live.test.js",
+        "test/pg-notebooks.live.test.js"
+      ]
     },
     {
       "name": "es_search",
@@ -206,9 +215,13 @@
       "resultContract": false,
       "referenceTests": [
         "test/api-workflows.test.js",
+        "test/investigations.live.test.js",
+        "test/investigations.test.js",
         "test/tool-contracts.test.js"
       ],
-      "integrationReferences": []
+      "integrationReferences": [
+        "test/investigations.live.test.js"
+      ]
     },
     {
       "name": "kafka_topic",
@@ -237,6 +250,7 @@
       "inputSchema": true,
       "resultContract": false,
       "referenceTests": [
+        "test/grafana.test.js",
         "test/server.test.js",
         "test/showcase.test.js"
       ],
@@ -588,6 +602,7 @@
       "inputSchema": true,
       "resultContract": false,
       "referenceTests": [
+        "test/grafana.test.js",
         "test/scripts.test.js"
       ],
       "integrationReferences": []
@@ -736,8 +751,12 @@
         "test/dist.test.js",
         "test/files-delete.test.js",
         "test/global-context.test.js",
+        "test/grafana.live.test.js",
+        "test/grafana.test.js",
         "test/impact-readiness.test.js",
         "test/inline-views.test.js",
+        "test/investigations.test.js",
+        "test/pg-notebooks.live.test.js",
         "test/project-context.test.js",
         "test/reproduction.test.js",
         "test/run-sh.test.js",
@@ -755,7 +774,9 @@
       "integrationReferences": [
         "test/diagrams.live.test.js",
         "test/flows.live.test.js",
+        "test/grafana.live.test.js",
         "test/lombok-coverage.live.test.js",
+        "test/pg-notebooks.live.test.js",
         "test/reproduction.live.test.js",
         "test/runtime-isolation.live.test.js",
         "test/semantic-branches.live.test.js",
@@ -1384,6 +1405,8 @@
         "test/chat-context.test.js",
         "test/code.test.js",
         "test/global-context.test.js",
+        "test/investigations.test.js",
+        "test/pg-notebooks.test.js",
         "test/result-operations.test.js",
         "test/semantic-navigation.test.js",
         "test/server.test.js",
@@ -1797,6 +1820,173 @@
         "test/studio-ui.test.js"
       ],
       "integrationReferences": []
+    },
+    {
+      "name": "pg_notebook",
+      "group": "grafana",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/pg-notebooks.live.test.js",
+        "test/pg-notebooks.test.js"
+      ],
+      "integrationReferences": [
+        "test/pg-notebooks.live.test.js"
+      ]
+    },
+    {
+      "name": "grafana_status",
+      "group": "grafana",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/grafana.live.test.js"
+      ],
+      "integrationReferences": [
+        "test/grafana.live.test.js"
+      ]
+    },
+    {
+      "name": "grafana_dashboards",
+      "group": "grafana",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/grafana.live.test.js"
+      ],
+      "integrationReferences": [
+        "test/grafana.live.test.js"
+      ]
+    },
+    {
+      "name": "grafana_dashboard",
+      "group": "grafana",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/grafana.live.test.js",
+        "test/grafana.test.js",
+        "test/investigations.live.test.js",
+        "test/pg-notebooks.live.test.js"
+      ],
+      "integrationReferences": [
+        "test/grafana.live.test.js",
+        "test/investigations.live.test.js",
+        "test/pg-notebooks.live.test.js"
+      ]
+    },
+    {
+      "name": "grafana_datasources",
+      "group": "grafana",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/investigations.live.test.js",
+        "test/pg-notebooks.live.test.js"
+      ],
+      "integrationReferences": [
+        "test/investigations.live.test.js",
+        "test/pg-notebooks.live.test.js"
+      ]
+    },
+    {
+      "name": "grafana_query",
+      "group": "grafana",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/grafana.live.test.js",
+        "test/grafana.test.js",
+        "test/investigations.live.test.js",
+        "test/pg-notebooks.live.test.js"
+      ],
+      "integrationReferences": [
+        "test/grafana.live.test.js",
+        "test/investigations.live.test.js",
+        "test/pg-notebooks.live.test.js"
+      ]
+    },
+    {
+      "name": "grafana_example",
+      "group": "grafana",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/grafana.live.test.js"
+      ],
+      "integrationReferences": [
+        "test/grafana.live.test.js"
+      ]
+    },
+    {
+      "name": "save_investigation",
+      "group": "investigations",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/investigations.live.test.js",
+        "test/investigations.test.js"
+      ],
+      "integrationReferences": [
+        "test/investigations.live.test.js"
+      ]
+    },
+    {
+      "name": "reproduce_issue",
+      "group": "investigations",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/investigations.live.test.js",
+        "test/investigations.test.js"
+      ],
+      "integrationReferences": [
+        "test/investigations.live.test.js"
+      ]
+    },
+    {
+      "name": "find_investigations",
+      "group": "investigations",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [],
+      "integrationReferences": []
+    },
+    {
+      "name": "read_investigation",
+      "group": "investigations",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/investigations.live.test.js"
+      ],
+      "integrationReferences": [
+        "test/investigations.live.test.js"
+      ]
+    },
+    {
+      "name": "publish_investigation",
+      "group": "investigations",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/investigations.live.test.js"
+      ],
+      "integrationReferences": [
+        "test/investigations.live.test.js"
+      ]
     },
     {
       "name": "workspace_editor",
@@ -2303,6 +2493,9 @@
       ],
       "integrationReferences": [
         "test/api-client.live.test.js",
+        "test/grafana.live.test.js",
+        "test/investigations.live.test.js",
+        "test/pg-notebooks.live.test.js",
         "test/pg.live.test.js",
         "test/reproduction.live.test.js",
         "test/runner.live.test.js",
@@ -3305,6 +3498,7 @@
       "referenceTests": [
         "test/ci-iteration.test.js",
         "test/files-delete.test.js",
+        "test/investigations.test.js",
         "test/model-discovery-eval.test.js",
         "test/result-operations.test.js",
         "test/tool-contracts.test.js",
@@ -3324,6 +3518,7 @@
       "resultContract": false,
       "referenceTests": [
         "test/code.test.js",
+        "test/investigations.test.js",
         "test/model-discovery-eval.test.js",
         "test/result-operations.test.js",
         "test/tool-contracts.test.js",
@@ -4004,12 +4199,16 @@
         "test/api-client.test.js",
         "test/api-collection-workbench.test.js",
         "test/call-outcome.test.js",
+        "test/investigations.live.test.js",
+        "test/investigations.test.js",
         "test/person-mutations.test.js",
         "test/tool-socket.test.js",
         "test/workbench-explorer-ui.test.js",
         "test/workbench-explorer.test.js"
       ],
-      "integrationReferences": []
+      "integrationReferences": [
+        "test/investigations.live.test.js"
+      ]
     },
     {
       "name": "api_request_save",

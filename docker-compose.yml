@@ -51,6 +51,13 @@ services:
       GRAPH_URL: ${GRAPH_URL:-http://graph:8000}
       DT_BROWSER_MCP: ${DT_BROWSER_MCP:-http://browser:8931/mcp}  # dt drives the browser for saved scripts / route discovery
       <<: *utf8-environment
+      DT_GRAFANA_URL: ${DT_GRAFANA_URL:-}              # empty: config.json; bundled instance http://grafana:3000
+      DT_GRAFANA_PUBLIC_URL: ${DT_GRAFANA_PUBLIC_URL:-}
+      DT_GRAFANA_TOKEN: ${DT_GRAFANA_TOKEN:-}
+      DT_GRAFANA_USER: ${DT_GRAFANA_USER:-}
+      DT_GRAFANA_PASSWORD: ${DT_GRAFANA_PASSWORD:-}
+      DT_GRAFANA_EMBED: ${DT_GRAFANA_EMBED:-}
+      DT_GCX: ${DT_GCX:-/opt/gcx/gcx}
       DT_HOME: /dt
       # git's data: a volume (the config folder may be a mount where git cannot chmod; /tmp is lost on restart)
       DT_GIT_DIR: ${DT_GIT_DIR:-/var/dt-git}
@@ -76,11 +83,13 @@ services:
     volumes:
       - ./dist:/app:ro          # the code: bundle + web pages (npm run build); a restart picks up a rebuild
       - ${DT_HOME_DIR:-.}:/dt   # config.json, .env, notes, plugins, scripts/, cache/, repos/, passports/, work/
+      - gcx-bin:/opt/gcx:ro
       - jdk:/opt/jdk:ro         # filled by the jdk profile; empty otherwise
       - dt-git:/var/dt-git      # git data of fetched repos and workspaces
       - dt-work:/var/dt-work    # workspaces (checkouts where tests are written and run)
       - dt-build:/var/dt-build  # Gradle home (caches, daemon, build cache) and Maven repository
     depends_on:
+      gcx: { condition: service_completed_successfully, required: false }
       jdk: { condition: service_completed_successfully, required: false }
       init: { condition: service_completed_successfully }
     ports:
@@ -322,21 +331,46 @@ services:
       - dt-prometheus:/prometheus
     ports: ["127.0.0.1:${DT_PROMETHEUS_PORT:-9090}:9090"]
     mem_limit: 512m
+  gcx:
+    profiles: [grafana, observability]
+    build:
+      context: .
+      dockerfile: dev/grafana/gcx.Dockerfile
+    volumes: [gcx-bin:/out]
+    network_mode: none
+
   grafana:
-    profiles: [observability]
+    profiles: [grafana, observability]
     image: grafana/grafana:13.3.0
+    entrypoint: [/bin/sh, -ec, 'if [ -n "$$GF_SECURITY_ADMIN_PASSWORD" ]; then export GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION=false; fi; exec /run.sh']
     environment:
+      DT_GRAFANA_DT_URL: ${DT_GRAFANA_DT_URL:-http://dt:4000}
+      DT_GRAFANA_DATASOURCE_TOKEN: ${DT_GRAFANA_DATASOURCE_TOKEN:-}
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
-      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
+      GF_SECURITY_ADMIN_USER: ${DT_GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${DT_GRAFANA_PASSWORD:-}
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: ${DT_GRAFANA_DISABLE_ADMIN:-true}
+      GF_SECURITY_ALLOW_EMBEDDING: "true"
+      GF_PLUGINS_PREINSTALL_SYNC: yesoreyeram-infinity-datasource@3.7.3
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/dev-tool.json
     volumes:
+      - grafana-data:/var/lib/grafana
       - ./dev/observability/provisioning:/etc/grafana/provisioning:ro
+      - ./dev/grafana/provisioning/datasources/dev-tool.yaml:/etc/grafana/provisioning/datasources/dev-tool.yaml:ro
       - ./dev/observability/dashboards:/var/lib/grafana/dashboards:ro
     ports: ["127.0.0.1:${DT_GRAFANA_PORT:-3300}:3000"]
     mem_limit: 512m
+    healthcheck:
+      test: [CMD-SHELL, "wget -q -O /dev/null http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
 
 volumes:
+  gcx-bin: {}
+  grafana-data: {}
   dt-prometheus: {}
   webui-data: {}
   jdk: {}

@@ -1,0 +1,16 @@
+apiVersion: 1
+datasources:
+  - name: Dev-tool JSON
+    uid: dev-tool-json
+    type: yesoreyeram-infinity-datasource
+    access: proxy
+    editable: false
+    jsonData:
+      auth_method: none
+      allowedHosts:
+        - ${DT_GRAFANA_DT_URL}
+      httpHeaderName1: Authorization
+      timeoutInSeconds: 30
+      allowDangerousHTTPMethods: false
+    secureJsonData:
+      httpHeaderValue1: Bearer ${DT_GRAFANA_DATASOURCE_TOKEN}

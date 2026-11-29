@@ -13821,6 +13821,690 @@ Workflow: [Build and review a draft change](README.md#ci-review) · Origin: buil
 
 </details>
 
+## grafana
+
+- [`pg_notebook`](#tool-pg_notebook)
+- [`grafana_status`](#tool-grafana_status)
+- [`grafana_dashboards`](#tool-grafana_dashboards)
+- [`grafana_dashboard`](#tool-grafana_dashboard)
+- [`grafana_datasources`](#tool-grafana_datasources)
+- [`grafana_query`](#tool-grafana_query)
+- [`grafana_example`](#tool-grafana_example)
+
+<a id="tool-pg_notebook"></a>
+
+### pg_notebook
+
+Interactive, revisioned Postgres SQL notebooks with bound $1 parameters. example returns three runnable, non-mutating examples for env/db; save/get/list never execute; run executes all cells or cell under viewer grants. inputs bind exact {$param:"name"} references in cell.params, never SQL interpolation. Private by default. publish requires admin, share:true, and Grafana permissions; publishes an immutable SQL definition with native variable controls and short /n/id link. Republish requires expectedVersion. all:true returns full retained run; read bridges exact data.
+
+Workflow: [Extend tools and result views](README.md#extend) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "example",
+        "list",
+        "get",
+        "save",
+        "run",
+        "publish"
+      ],
+      "default": "list"
+    },
+    "id": {
+      "type": "string",
+      "description": "Short lowercase notebook name, up to 36 characters"
+    },
+    "scope": {
+      "type": "string",
+      "enum": [
+        "private",
+        "shared"
+      ],
+      "default": "private"
+    },
+    "env": {
+      "type": "string",
+      "description": "Environment for example"
+    },
+    "db": {
+      "type": "string",
+      "description": "Configured Postgres database for example"
+    },
+    "q": {
+      "type": "string",
+      "description": "Notebook search"
+    },
+    "revision": {
+      "type": "string",
+      "description": "Pinned saved revision"
+    },
+    "expected_revision": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "null for new notebook; current revision for edits"
+    },
+    "definition": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "version:1,title,description,env,db,inputs,cells:[{id,title,description,sql,params,columns:[{field,label,format}]}]. SQL uses bound $1,$2; params may contain {$param:\"input\"}."
+    },
+    "cell": {
+      "type": "string",
+      "description": "Run one cell; omit for all cells"
+    },
+    "params": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Typed notebook input values"
+    },
+    "share": {
+      "type": "boolean",
+      "default": false
+    },
+    "expectedVersion": {
+      "type": "integer",
+      "description": "Current Grafana dashboard version for republish"
+    },
+    "datasourceUid": {
+      "type": "string",
+      "description": "Infinity datasource uid; default dev-tool-json"
+    },
+    "dtUrl": {
+      "type": "string",
+      "description": "dt backend URL reachable from Grafana"
+    },
+    "folderUid": {
+      "type": "string",
+      "description": "Destination Grafana folder"
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}
+```
+
+</details>
+
+<a id="tool-grafana_status"></a>
+
+### grafana_status
+
+Check configured Grafana through GCX; credentials stay on the server.
+
+Workflow: [Extend tools and result views](README.md#extend) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}
+```
+
+</details>
+
+<a id="tool-grafana_dashboards"></a>
+
+### grafana_dashboards
+
+Find Grafana dashboards by title. Compact rows include uid and browser URL; result_read retrieves the full retained response. List is capped at 1000 with complete=false at that boundary.
+
+Workflow: [Extend tools and result views](README.md#extend) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "q": {
+      "type": "string",
+      "description": "Dashboard title search"
+    },
+    "page": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 1,
+      "description": "Search page; follow next when complete=false. all returns full selected page."
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}
+```
+
+</details>
+
+<a id="tool-grafana_dashboard"></a>
+
+### grafana_dashboard
+
+Get, create/update or delete a Grafana dashboard using GCX. get returns version, panels, URL and full JSON read receipt; all=true includes dashboard JSON for editing inside code. Save accepts the full dashboard JSON with its version, never silently overwrites. Delete requires expectedVersion. Shared writes require dt admin and appropriate Grafana permissions. Configured embedding returns view for inline display; external Grafana must allow framing and browser login.
+
+Workflow: [Extend tools and result views](README.md#extend) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "get",
+        "save",
+        "delete"
+      ],
+      "default": "get"
+    },
+    "uid": {
+      "type": "string",
+      "description": "Grafana dashboard uid, not its title"
+    },
+    "dashboard": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Full Grafana dashboard JSON. Keep uid/version for updates; omit id for creation."
+    },
+    "folderUid": {
+      "type": "string",
+      "description": "Destination folder uid"
+    },
+    "expectedVersion": {
+      "type": "integer"
+    },
+    "message": {
+      "type": "string",
+      "description": "Change description"
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}
+```
+
+</details>
+
+<a id="tool-grafana_datasources"></a>
+
+### grafana_datasources
+
+List, create/update or delete Grafana datasources through GCX. No secrets in list previews. Shared configuration writes require dt admin and Grafana Admin. Secure values belong in datasource.secureJsonData, never dashboard JSON.
+
+Workflow: [Extend tools and result views](README.md#extend) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "list",
+        "save",
+        "delete"
+      ],
+      "default": "list"
+    },
+    "uid": {
+      "type": "string",
+      "description": "Datasource uid for delete"
+    },
+    "datasource": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Grafana datasource configuration"
+    },
+    "update": {
+      "type": "boolean",
+      "default": false
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}
+```
+
+</details>
+
+<a id="tool-grafana_query"></a>
+
+### grafana_query
+
+Query configured Grafana datasources through GCX /api/ds/query. Returns frame schemas/counts and exact retained raw read; all=true includes all frames. Grafana permissions apply.
+
+Workflow: [Extend tools and result views](README.md#extend) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "queries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "Grafana query including refId, datasource:{uid,type} and provider query fields"
+      },
+      "minItems": 1
+    },
+    "from": {
+      "type": "string",
+      "description": "Grafana range start; default now-1h"
+    },
+    "to": {
+      "type": "string",
+      "description": "Range end; default now"
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [
+    "queries"
+  ],
+  "additionalProperties": false
+}
+```
+
+</details>
+
+<a id="tool-grafana_example"></a>
+
+### grafana_example
+
+Generate the service health/API explorer example with native Grafana stat/table widgets, navigation buttons and a health action. Default preview makes no Grafana changes; save=true explicitly creates it. Uses the Infinity datasource uid (configure its server-side authentication separately); never puts tokens in panels.
+
+Workflow: [Extend tools and result views](README.md#extend) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "uid": {
+      "type": "string",
+      "description": "New dashboard uid; default dt-services"
+    },
+    "title": {
+      "type": "string",
+      "description": "Dashboard title"
+    },
+    "datasourceUid": {
+      "type": "string",
+      "description": "Infinity datasource uid; default dev-tool-json"
+    },
+    "env": {
+      "type": "string",
+      "description": "Environment; defaults first configured"
+    },
+    "dtUrl": {
+      "type": "string",
+      "description": "dt URL reachable from Grafana backend; default http://dt:4000"
+    },
+    "dtPublicUrl": {
+      "type": "string",
+      "description": "dt URL reachable from browser; defaults configured public URL"
+    },
+    "save": {
+      "type": "boolean",
+      "default": false
+    },
+    "folderUid": {
+      "type": "string",
+      "description": "Optional destination folder"
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}
+```
+
+</details>
+
+## investigations
+
+- [`save_investigation`](#tool-save_investigation)
+- [`reproduce_issue`](#tool-reproduce_issue)
+- [`find_investigations`](#tool-find_investigations)
+- [`read_investigation`](#tool-read_investigation)
+- [`publish_investigation`](#tool-publish_investigation)
+
+<a id="tool-save_investigation"></a>
+
+### save_investigation
+
+Turn bug exploration into a reproducible investigation notebook/report across UI, HTTP API, Elasticsearch and Postgres. Omit cells to automatically collect the last replayable calls in THIS chat; title alone is enough after exploration. Does not execute. Four cell kinds plus note; API uses request, PG uses db/sql/params, elastic uses index/query, UI uses recipe:{url,steps:[{action,role,name,value}]}. Exact {$param:"name"} or {$cell:"earlierId",path:"/rows/0/id"} bindings preserve types. No secrets in definitions. Add checks:{id,cell,path,equals,intent:"bug"|"correctness"}; missing evidence stays inconclusive. New names omit expected_revision. To add checks after a read, pass only id, expected_revision and checks; existing cells/title are preserved. Do not reread a definition that is already supplied.
+
+Workflow: [Extend tools and result views](README.md#extend) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Optional readable name; derived from title"
+    },
+    "title": {
+      "type": "string",
+      "description": "Short bug/investigation title"
+    },
+    "report": {
+      "type": "string",
+      "description": "Symptoms, expected behavior and exploration notes"
+    },
+    "env": {
+      "type": "string",
+      "description": "Environment; defaults first configured"
+    },
+    "capture_recent": {
+      "type": "boolean",
+      "default": true,
+      "description": "Auto-capture when cells are omitted; also repair incomplete cell summaries only when each kind has one unambiguous recent replay input. false requires strict explicit definitions."
+    },
+    "inputs": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Typed input definitions, e.g. {orderId:{type:\"number\",label:\"Order ID\",default:42}}"
+    },
+    "cells": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "Notebook cell or check"
+      },
+      "description": "Optional explicit ordered cells: {id,title,kind:\"pg\"|\"api\"|\"elastic\"|\"ui\"|\"note\",arguments:{...}}. Omit to capture recent exploration automatically."
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "Notebook cell or check"
+      },
+      "description": "Compatibility alias for cells"
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "Notebook cell or check"
+      },
+      "description": "Declarative checks: {id,cell,path,equals,intent}; right:{cell,path} compares two observations"
+    },
+    "definition": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Full version:1,title,report,env,inputs,cells,checks definition, instead of flat arguments"
+    },
+    "expected_revision": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}
+```
+
+</details>
+
+<a id="tool-reproduce_issue"></a>
+
+### reproduce_issue
+
+Run a saved investigation notebook/bug report, all cells by default. UI, API, Elasticsearch and Postgres execute in order; references bind earlier cell data. id is the saved notebook name. Reads preserve normal tool/env grants. UI and non-GET API require allow_actions:true explicitly; otherwise preflight refuses before anything runs. params are typed inputs; runtime values (credentials/form secrets) are never retained. Returns a job; follow next to observe it, never repeat effects. Frozen run id, per-cell errors, checks and verdict. bug-observed requires explicit intent:"bug" checks; no checks means observations only. all:true includes full retained cell data; exact raw read never reruns effects.
+
+Workflow: [Extend tools and result views](README.md#extend) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Saved investigation name from save_investigation/find_investigations"
+    },
+    "revision": {
+      "type": "string",
+      "description": "Optional current revision guard"
+    },
+    "cells": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Only these cell ids; omit to run all in definition order"
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Alias for cells"
+    },
+    "params": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Typed notebook input values"
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Named runtime-only UI/API string values; not saved in definitions or run evidence"
+    },
+    "job": {
+      "type": "string",
+      "description": "Observe an existing job; omit id"
+    },
+    "waitMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 30000,
+      "default": 1000
+    },
+    "request_id": {
+      "type": "string",
+      "description": "Optional retry identity; reuse it after a lost reply to avoid repeating effects"
+    },
+    "allow_actions": {
+      "type": "boolean",
+      "default": false,
+      "description": "Explicitly authorize UI replay and API mutation for this run"
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}
+```
+
+</details>
+
+<a id="tool-find_investigations"></a>
+
+### find_investigations
+
+Find reusable investigation notebooks and bug reproduction reports saved in this chat. Search title/id; runs:true finds frozen execution records. No execution or traffic.
+
+Workflow: [Extend tools and result views](README.md#extend) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "q": {
+      "type": "string",
+      "description": "Title, bug id or notebook name"
+    },
+    "runs": {
+      "type": "boolean",
+      "default": false
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}
+```
+
+</details>
+
+<a id="tool-read_investigation"></a>
+
+### read_investigation
+
+Explore a saved notebook definition before reproduction, or inspect a frozen run by run id without repeating actions. Definitions include ordered UI/API/elastic/PG cells and checks. Run summaries distinguish execution, bug verdict, missing evidence and partial data. all:true returns all retained cell data; read receipts bridge exact raw data.
+
+Workflow: [Extend tools and result views](README.md#extend) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Notebook name; required unless run is provided"
+    },
+    "run": {
+      "type": "string",
+      "description": "Frozen run id from reproduce_issue; takes precedence over id"
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}
+```
+
+</details>
+
+<a id="tool-publish_investigation"></a>
+
+### publish_investigation
+
+Publish a selected frozen investigation run as a native Grafana report, with a short /i/name URL. Never reruns UI or API actions when a dashboard opens. Shares bounded recorded data and the reviewed definition, so admin and share:true are required. Republish requires expectedVersion from grafana_dashboard.
+
+Workflow: [Extend tools and result views](README.md#extend) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Notebook short name"
+    },
+    "run": {
+      "type": "string",
+      "description": "Frozen run id to publish"
+    },
+    "share": {
+      "type": "boolean",
+      "default": false
+    },
+    "expectedVersion": {
+      "type": "integer"
+    },
+    "dtUrl": {
+      "type": "string",
+      "description": "dt backend URL reachable from Grafana; default http://dt:4000"
+    },
+    "datasourceUid": {
+      "type": "string",
+      "description": "Infinity datasource uid; default dev-tool-json"
+    },
+    "folderUid": {
+      "type": "string",
+      "description": "Grafana folder"
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [
+    "id",
+    "run"
+  ],
+  "additionalProperties": false
+}
+```
+
+</details>
+
 ## automation
 
 - [`automation_flow_save`](#tool-automation_flow_save)

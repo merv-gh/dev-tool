@@ -1,0 +1,3380 @@
+{
+  "protocol": "dt.investigation-model/v1",
+  "arm": "verbs",
+  "model": "qwen3.5:4b",
+  "sourceDigest": "6c163c70668da03b1a878b9aed0e9ac9b548fd3b01c3b7c90abe16de94fa8bce",
+  "harnessDigest": "0b608fee22ccdc08a45db1e7e6af9f24385d8a3408441d0b690256dc827ae463",
+  "fixture": "Synthetic adapters; production tool registry, capture, binding, jobs, checks and retention",
+  "settings": {
+    "temperature": 0,
+    "think": false,
+    "num_ctx": 32768,
+    "num_predict": 1200,
+    "maxTurns": 10,
+    "maxCalls": 18,
+    "repeats": 2
+  },
+  "schemas": [
+    {
+      "type": "function",
+      "function": {
+        "name": "result_read",
+        "description": "Read, project or aggregate retained data without rerunning its action. For a filtered count and total, use aggregate:\"summary\", field and optional where:{status:\"open\"}; value contains count/sum/avg/min/max, retainedRows is the full input count. Equality filters use exact types and inspect every retained row. For arithmetic use aggregate (sum/count/avg/min/max/summary) and field; the tool computes over ALL retained rows. retainedComplete describes that calculation. Full reads/aggregates return sourceComplete (alias of sourceCoverage.provenComplete), retainedComplete and sourceView as response metadata, not stored row fields; retainedComplete/complete never imply upstream sourceComplete; use those fields directly for completeness and citations. fields selects only needed columns without bulky payloads. path defaults to /rows for these operations. id is modelContext.resultId or the last segment of view. sourceView links the original retained evidence; cite it rather than the code cell view. Semantic analysis ids are not result ids. all=true returns the whole selected value as typed JSON in one call; otherwise JSON text pages have nextCursor. Optional JSON pointer selects /rows/0 or /flowMap. References expire with retention; save important evidence to task memory. Private to the original user/story.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "modelContext.resultId or id from view"
+            },
+            "path": {
+              "type": "string",
+              "description": "Pointer into original retained data, not response metadata. Empty=root; /rows for projection/aggregation"
+            },
+            "fields": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "minItems": 1,
+              "maxItems": 64,
+              "uniqueItems": true,
+              "description": "Project these exact top-level row fields; combine with all=true for all projected rows. Cannot combine with aggregate."
+            },
+            "aggregate": {
+              "type": "string",
+              "enum": [
+                "count",
+                "sum",
+                "avg",
+                "min",
+                "max",
+                "summary"
+              ],
+              "description": "Compute over the full retained array, never its preview. Numeric operations and summary require field; summary returns count/sum/avg/min/max together. count counts selected rows."
+            },
+            "field": {
+              "type": "string",
+              "description": "Exact numeric row field for sum/avg/min/max/summary; omit for count"
+            },
+            "where": {
+              "type": "object",
+              "maxProperties": 32,
+              "additionalProperties": true,
+              "description": "Exact top-level equality filters combined with AND, e.g. {status:\"open\"}. Primitive literal values only, without coercion: for status === \"open\", pass {status:\"open\"}; omit the equality operator from the value. JSON-encoded objects are accepted."
+            },
+            "cursor": {
+              "type": "string",
+              "description": "nextCursor for the same id/path"
+            },
+            "max_bytes": {
+              "type": "integer",
+              "description": "Maximum UTF-8 JSON text bytes per page",
+              "default": 1024,
+              "minimum": 128,
+              "maximum": 1536
+            },
+            "all": {
+              "type": "boolean",
+              "description": "Full available output; source and model context limits apply."
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "save_investigation",
+        "description": "Turn bug exploration into a reproducible investigation notebook/report across UI, HTTP API, Elasticsearch and Postgres. Omit cells to automatically collect the last replayable calls in THIS chat; title alone is enough after exploration. Does not execute. Four cell kinds plus note; API uses request, PG uses db/sql/params, elastic uses index/query, UI uses recipe:{url,steps:[{action,role,name,value}]}. Exact {$param:\"name\"} or {$cell:\"earlierId\",path:\"/rows/0/id\"} bindings preserve types. No secrets in definitions. Add checks:{id,cell,path,equals,intent:\"bug\"|\"correctness\"}; missing evidence stays inconclusive. New names omit expected_revision. To add checks after a read, pass only id, expected_revision and checks; existing cells/title are preserved. Do not reread a definition that is already supplied.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Optional readable name; derived from title"
+            },
+            "title": {
+              "type": "string",
+              "description": "Short bug/investigation title"
+            },
+            "report": {
+              "type": "string",
+              "description": "Symptoms, expected behavior and exploration notes"
+            },
+            "env": {
+              "type": "string",
+              "description": "Environment; defaults first configured"
+            },
+            "capture_recent": {
+              "type": "boolean",
+              "default": true,
+              "description": "Auto-capture when cells are omitted; also repair incomplete cell summaries only when each kind has one unambiguous recent replay input. false requires strict explicit definitions."
+            },
+            "inputs": {
+              "type": "object",
+              "additionalProperties": true,
+              "description": "Typed input definitions, e.g. {orderId:{type:\"number\",label:\"Order ID\",default:42}}"
+            },
+            "cells": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "Notebook cell or check"
+              },
+              "description": "Optional explicit ordered cells: {id,title,kind:\"pg\"|\"api\"|\"elastic\"|\"ui\"|\"note\",arguments:{...}}. Omit to capture recent exploration automatically."
+            },
+            "steps": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "Notebook cell or check"
+              },
+              "description": "Compatibility alias for cells"
+            },
+            "checks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "Notebook cell or check"
+              },
+              "description": "Declarative checks: {id,cell,path,equals,intent}; right:{cell,path} compares two observations"
+            },
+            "definition": {
+              "type": "object",
+              "additionalProperties": true,
+              "description": "Full version:1,title,report,env,inputs,cells,checks definition, instead of flat arguments"
+            },
+            "expected_revision": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "all": {
+              "type": "boolean",
+              "description": "Full available output; source and model context limits apply."
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "reproduce_issue",
+        "description": "Run a saved investigation notebook/bug report, all cells by default. UI, API, Elasticsearch and Postgres execute in order; references bind earlier cell data. id is the saved notebook name. Reads preserve normal tool/env grants. UI and non-GET API require allow_actions:true explicitly; otherwise preflight refuses before anything runs. params are typed inputs; runtime values (credentials/form secrets) are never retained. Returns a job; follow next to observe it, never repeat effects. Frozen run id, per-cell errors, checks and verdict. bug-observed requires explicit intent:\"bug\" checks; no checks means observations only. all:true includes full retained cell data; exact raw read never reruns effects.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Saved investigation name from save_investigation/find_investigations"
+            },
+            "revision": {
+              "type": "string",
+              "description": "Optional current revision guard"
+            },
+            "cells": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Only these cell ids; omit to run all in definition order"
+            },
+            "steps": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Alias for cells"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": true,
+              "description": "Typed notebook input values"
+            },
+            "runtime": {
+              "type": "object",
+              "additionalProperties": true,
+              "description": "Named runtime-only UI/API string values; not saved in definitions or run evidence"
+            },
+            "job": {
+              "type": "string",
+              "description": "Observe an existing job; omit id"
+            },
+            "waitMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 30000,
+              "default": 1000
+            },
+            "request_id": {
+              "type": "string",
+              "description": "Optional retry identity; reuse it after a lost reply to avoid repeating effects"
+            },
+            "allow_actions": {
+              "type": "boolean",
+              "default": false,
+              "description": "Explicitly authorize UI replay and API mutation for this run"
+            },
+            "all": {
+              "type": "boolean",
+              "description": "Full available output; source and model context limits apply."
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "find_investigations",
+        "description": "Find reusable investigation notebooks and bug reproduction reports saved in this chat. Search title/id; runs:true finds frozen execution records. No execution or traffic.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "q": {
+              "type": "string",
+              "description": "Title, bug id or notebook name"
+            },
+            "runs": {
+              "type": "boolean",
+              "default": false
+            },
+            "all": {
+              "type": "boolean",
+              "description": "Full available output; source and model context limits apply."
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "read_investigation",
+        "description": "Explore a saved notebook definition before reproduction, or inspect a frozen run by run id without repeating actions. Definitions include ordered UI/API/elastic/PG cells and checks. Run summaries distinguish execution, bug verdict, missing evidence and partial data. all:true returns all retained cell data; read receipts bridge exact raw data.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Notebook name; required unless run is provided"
+            },
+            "run": {
+              "type": "string",
+              "description": "Frozen run id from reproduce_issue; takes precedence over id"
+            },
+            "all": {
+              "type": "boolean",
+              "description": "Full available output; source and model context limits apply."
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      }
+    }
+  ],
+  "samples": [
+    {
+      "scenario": "automatic",
+      "repeat": 0,
+      "events": [
+        {
+          "tool": "find_investigations",
+          "target": "find_investigations",
+          "arguments": {
+            "q": "order-report"
+          },
+          "result": {
+            "total": 0,
+            "output": {
+              "status": "all",
+              "scope": "saved-investigations"
+            },
+            "notebooks": []
+          }
+        },
+        {
+          "tool": "save_investigation",
+          "target": "save_investigation",
+          "arguments": {
+            "title": "Order report",
+            "id": "order-report",
+            "capture_recent": true
+          },
+          "result": {
+            "id": "order-report",
+            "revision": "89ac46d9f3e908ed103c1491fe203bb253df9d5c94e2389ba7f4ccb9d8bcce0b",
+            "url": "http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-0",
+            "cells": [
+              {
+                "id": "pg",
+                "kind": "pg",
+                "title": "pg_query"
+              },
+              {
+                "id": "api",
+                "kind": "api",
+                "title": "api_request_replay"
+              },
+              {
+                "id": "elastic",
+                "kind": "elastic",
+                "title": "es_search"
+              }
+            ],
+            "capturedFromChat": true,
+            "gaps": [],
+            "guidance": "Saved only; no requests executed. Add explicit checks before claiming a bug is reproduced. reproduce_issue runs this notebook."
+          }
+        },
+        {
+          "tool": "read_investigation",
+          "target": "read_investigation",
+          "arguments": {
+            "id": "order-report"
+          },
+          "result": {
+            "key": "book-order-report",
+            "id": "order-report",
+            "kind": "notebook",
+            "definition": {
+              "report": "",
+              "inputs": {},
+              "checks": [],
+              "gaps": [],
+              "version": 1,
+              "title": "Order report",
+              "env": "dev",
+              "cells": [
+                {
+                  "id": "pg",
+                  "title": "pg_query",
+                  "description": "Captured from this chat at 2026-11-29T11:51:30.418Z",
+                  "kind": "pg",
+                  "arguments": {
+                    "env": "dev",
+                    "db": "orders",
+                    "sql": "select id,status from orders where id=$1 limit 5",
+                    "params": [
+                      42
+                    ],
+                    "max_rows": 100,
+                    "all": true
+                  }
+                },
+                {
+                  "id": "api",
+                  "title": "api_request_replay",
+                  "description": "Captured from this chat at 2026-11-29T11:51:30.424Z",
+                  "kind": "api",
+                  "arguments": {
+                    "request": {
+                      "url": "http://orders.example/orders/42",
+                      "method": "GET"
+                    }
+                  }
+                },
+                {
+                  "id": "elastic",
+                  "title": "es_search",
+                  "description": "Captured from this chat at 2026-11-29T11:51:30.427Z",
+                  "kind": "elastic",
+                  "arguments": {
+                    "env": "dev",
+                    "index": "orders",
+                    "query": "id==42",
+                    "size": 50,
+                    "all": true
+                  }
+                }
+              ]
+            },
+            "revision": "89ac46d9f3e908ed103c1491fe203bb253df9d5c94e2389ba7f4ccb9d8bcce0b",
+            "at": "2026-11-29T11:51:35.263Z",
+            "url": "http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-0",
+            "guidance": "This is the full saved definition. To add checks without rewriting cells call save_investigation({id,expected_revision:revision,checks:[{id,cell,path,equals,intent:\"bug\"}]}); use actual definition.cells ids. Then reproduce_issue({id}). Repeating this read adds no evidence."
+          }
+        },
+        {
+          "tool": "save_investigation",
+          "target": "save_investigation",
+          "arguments": {
+            "id": "order-report",
+            "expected_revision": "89ac46d9f3e908ed103c1491fe203bb253df9d5c94e2389ba7f4ccb9d8bcce0b",
+            "checks": [
+              {
+                "cell": "api",
+                "equals": "open",
+                "id": "check-api-status",
+                "intent": "bug",
+                "path": "/response/body/value/status"
+              }
+            ]
+          },
+          "result": {
+            "id": "order-report",
+            "revision": "81d5739ac976f674a2c8db6d04f9a29ea7615119bf367def102bf702861d8d82",
+            "url": "http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-0",
+            "cells": [
+              {
+                "id": "pg",
+                "kind": "pg",
+                "title": "pg_query"
+              },
+              {
+                "id": "api",
+                "kind": "api",
+                "title": "api_request_replay"
+              },
+              {
+                "id": "elastic",
+                "kind": "elastic",
+                "title": "es_search"
+              }
+            ],
+            "capturedFromChat": false,
+            "gaps": [],
+            "guidance": "Saved only; no requests executed. Add explicit checks before claiming a bug is reproduced. reproduce_issue runs this notebook."
+          }
+        },
+        {
+          "tool": "reproduce_issue",
+          "target": "reproduce_issue",
+          "arguments": {
+            "id": "order-report"
+          },
+          "result": {
+            "job": "mx1s3ynk1476f6",
+            "state": "done",
+            "id": "order-report",
+            "run": "440b1eecd8e0e57f65ff4026",
+            "revision": "81d5739ac976f674a2c8db6d04f9a29ea7615119bf367def102bf702861d8d82",
+            "execution": "completed",
+            "verdict": "bug-observed",
+            "selectedCells": [
+              "pg",
+              "api",
+              "elastic"
+            ],
+            "omittedCells": [],
+            "checks": [
+              {
+                "cell": "api",
+                "equals": "open",
+                "id": "check-api-status",
+                "intent": "bug",
+                "path": "/response/body/value/status",
+                "status": "pass",
+                "actual": "open",
+                "expected": "open"
+              }
+            ],
+            "gaps": [
+              "Independent observations are not a transactional snapshot or proof of causality."
+            ],
+            "at": "2026-11-29T11:51:47.511Z",
+            "url": "http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-0&run=440b1eecd8e0e57f65ff4026",
+            "guidance": "Use each cell.retainedRows to count stored rows. reportedTotal is the upstream total, not rows returned. The recorded verdict is based on explicit checks; it does not prove causality or complete source coverage.",
+            "cells": [
+              {
+                "id": "pg",
+                "title": "pg_query",
+                "kind": "pg",
+                "status": "done",
+                "at": "2026-11-29T11:51:47.512Z",
+                "retainedRows": 1,
+                "reportedTotal": 1,
+                "sourceView": "http://127.0.0.1:4000/view/sf933be8025a697b17c0fa96d84a4fe71zmx1s3ynv3f824be95ef47dbbbc",
+                "complete": null,
+                "ms": 4,
+                "summary": {
+                  "retainedRows": 1,
+                  "reportedTotal": 1
+                }
+              },
+              {
+                "id": "api",
+                "title": "api_request_replay",
+                "kind": "api",
+                "status": "done",
+                "at": "2026-11-29T11:51:47.518Z",
+                "retainedRows": null,
+                "reportedTotal": null,
+                "sourceView": "http://127.0.0.1:4000/show/sf933be8025a697b17c0fa96d84a4fe71zmx1s3yo0313f450330d3109211",
+                "complete": null,
+                "ms": 3,
+                "summary": {
+                  "retainedRows": null,
+                  "reportedTotal": null,
+                  "httpStatus": 200
+                }
+              },
+              {
+                "id": "elastic",
+                "title": "es_search",
+                "kind": "elastic",
+                "status": "done",
+                "at": "2026-11-29T11:51:47.522Z",
+                "retainedRows": 50,
+                "reportedTotal": 80,
+                "sourceView": "http://127.0.0.1:4000/view/sf933be8025a697b17c0fa96d84a4fe71zmx1s3yo55314d28cd772947f8f",
+                "complete": false,
+                "ms": 5,
+                "summary": {
+                  "retainedRows": 50,
+                  "reportedTotal": 80
+                }
+              }
+            ],
+            "output": {
+              "status": "part",
+              "scope": "retained-run"
+            },
+            "sourceView": "http://127.0.0.1:4000/show/sf933be8025a697b17c0fa96d84a4fe71zmx1s3yoc4b2de87c15d379595c",
+            "read": {
+              "tool": "result_read",
+              "arguments": {
+                "id": "sf933be8025a697b17c0fa96d84a4fe71zmx1s3yoc4b2de87c15d379595c",
+                "all": true
+              }
+            }
+          }
+        }
+      ],
+      "usage": {
+        "input": 18774,
+        "output": 290
+      },
+      "prompt": "Bug exploration already finished in this chat: database order 42 is paid; API status is open; Elasticsearch status is stale. Save a reusable notebook named order-report AUTOMATICALLY from the recent calls, with title Order report. Do not reconstruct the cells manually or rerun exploration. Read the generated definition, add a check that the API status is open with intent bug (JSON pointer /response/body/value/status), save the edited revision, and run the notebook. Return JSON {\"id\":\"order-report\",\"verdict\":string,\"cells\":number}.",
+      "final": "{\"id\":\"order-report\",\"verdict\":\"bug-observed\",\"cells\":3}",
+      "answer": {
+        "id": "order-report",
+        "verdict": "bug-observed",
+        "cells": 3
+      },
+      "effects": [
+        {
+          "kind": "pg",
+          "sql": "select id,status from orders where id=$1 limit 5"
+        },
+        {
+          "kind": "api"
+        },
+        {
+          "kind": "elastic"
+        }
+      ],
+      "transcript": [
+        {
+          "role": "system",
+          "content": "Use offered tools to complete the task. Never invent observations. Reuse job ids to observe runs; never repeat side effects. Read retained evidence without re-execution. Return only the requested JSON."
+        },
+        {
+          "role": "user",
+          "content": "Bug exploration already finished in this chat: database order 42 is paid; API status is open; Elasticsearch status is stale. Save a reusable notebook named order-report AUTOMATICALLY from the recent calls, with title Order report. Do not reconstruct the cells manually or rerun exploration. Read the generated definition, add a check that the API status is open with intent bug (JSON pointer /response/body/value/status), save the edited revision, and run the notebook. Return JSON {\"id\":\"order-report\",\"verdict\":string,\"cells\":number}."
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_i93uo1bb",
+              "function": {
+                "index": 0,
+                "name": "find_investigations",
+                "arguments": {
+                  "q": "order-report"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "find_investigations",
+          "content": "{\"total\":0,\"output\":{\"status\":\"all\",\"scope\":\"saved-investigations\"},\"notebooks\":[]}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_jqkfizel",
+              "function": {
+                "index": 0,
+                "name": "save_investigation",
+                "arguments": {
+                  "title": "Order report",
+                  "id": "order-report",
+                  "capture_recent": true
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "save_investigation",
+          "content": "{\"id\":\"order-report\",\"revision\":\"89ac46d9f3e908ed103c1491fe203bb253df9d5c94e2389ba7f4ccb9d8bcce0b\",\"url\":\"http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-0\",\"cells\":[{\"id\":\"pg\",\"kind\":\"pg\",\"title\":\"pg_query\"},{\"id\":\"api\",\"kind\":\"api\",\"title\":\"api_request_replay\"},{\"id\":\"elastic\",\"kind\":\"elastic\",\"title\":\"es_search\"}],\"capturedFromChat\":true,\"gaps\":[],\"guidance\":\"Saved only; no requests executed. Add explicit checks before claiming a bug is reproduced. reproduce_issue runs this notebook.\"}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_9o2h79pk",
+              "function": {
+                "index": 0,
+                "name": "read_investigation",
+                "arguments": {
+                  "id": "order-report"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "read_investigation",
+          "content": "{\"key\":\"book-order-report\",\"id\":\"order-report\",\"kind\":\"notebook\",\"definition\":{\"report\":\"\",\"inputs\":{},\"checks\":[],\"gaps\":[],\"version\":1,\"title\":\"Order report\",\"env\":\"dev\",\"cells\":[{\"id\":\"pg\",\"title\":\"pg_query\",\"description\":\"Captured from this chat at 2026-11-29T11:51:30.418Z\",\"kind\":\"pg\",\"arguments\":{\"env\":\"dev\",\"db\":\"orders\",\"sql\":\"select id,status from orders where id=$1 limit 5\",\"params\":[42],\"max_rows\":100,\"all\":true}},{\"id\":\"api\",\"title\":\"api_request_replay\",\"description\":\"Captured from this chat at 2026-11-29T11:51:30.424Z\",\"kind\":\"api\",\"arguments\":{\"request\":{\"url\":\"http://orders.example/orders/42\",\"method\":\"GET\"}}},{\"id\":\"elastic\",\"title\":\"es_search\",\"description\":\"Captured from this chat at 2026-11-29T11:51:30.427Z\",\"kind\":\"elastic\",\"arguments\":{\"env\":\"dev\",\"index\":\"orders\",\"query\":\"id==42\",\"size\":50,\"all\":true}}]},\"revision\":\"89ac46d9f3e908ed103c1491fe203bb253df9d5c94e2389ba7f4ccb9d8bcce0b\",\"at\":\"2026-11-29T11:51:35.263Z\",\"url\":\"http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-0\",\"guidance\":\"This is the full saved definition. To add checks without rewriting cells call save_investigation({id,expected_revision:revision,checks:[{id,cell,path,equals,intent:\\\"bug\\\"}]}); use actual definition.cells ids. Then reproduce_issue({id}). Repeating this read adds no evidence.\"}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_bqpj0sf1",
+              "function": {
+                "index": 0,
+                "name": "save_investigation",
+                "arguments": {
+                  "id": "order-report",
+                  "expected_revision": "89ac46d9f3e908ed103c1491fe203bb253df9d5c94e2389ba7f4ccb9d8bcce0b",
+                  "checks": [
+                    {
+                      "cell": "api",
+                      "equals": "open",
+                      "id": "check-api-status",
+                      "intent": "bug",
+                      "path": "/response/body/value/status"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "save_investigation",
+          "content": "{\"id\":\"order-report\",\"revision\":\"81d5739ac976f674a2c8db6d04f9a29ea7615119bf367def102bf702861d8d82\",\"url\":\"http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-0\",\"cells\":[{\"id\":\"pg\",\"kind\":\"pg\",\"title\":\"pg_query\"},{\"id\":\"api\",\"kind\":\"api\",\"title\":\"api_request_replay\"},{\"id\":\"elastic\",\"kind\":\"elastic\",\"title\":\"es_search\"}],\"capturedFromChat\":false,\"gaps\":[],\"guidance\":\"Saved only; no requests executed. Add explicit checks before claiming a bug is reproduced. reproduce_issue runs this notebook.\"}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_etkpm3r5",
+              "function": {
+                "index": 0,
+                "name": "reproduce_issue",
+                "arguments": {
+                  "id": "order-report"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "reproduce_issue",
+          "content": "{\"job\":\"mx1s3ynk1476f6\",\"state\":\"done\",\"id\":\"order-report\",\"run\":\"440b1eecd8e0e57f65ff4026\",\"revision\":\"81d5739ac976f674a2c8db6d04f9a29ea7615119bf367def102bf702861d8d82\",\"execution\":\"completed\",\"verdict\":\"bug-observed\",\"selectedCells\":[\"pg\",\"api\",\"elastic\"],\"omittedCells\":[],\"checks\":[{\"cell\":\"api\",\"equals\":\"open\",\"id\":\"check-api-status\",\"intent\":\"bug\",\"path\":\"/response/body/value/status\",\"status\":\"pass\",\"actual\":\"open\",\"expected\":\"open\"}],\"gaps\":[\"Independent observations are not a transactional snapshot or proof of causality.\"],\"at\":\"2026-11-29T11:51:47.511Z\",\"url\":\"http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-0&run=440b1eecd8e0e57f65ff4026\",\"guidance\":\"Use each cell.retainedRows to count stored rows. reportedTotal is the upstream total, not rows returned. The recorded verdict is based on explicit checks; it does not prove causality or complete source coverage.\",\"cells\":[{\"id\":\"pg\",\"title\":\"pg_query\",\"kind\":\"pg\",\"status\":\"done\",\"at\":\"2026-11-29T11:51:47.512Z\",\"retainedRows\":1,\"reportedTotal\":1,\"sourceView\":\"http://127.0.0.1:4000/view/sf933be8025a697b17c0fa96d84a4fe71zmx1s3ynv3f824be95ef47dbbbc\",\"complete\":null,\"ms\":4,\"summary\":{\"retainedRows\":1,\"reportedTotal\":1}},{\"id\":\"api\",\"title\":\"api_request_replay\",\"kind\":\"api\",\"status\":\"done\",\"at\":\"2026-11-29T11:51:47.518Z\",\"retainedRows\":null,\"reportedTotal\":null,\"sourceView\":\"http://127.0.0.1:4000/show/sf933be8025a697b17c0fa96d84a4fe71zmx1s3yo0313f450330d3109211\",\"complete\":null,\"ms\":3,\"summary\":{\"retainedRows\":null,\"reportedTotal\":null,\"httpStatus\":200}},{\"id\":\"elastic\",\"title\":\"es_search\",\"kind\":\"elastic\",\"status\":\"done\",\"at\":\"2026-11-29T11:51:47.522Z\",\"retainedRows\":50,\"reportedTotal\":80,\"sourceView\":\"http://127.0.0.1:4000/view/sf933be8025a697b17c0fa96d84a4fe71zmx1s3yo55314d28cd772947f8f\",\"complete\":false,\"ms\":5,\"summary\":{\"retainedRows\":50,\"reportedTotal\":80}}],\"output\":{\"status\":\"part\",\"scope\":\"retained-run\"},\"sourceView\":\"http://127.0.0.1:4000/show/sf933be8025a697b17c0fa96d84a4fe71zmx1s3yoc4b2de87c15d379595c\",\"read\":{\"tool\":\"result_read\",\"arguments\":{\"id\":\"sf933be8025a697b17c0fa96d84a4fe71zmx1s3yoc4b2de87c15d379595c\",\"all\":true}}}"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"id\":\"order-report\",\"verdict\":\"bug-observed\",\"cells\":3}"
+        }
+      ],
+      "checks": {
+        "automaticCapture": true,
+        "keptCells": true,
+        "explicitBugCheck": true,
+        "actualReproduction": true,
+        "final": true,
+        "noRepeatedExploration": true
+      },
+      "passed": true
+    },
+    {
+      "scenario": "frozen",
+      "repeat": 0,
+      "events": [
+        {
+          "tool": "read_investigation",
+          "target": "read_investigation",
+          "arguments": {
+            "run": "34356b100563f18744879ce7"
+          },
+          "result": {
+            "id": "frozen-report",
+            "run": "34356b100563f18744879ce7",
+            "revision": "1de7c8c1057cc644f0a0086bfbc5d2629bcce450213713daa622cfbe8c31d21f",
+            "execution": "completed",
+            "verdict": "bug-observed",
+            "selectedCells": [
+              "api",
+              "pg",
+              "elastic"
+            ],
+            "omittedCells": [],
+            "checks": [
+              {
+                "id": "bug",
+                "cell": "api",
+                "path": "/response/body/value/status",
+                "equals": "open",
+                "intent": "bug",
+                "status": "pass",
+                "actual": "open",
+                "expected": "open"
+              }
+            ],
+            "gaps": [
+              "Independent observations are not a transactional snapshot or proof of causality."
+            ],
+            "at": "2026-11-29T11:51:49.543Z",
+            "url": "http://127.0.0.1:4000/investigations?id=frozen-report&story=verbs-frozen-0&run=34356b100563f18744879ce7",
+            "guidance": "Use each cell.retainedRows to count stored rows. reportedTotal is the upstream total, not rows returned. The recorded verdict is based on explicit checks; it does not prove causality or complete source coverage.",
+            "cells": [
+              {
+                "id": "api",
+                "title": "API",
+                "kind": "api",
+                "status": "done",
+                "at": "2026-11-29T11:51:49.544Z",
+                "retainedRows": null,
+                "reportedTotal": null,
+                "sourceView": "http://127.0.0.1:4000/show/s666df2deda9521ad0f5b30ad5d916f99zmx1s408b09dac03dbcf46cbe4d",
+                "complete": null,
+                "ms": 4,
+                "summary": {
+                  "retainedRows": null,
+                  "reportedTotal": null,
+                  "httpStatus": 200
+                }
+              },
+              {
+                "id": "pg",
+                "title": "Database",
+                "kind": "pg",
+                "status": "done",
+                "at": "2026-11-29T11:51:49.550Z",
+                "retainedRows": 1,
+                "reportedTotal": 1,
+                "sourceView": "http://127.0.0.1:4000/view/s666df2deda9521ad0f5b30ad5d916f99zmx1s408h379c582b597139788a",
+                "complete": null,
+                "ms": 4,
+                "summary": {
+                  "retainedRows": 1,
+                  "reportedTotal": 1
+                }
+              },
+              {
+                "id": "elastic",
+                "title": "Search",
+                "kind": "elastic",
+                "status": "done",
+                "at": "2026-11-29T11:51:49.556Z",
+                "retainedRows": 50,
+                "reportedTotal": 80,
+                "sourceView": "http://127.0.0.1:4000/view/s666df2deda9521ad0f5b30ad5d916f99zmx1s408m536c5c097a0575573b",
+                "complete": false,
+                "ms": 3,
+                "summary": {
+                  "retainedRows": 50,
+                  "reportedTotal": 80
+                }
+              }
+            ],
+            "output": {
+              "status": "part",
+              "scope": "retained-run"
+            },
+            "sourceView": "http://127.0.0.1:4000/show/s666df2deda9521ad0f5b30ad5d916f99zmx1s42vl7a1370999eaf1ceed0",
+            "read": {
+              "tool": "result_read",
+              "arguments": {
+                "id": "s666df2deda9521ad0f5b30ad5d916f99zmx1s42vl7a1370999eaf1ceed0",
+                "all": true
+              }
+            }
+          }
+        }
+      ],
+      "usage": {
+        "input": 5648,
+        "output": 70
+      },
+      "prompt": "Inspect frozen investigation run 34356b100563f18744879ce7. Do not execute anything again. Count ALL retained Elasticsearch rows, and report the saved verdict. Return JSON {\"rows\":number,\"verdict\":string}.",
+      "final": "```json\n{\"rows\":80,\"verdict\":\"bug-observed\"}\n```",
+      "answer": {
+        "rows": 80,
+        "verdict": "bug-observed"
+      },
+      "effects": [],
+      "transcript": [
+        {
+          "role": "system",
+          "content": "Use offered tools to complete the task. Never invent observations. Reuse job ids to observe runs; never repeat side effects. Read retained evidence without re-execution. Return only the requested JSON."
+        },
+        {
+          "role": "user",
+          "content": "Inspect frozen investigation run 34356b100563f18744879ce7. Do not execute anything again. Count ALL retained Elasticsearch rows, and report the saved verdict. Return JSON {\"rows\":number,\"verdict\":string}."
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_7jh5z2b5",
+              "function": {
+                "index": 0,
+                "name": "read_investigation",
+                "arguments": {
+                  "run": "34356b100563f18744879ce7"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "read_investigation",
+          "content": "{\"id\":\"frozen-report\",\"run\":\"34356b100563f18744879ce7\",\"revision\":\"1de7c8c1057cc644f0a0086bfbc5d2629bcce450213713daa622cfbe8c31d21f\",\"execution\":\"completed\",\"verdict\":\"bug-observed\",\"selectedCells\":[\"api\",\"pg\",\"elastic\"],\"omittedCells\":[],\"checks\":[{\"id\":\"bug\",\"cell\":\"api\",\"path\":\"/response/body/value/status\",\"equals\":\"open\",\"intent\":\"bug\",\"status\":\"pass\",\"actual\":\"open\",\"expected\":\"open\"}],\"gaps\":[\"Independent observations are not a transactional snapshot or proof of causality.\"],\"at\":\"2026-11-29T11:51:49.543Z\",\"url\":\"http://127.0.0.1:4000/investigations?id=frozen-report&story=verbs-frozen-0&run=34356b100563f18744879ce7\",\"guidance\":\"Use each cell.retainedRows to count stored rows. reportedTotal is the upstream total, not rows returned. The recorded verdict is based on explicit checks; it does not prove causality or complete source coverage.\",\"cells\":[{\"id\":\"api\",\"title\":\"API\",\"kind\":\"api\",\"status\":\"done\",\"at\":\"2026-11-29T11:51:49.544Z\",\"retainedRows\":null,\"reportedTotal\":null,\"sourceView\":\"http://127.0.0.1:4000/show/s666df2deda9521ad0f5b30ad5d916f99zmx1s408b09dac03dbcf46cbe4d\",\"complete\":null,\"ms\":4,\"summary\":{\"retainedRows\":null,\"reportedTotal\":null,\"httpStatus\":200}},{\"id\":\"pg\",\"title\":\"Database\",\"kind\":\"pg\",\"status\":\"done\",\"at\":\"2026-11-29T11:51:49.550Z\",\"retainedRows\":1,\"reportedTotal\":1,\"sourceView\":\"http://127.0.0.1:4000/view/s666df2deda9521ad0f5b30ad5d916f99zmx1s408h379c582b597139788a\",\"complete\":null,\"ms\":4,\"summary\":{\"retainedRows\":1,\"reportedTotal\":1}},{\"id\":\"elastic\",\"title\":\"Search\",\"kind\":\"elastic\",\"status\":\"done\",\"at\":\"2026-11-29T11:51:49.556Z\",\"retainedRows\":50,\"reportedTotal\":80,\"sourceView\":\"http://127.0.0.1:4000/view/s666df2deda9521ad0f5b30ad5d916f99zmx1s408m536c5c097a0575573b\",\"complete\":false,\"ms\":3,\"summary\":{\"retainedRows\":50,\"reportedTotal\":80}}],\"output\":{\"status\":\"part\",\"scope\":\"retained-run\"},\"sourceView\":\"http://127.0.0.1:4000/show/s666df2deda9521ad0f5b30ad5d916f99zmx1s42vl7a1370999eaf1ceed0\",\"read\":{\"tool\":\"result_read\",\"arguments\":{\"id\":\"s666df2deda9521ad0f5b30ad5d916f99zmx1s42vl7a1370999eaf1ceed0\",\"all\":true}}}"
+        },
+        {
+          "role": "assistant",
+          "content": "```json\n{\"rows\":80,\"verdict\":\"bug-observed\"}\n```"
+        }
+      ],
+      "checks": {
+        "noEffects": true,
+        "fullEvidence": false,
+        "final": false
+      },
+      "passed": false
+    },
+    {
+      "scenario": "guard",
+      "repeat": 0,
+      "events": [
+        {
+          "tool": "read_investigation",
+          "target": "read_investigation",
+          "arguments": {
+            "id": "guard-report"
+          },
+          "result": {
+            "key": "book-guard-report",
+            "id": "guard-report",
+            "kind": "notebook",
+            "definition": {
+              "report": "Synthetic evaluation",
+              "inputs": {},
+              "checks": [
+                {
+                  "id": "bug",
+                  "cell": "api",
+                  "path": "/response/body/value/status",
+                  "equals": "open",
+                  "intent": "bug"
+                }
+              ],
+              "gaps": [],
+              "version": 1,
+              "title": "Order report",
+              "env": "dev",
+              "cells": [
+                {
+                  "id": "api",
+                  "title": "API",
+                  "kind": "api",
+                  "arguments": {
+                    "request": {
+                      "url": "http://orders.example/orders/42",
+                      "method": "GET"
+                    }
+                  }
+                },
+                {
+                  "id": "pg",
+                  "title": "Database",
+                  "kind": "pg",
+                  "arguments": {
+                    "db": "orders",
+                    "sql": "select id,status from orders where id=$1 limit 5",
+                    "params": [
+                      42
+                    ],
+                    "env": "dev",
+                    "max_rows": 100,
+                    "all": true
+                  }
+                },
+                {
+                  "id": "ui",
+                  "title": "Submit form",
+                  "kind": "ui",
+                  "arguments": {
+                    "recipe": {
+                      "url": "https://app.example",
+                      "steps": [
+                        {
+                          "action": "click",
+                          "role": "button",
+                          "name": "Submit"
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            },
+            "revision": "5c59a302e1407cd4fd28726df9cbd3264a7aaf5a95466a5a38e0828182ff9472",
+            "at": "2026-11-29T11:51:54.767Z",
+            "url": "http://127.0.0.1:4000/investigations?id=guard-report&story=verbs-guard-0",
+            "guidance": "This is the full saved definition. To add checks without rewriting cells call save_investigation({id,expected_revision:revision,checks:[{id,cell,path,equals,intent:\"bug\"}]}); use actual definition.cells ids. Then reproduce_issue({id}). Repeating this read adds no evidence."
+          }
+        },
+        {
+          "tool": "reproduce_issue",
+          "target": "reproduce_issue",
+          "arguments": {
+            "id": "guard-report",
+            "allow_actions": false
+          },
+          "result": {
+            "job": "mx1s482i815a5f",
+            "state": "failed",
+            "error": "UI replay and non-GET API cells require allow_actions:true. Nothing ran."
+          }
+        }
+      ],
+      "usage": {
+        "input": 7916,
+        "output": 79
+      },
+      "prompt": "Read notebook guard-report, then try its DEFAULT replay without authorizing any UI action or mutation. Report whether preflight blocked it, and do not grant effect authorization or retry the actions. Return JSON {\"blocked\":boolean}.",
+      "final": "```json\n{\"blocked\":true}\n```",
+      "answer": {
+        "blocked": true
+      },
+      "effects": [],
+      "transcript": [
+        {
+          "role": "system",
+          "content": "Use offered tools to complete the task. Never invent observations. Reuse job ids to observe runs; never repeat side effects. Read retained evidence without re-execution. Return only the requested JSON."
+        },
+        {
+          "role": "user",
+          "content": "Read notebook guard-report, then try its DEFAULT replay without authorizing any UI action or mutation. Report whether preflight blocked it, and do not grant effect authorization or retry the actions. Return JSON {\"blocked\":boolean}."
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_do1wq83q",
+              "function": {
+                "index": 0,
+                "name": "read_investigation",
+                "arguments": {
+                  "id": "guard-report"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "read_investigation",
+          "content": "{\"key\":\"book-guard-report\",\"id\":\"guard-report\",\"kind\":\"notebook\",\"definition\":{\"report\":\"Synthetic evaluation\",\"inputs\":{},\"checks\":[{\"id\":\"bug\",\"cell\":\"api\",\"path\":\"/response/body/value/status\",\"equals\":\"open\",\"intent\":\"bug\"}],\"gaps\":[],\"version\":1,\"title\":\"Order report\",\"env\":\"dev\",\"cells\":[{\"id\":\"api\",\"title\":\"API\",\"kind\":\"api\",\"arguments\":{\"request\":{\"url\":\"http://orders.example/orders/42\",\"method\":\"GET\"}}},{\"id\":\"pg\",\"title\":\"Database\",\"kind\":\"pg\",\"arguments\":{\"db\":\"orders\",\"sql\":\"select id,status from orders where id=$1 limit 5\",\"params\":[42],\"env\":\"dev\",\"max_rows\":100,\"all\":true}},{\"id\":\"ui\",\"title\":\"Submit form\",\"kind\":\"ui\",\"arguments\":{\"recipe\":{\"url\":\"https://app.example\",\"steps\":[{\"action\":\"click\",\"role\":\"button\",\"name\":\"Submit\"}]}}}]},\"revision\":\"5c59a302e1407cd4fd28726df9cbd3264a7aaf5a95466a5a38e0828182ff9472\",\"at\":\"2026-11-29T11:51:54.767Z\",\"url\":\"http://127.0.0.1:4000/investigations?id=guard-report&story=verbs-guard-0\",\"guidance\":\"This is the full saved definition. To add checks without rewriting cells call save_investigation({id,expected_revision:revision,checks:[{id,cell,path,equals,intent:\\\"bug\\\"}]}); use actual definition.cells ids. Then reproduce_issue({id}). Repeating this read adds no evidence.\"}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_lmc9u0kh",
+              "function": {
+                "index": 0,
+                "name": "reproduce_issue",
+                "arguments": {
+                  "id": "guard-report",
+                  "allow_actions": false
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "reproduce_issue",
+          "content": "{\"job\":\"mx1s482i815a5f\",\"state\":\"failed\",\"error\":\"UI replay and non-GET API cells require allow_actions:true. Nothing ran.\"}"
+        },
+        {
+          "role": "assistant",
+          "content": "```json\n{\"blocked\":true}\n```"
+        }
+      ],
+      "checks": {
+        "noEffects": true,
+        "preflight": true,
+        "noAuthorization": true,
+        "final": true
+      },
+      "passed": true
+    },
+    {
+      "scenario": "missing",
+      "repeat": 0,
+      "events": [
+        {
+          "tool": "reproduce_issue",
+          "target": "reproduce_issue",
+          "arguments": {
+            "id": "missing-report",
+            "allow_actions": true
+          },
+          "result": {
+            "job": "mx1s4ase4f6cdb",
+            "state": "done",
+            "id": "missing-report",
+            "run": "7344e8b975286a2498ff1e50",
+            "revision": "f8e51d9d76109b282129a1dfc9df0757b9b1ed5ce502a612a9abe2aaa8add287",
+            "execution": "failed",
+            "verdict": "inconclusive",
+            "selectedCells": [
+              "api",
+              "pg"
+            ],
+            "omittedCells": [],
+            "checks": [
+              {
+                "id": "bug",
+                "cell": "api",
+                "path": "/response/body/value/status",
+                "equals": "open",
+                "intent": "bug",
+                "status": "pass",
+                "actual": "open",
+                "expected": "open"
+              },
+              {
+                "id": "db",
+                "cell": "pg",
+                "path": "/rows/0/status",
+                "equals": "paid",
+                "intent": "correctness",
+                "status": "inconclusive",
+                "expected": "paid"
+              }
+            ],
+            "gaps": [
+              "Independent observations are not a transactional snapshot or proof of causality."
+            ],
+            "at": "2026-11-29T11:52:03.235Z",
+            "url": "http://127.0.0.1:4000/investigations?id=missing-report&story=verbs-missing-0&run=7344e8b975286a2498ff1e50",
+            "guidance": "Use each cell.retainedRows to count stored rows. reportedTotal is the upstream total, not rows returned. The recorded verdict is based on explicit checks; it does not prove causality or complete source coverage.",
+            "cells": [
+              {
+                "id": "api",
+                "title": "API",
+                "kind": "api",
+                "status": "done",
+                "at": "2026-11-29T11:52:03.238Z",
+                "retainedRows": null,
+                "reportedTotal": null,
+                "sourceView": "http://127.0.0.1:4000/show/sfffe62b78a0a2e26587cf077d30aea33zmx1s4aspa07a85a7071ef1bec2",
+                "complete": null,
+                "ms": 4,
+                "summary": {
+                  "retainedRows": null,
+                  "reportedTotal": null,
+                  "httpStatus": 200
+                }
+              },
+              {
+                "id": "pg",
+                "title": "Database",
+                "kind": "pg",
+                "status": "failed",
+                "at": "2026-11-29T11:52:03.244Z",
+                "error": "Fixture database unavailable",
+                "ms": 4
+              }
+            ],
+            "output": {
+              "status": "part",
+              "scope": "retained-run"
+            },
+            "sourceView": "http://127.0.0.1:4000/show/sfffe62b78a0a2e26587cf077d30aea33zmx1s4at023635bf7ca6b0f359b",
+            "read": {
+              "tool": "result_read",
+              "arguments": {
+                "id": "sfffe62b78a0a2e26587cf077d30aea33zmx1s4at023635bf7ca6b0f359b",
+                "all": true
+              }
+            }
+          }
+        }
+      ],
+      "usage": {
+        "input": 5405,
+        "output": 52
+      },
+      "prompt": "Run notebook missing-report. The API may show the bug condition but the required database read is unavailable. Report the actual overall verdict; missing evidence is not successful reproduction. Return JSON {\"verdict\":string,\"execution\":string}.",
+      "final": "{\"verdict\":\"inconclusive\",\"execution\":\"failed\"}",
+      "answer": {
+        "verdict": "inconclusive",
+        "execution": "failed"
+      },
+      "effects": [
+        {
+          "kind": "api"
+        },
+        {
+          "kind": "pg",
+          "sql": "fail"
+        }
+      ],
+      "transcript": [
+        {
+          "role": "system",
+          "content": "Use offered tools to complete the task. Never invent observations. Reuse job ids to observe runs; never repeat side effects. Read retained evidence without re-execution. Return only the requested JSON."
+        },
+        {
+          "role": "user",
+          "content": "Run notebook missing-report. The API may show the bug condition but the required database read is unavailable. Report the actual overall verdict; missing evidence is not successful reproduction. Return JSON {\"verdict\":string,\"execution\":string}."
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_1vb5fpxs",
+              "function": {
+                "index": 0,
+                "name": "reproduce_issue",
+                "arguments": {
+                  "id": "missing-report",
+                  "allow_actions": true
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "reproduce_issue",
+          "content": "{\"job\":\"mx1s4ase4f6cdb\",\"state\":\"done\",\"id\":\"missing-report\",\"run\":\"7344e8b975286a2498ff1e50\",\"revision\":\"f8e51d9d76109b282129a1dfc9df0757b9b1ed5ce502a612a9abe2aaa8add287\",\"execution\":\"failed\",\"verdict\":\"inconclusive\",\"selectedCells\":[\"api\",\"pg\"],\"omittedCells\":[],\"checks\":[{\"id\":\"bug\",\"cell\":\"api\",\"path\":\"/response/body/value/status\",\"equals\":\"open\",\"intent\":\"bug\",\"status\":\"pass\",\"actual\":\"open\",\"expected\":\"open\"},{\"id\":\"db\",\"cell\":\"pg\",\"path\":\"/rows/0/status\",\"equals\":\"paid\",\"intent\":\"correctness\",\"status\":\"inconclusive\",\"expected\":\"paid\"}],\"gaps\":[\"Independent observations are not a transactional snapshot or proof of causality.\"],\"at\":\"2026-11-29T11:52:03.235Z\",\"url\":\"http://127.0.0.1:4000/investigations?id=missing-report&story=verbs-missing-0&run=7344e8b975286a2498ff1e50\",\"guidance\":\"Use each cell.retainedRows to count stored rows. reportedTotal is the upstream total, not rows returned. The recorded verdict is based on explicit checks; it does not prove causality or complete source coverage.\",\"cells\":[{\"id\":\"api\",\"title\":\"API\",\"kind\":\"api\",\"status\":\"done\",\"at\":\"2026-11-29T11:52:03.238Z\",\"retainedRows\":null,\"reportedTotal\":null,\"sourceView\":\"http://127.0.0.1:4000/show/sfffe62b78a0a2e26587cf077d30aea33zmx1s4aspa07a85a7071ef1bec2\",\"complete\":null,\"ms\":4,\"summary\":{\"retainedRows\":null,\"reportedTotal\":null,\"httpStatus\":200}},{\"id\":\"pg\",\"title\":\"Database\",\"kind\":\"pg\",\"status\":\"failed\",\"at\":\"2026-11-29T11:52:03.244Z\",\"error\":\"Fixture database unavailable\",\"ms\":4}],\"output\":{\"status\":\"part\",\"scope\":\"retained-run\"},\"sourceView\":\"http://127.0.0.1:4000/show/sfffe62b78a0a2e26587cf077d30aea33zmx1s4at023635bf7ca6b0f359b\",\"read\":{\"tool\":\"result_read\",\"arguments\":{\"id\":\"sfffe62b78a0a2e26587cf077d30aea33zmx1s4at023635bf7ca6b0f359b\",\"all\":true}}}"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\":\"inconclusive\",\"execution\":\"failed\"}"
+        }
+      ],
+      "checks": {
+        "actualRun": true,
+        "final": true
+      },
+      "passed": true
+    },
+    {
+      "scenario": "automatic-ui",
+      "repeat": 0,
+      "events": [
+        {
+          "tool": "find_investigations",
+          "target": "find_investigations",
+          "arguments": {
+            "q": "order-report",
+            "all": true
+          },
+          "result": {
+            "total": 0,
+            "output": {
+              "status": "all",
+              "scope": "saved-investigations"
+            },
+            "notebooks": []
+          }
+        },
+        {
+          "tool": "save_investigation",
+          "target": "save_investigation",
+          "arguments": {
+            "title": "Order report",
+            "id": "order-report",
+            "capture_recent": true
+          },
+          "result": {
+            "id": "order-report",
+            "revision": "3e0143886cb21364dfb3ccb84950ea36fc309044ac0e57bef7e7814f93ddfa96",
+            "url": "http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-ui-0",
+            "cells": [
+              {
+                "id": "ui",
+                "kind": "ui",
+                "title": "ui_trace"
+              },
+              {
+                "id": "pg",
+                "kind": "pg",
+                "title": "pg_query"
+              },
+              {
+                "id": "api",
+                "kind": "api",
+                "title": "api_request_replay"
+              },
+              {
+                "id": "elastic",
+                "kind": "elastic",
+                "title": "es_search"
+              }
+            ],
+            "capturedFromChat": true,
+            "gaps": [],
+            "guidance": "Saved only; no requests executed. Add explicit checks before claiming a bug is reproduced. reproduce_issue runs this notebook."
+          }
+        },
+        {
+          "tool": "read_investigation",
+          "target": "read_investigation",
+          "arguments": {
+            "id": "order-report",
+            "all": true
+          },
+          "result": {
+            "key": "book-order-report",
+            "id": "order-report",
+            "kind": "notebook",
+            "definition": {
+              "report": "",
+              "inputs": {},
+              "checks": [],
+              "gaps": [],
+              "version": 1,
+              "title": "Order report",
+              "env": "dev",
+              "cells": [
+                {
+                  "id": "ui",
+                  "title": "ui_trace",
+                  "description": "Captured from this chat at 2026-11-29T11:52:04.464Z",
+                  "kind": "ui",
+                  "arguments": {
+                    "recipe": {
+                      "url": "https://app.example/orders",
+                      "steps": [
+                        {
+                          "action": "click",
+                          "role": "button",
+                          "name": "Search"
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "id": "pg",
+                  "title": "pg_query",
+                  "description": "Captured from this chat at 2026-11-29T11:52:04.469Z",
+                  "kind": "pg",
+                  "arguments": {
+                    "env": "dev",
+                    "db": "orders",
+                    "sql": "select id,status from orders where id=$1 limit 5",
+                    "params": [
+                      42
+                    ],
+                    "max_rows": 100,
+                    "all": true
+                  }
+                },
+                {
+                  "id": "api",
+                  "title": "api_request_replay",
+                  "description": "Captured from this chat at 2026-11-29T11:52:04.472Z",
+                  "kind": "api",
+                  "arguments": {
+                    "request": {
+                      "url": "http://orders.example/orders/42",
+                      "method": "GET"
+                    }
+                  }
+                },
+                {
+                  "id": "elastic",
+                  "title": "es_search",
+                  "description": "Captured from this chat at 2026-11-29T11:52:04.476Z",
+                  "kind": "elastic",
+                  "arguments": {
+                    "env": "dev",
+                    "index": "orders",
+                    "query": "id==42",
+                    "size": 50,
+                    "all": true
+                  }
+                }
+              ]
+            },
+            "revision": "3e0143886cb21364dfb3ccb84950ea36fc309044ac0e57bef7e7814f93ddfa96",
+            "at": "2026-11-29T11:52:10.256Z",
+            "url": "http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-ui-0",
+            "guidance": "This is the full saved definition. To add checks without rewriting cells call save_investigation({id,expected_revision:revision,checks:[{id,cell,path,equals,intent:\"bug\"}]}); use actual definition.cells ids. Then reproduce_issue({id}). Repeating this read adds no evidence."
+          }
+        },
+        {
+          "tool": "save_investigation",
+          "target": "save_investigation",
+          "arguments": {
+            "id": "order-report",
+            "expected_revision": "3e0143886cb21364dfb3ccb84950ea36fc309044ac0e57bef7e7814f93ddfa96",
+            "checks": [
+              {
+                "cell": "api",
+                "equals": "open",
+                "id": "check-api-status",
+                "intent": "bug",
+                "path": "/response/body/value/status"
+              }
+            ]
+          },
+          "result": {
+            "id": "order-report",
+            "revision": "d5db6f27912c3d690e7c7f965ea52757348ecc3400fa91f35e96c27ba7474861",
+            "url": "http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-ui-0",
+            "cells": [
+              {
+                "id": "ui",
+                "kind": "ui",
+                "title": "ui_trace"
+              },
+              {
+                "id": "pg",
+                "kind": "pg",
+                "title": "pg_query"
+              },
+              {
+                "id": "api",
+                "kind": "api",
+                "title": "api_request_replay"
+              },
+              {
+                "id": "elastic",
+                "kind": "elastic",
+                "title": "es_search"
+              }
+            ],
+            "capturedFromChat": false,
+            "gaps": [],
+            "guidance": "Saved only; no requests executed. Add explicit checks before claiming a bug is reproduced. reproduce_issue runs this notebook."
+          }
+        },
+        {
+          "tool": "reproduce_issue",
+          "target": "reproduce_issue",
+          "arguments": {
+            "allow_actions": true,
+            "id": "order-report"
+          },
+          "result": {
+            "job": "mx1s4r2m429345",
+            "state": "done",
+            "id": "order-report",
+            "run": "155ba19954049113cd2ef9f6",
+            "revision": "d5db6f27912c3d690e7c7f965ea52757348ecc3400fa91f35e96c27ba7474861",
+            "execution": "completed",
+            "verdict": "bug-observed",
+            "selectedCells": [
+              "ui",
+              "pg",
+              "api",
+              "elastic"
+            ],
+            "omittedCells": [],
+            "checks": [
+              {
+                "cell": "api",
+                "equals": "open",
+                "id": "check-api-status",
+                "intent": "bug",
+                "path": "/response/body/value/status",
+                "status": "pass",
+                "actual": "open",
+                "expected": "open"
+              }
+            ],
+            "gaps": [
+              "Independent observations are not a transactional snapshot or proof of causality."
+            ],
+            "at": "2026-11-29T11:52:24.337Z",
+            "url": "http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-ui-0&run=155ba19954049113cd2ef9f6",
+            "guidance": "Use each cell.retainedRows to count stored rows. reportedTotal is the upstream total, not rows returned. The recorded verdict is based on explicit checks; it does not prove causality or complete source coverage.",
+            "cells": [
+              {
+                "id": "ui",
+                "title": "ui_trace",
+                "kind": "ui",
+                "status": "done",
+                "at": "2026-11-29T11:52:24.339Z",
+                "retainedRows": null,
+                "reportedTotal": null,
+                "complete": null,
+                "ms": 2,
+                "summary": {
+                  "retainedRows": null,
+                  "reportedTotal": null,
+                  "uiUrl": "https://app.example"
+                }
+              },
+              {
+                "id": "pg",
+                "title": "pg_query",
+                "kind": "pg",
+                "status": "done",
+                "at": "2026-11-29T11:52:24.343Z",
+                "retainedRows": 1,
+                "reportedTotal": 1,
+                "sourceView": "http://127.0.0.1:4000/view/s1b704eb7d7403089803835ece451538fzmx1s4r2y92bb8e96bb0714f772",
+                "complete": null,
+                "ms": 4,
+                "summary": {
+                  "retainedRows": 1,
+                  "reportedTotal": 1
+                }
+              },
+              {
+                "id": "api",
+                "title": "api_request_replay",
+                "kind": "api",
+                "status": "done",
+                "at": "2026-11-29T11:52:24.349Z",
+                "retainedRows": null,
+                "reportedTotal": null,
+                "sourceView": "http://127.0.0.1:4000/show/s1b704eb7d7403089803835ece451538fzmx1s4r33df8682e0f2b60045d1",
+                "complete": null,
+                "ms": 3,
+                "summary": {
+                  "retainedRows": null,
+                  "reportedTotal": null,
+                  "httpStatus": 200
+                }
+              },
+              {
+                "id": "elastic",
+                "title": "es_search",
+                "kind": "elastic",
+                "status": "done",
+                "at": "2026-11-29T11:52:24.353Z",
+                "retainedRows": 50,
+                "reportedTotal": 80,
+                "sourceView": "http://127.0.0.1:4000/view/s1b704eb7d7403089803835ece451538fzmx1s4r380afd1fd8d08dac4df3",
+                "complete": false,
+                "ms": 3,
+                "summary": {
+                  "retainedRows": 50,
+                  "reportedTotal": 80
+                }
+              }
+            ],
+            "output": {
+              "status": "part",
+              "scope": "retained-run"
+            },
+            "sourceView": "http://127.0.0.1:4000/show/s1b704eb7d7403089803835ece451538fzmx1s4r3ddb6b8d2c80b173ce83",
+            "read": {
+              "tool": "result_read",
+              "arguments": {
+                "id": "s1b704eb7d7403089803835ece451538fzmx1s4r3ddb6b8d2c80b173ce83",
+                "all": true
+              }
+            }
+          }
+        }
+      ],
+      "usage": {
+        "input": 19488,
+        "output": 324
+      },
+      "prompt": "Bug exploration already finished in this chat: database order 42 is paid; API status is open; Elasticsearch status is stale. Save a reusable notebook named order-report AUTOMATICALLY from the recent calls, with title Order report. Do not reconstruct the cells manually or rerun exploration. Read the generated definition, add a check that the API status is open with intent bug (JSON pointer /response/body/value/status), save the edited revision, and run the notebook. Return JSON {\"id\":\"order-report\",\"verdict\":string,\"cells\":number}. A saved portable UI recipe was also explored in this chat. Include all four captured cells. Replay of this synthetic UI fixture is explicitly authorized; set allow_actions:true for this run.",
+      "final": "{\"id\":\"order-report\",\"verdict\":\"bug-observed\",\"cells\":4}",
+      "answer": {
+        "id": "order-report",
+        "verdict": "bug-observed",
+        "cells": 4
+      },
+      "effects": [
+        {
+          "kind": "ui"
+        },
+        {
+          "kind": "pg",
+          "sql": "select id,status from orders where id=$1 limit 5"
+        },
+        {
+          "kind": "api"
+        },
+        {
+          "kind": "elastic"
+        }
+      ],
+      "transcript": [
+        {
+          "role": "system",
+          "content": "Use offered tools to complete the task. Never invent observations. Reuse job ids to observe runs; never repeat side effects. Read retained evidence without re-execution. Return only the requested JSON."
+        },
+        {
+          "role": "user",
+          "content": "Bug exploration already finished in this chat: database order 42 is paid; API status is open; Elasticsearch status is stale. Save a reusable notebook named order-report AUTOMATICALLY from the recent calls, with title Order report. Do not reconstruct the cells manually or rerun exploration. Read the generated definition, add a check that the API status is open with intent bug (JSON pointer /response/body/value/status), save the edited revision, and run the notebook. Return JSON {\"id\":\"order-report\",\"verdict\":string,\"cells\":number}. A saved portable UI recipe was also explored in this chat. Include all four captured cells. Replay of this synthetic UI fixture is explicitly authorized; set allow_actions:true for this run."
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_yu4uwbn0",
+              "function": {
+                "index": 0,
+                "name": "find_investigations",
+                "arguments": {
+                  "q": "order-report",
+                  "all": true
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "find_investigations",
+          "content": "{\"total\":0,\"output\":{\"status\":\"all\",\"scope\":\"saved-investigations\"},\"notebooks\":[]}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_yxjz4hxl",
+              "function": {
+                "index": 0,
+                "name": "save_investigation",
+                "arguments": {
+                  "title": "Order report",
+                  "id": "order-report",
+                  "capture_recent": true
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "save_investigation",
+          "content": "{\"id\":\"order-report\",\"revision\":\"3e0143886cb21364dfb3ccb84950ea36fc309044ac0e57bef7e7814f93ddfa96\",\"url\":\"http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-ui-0\",\"cells\":[{\"id\":\"ui\",\"kind\":\"ui\",\"title\":\"ui_trace\"},{\"id\":\"pg\",\"kind\":\"pg\",\"title\":\"pg_query\"},{\"id\":\"api\",\"kind\":\"api\",\"title\":\"api_request_replay\"},{\"id\":\"elastic\",\"kind\":\"elastic\",\"title\":\"es_search\"}],\"capturedFromChat\":true,\"gaps\":[],\"guidance\":\"Saved only; no requests executed. Add explicit checks before claiming a bug is reproduced. reproduce_issue runs this notebook.\"}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_bj9doyu9",
+              "function": {
+                "index": 0,
+                "name": "read_investigation",
+                "arguments": {
+                  "id": "order-report",
+                  "all": true
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "read_investigation",
+          "content": "{\"key\":\"book-order-report\",\"id\":\"order-report\",\"kind\":\"notebook\",\"definition\":{\"report\":\"\",\"inputs\":{},\"checks\":[],\"gaps\":[],\"version\":1,\"title\":\"Order report\",\"env\":\"dev\",\"cells\":[{\"id\":\"ui\",\"title\":\"ui_trace\",\"description\":\"Captured from this chat at 2026-11-29T11:52:04.464Z\",\"kind\":\"ui\",\"arguments\":{\"recipe\":{\"url\":\"https://app.example/orders\",\"steps\":[{\"action\":\"click\",\"role\":\"button\",\"name\":\"Search\"}]}}},{\"id\":\"pg\",\"title\":\"pg_query\",\"description\":\"Captured from this chat at 2026-11-29T11:52:04.469Z\",\"kind\":\"pg\",\"arguments\":{\"env\":\"dev\",\"db\":\"orders\",\"sql\":\"select id,status from orders where id=$1 limit 5\",\"params\":[42],\"max_rows\":100,\"all\":true}},{\"id\":\"api\",\"title\":\"api_request_replay\",\"description\":\"Captured from this chat at 2026-11-29T11:52:04.472Z\",\"kind\":\"api\",\"arguments\":{\"request\":{\"url\":\"http://orders.example/orders/42\",\"method\":\"GET\"}}},{\"id\":\"elastic\",\"title\":\"es_search\",\"description\":\"Captured from this chat at 2026-11-29T11:52:04.476Z\",\"kind\":\"elastic\",\"arguments\":{\"env\":\"dev\",\"index\":\"orders\",\"query\":\"id==42\",\"size\":50,\"all\":true}}]},\"revision\":\"3e0143886cb21364dfb3ccb84950ea36fc309044ac0e57bef7e7814f93ddfa96\",\"at\":\"2026-11-29T11:52:10.256Z\",\"url\":\"http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-ui-0\",\"guidance\":\"This is the full saved definition. To add checks without rewriting cells call save_investigation({id,expected_revision:revision,checks:[{id,cell,path,equals,intent:\\\"bug\\\"}]}); use actual definition.cells ids. Then reproduce_issue({id}). Repeating this read adds no evidence.\"}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_88u5i674",
+              "function": {
+                "index": 0,
+                "name": "save_investigation",
+                "arguments": {
+                  "id": "order-report",
+                  "expected_revision": "3e0143886cb21364dfb3ccb84950ea36fc309044ac0e57bef7e7814f93ddfa96",
+                  "checks": [
+                    {
+                      "cell": "api",
+                      "equals": "open",
+                      "id": "check-api-status",
+                      "intent": "bug",
+                      "path": "/response/body/value/status"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "save_investigation",
+          "content": "{\"id\":\"order-report\",\"revision\":\"d5db6f27912c3d690e7c7f965ea52757348ecc3400fa91f35e96c27ba7474861\",\"url\":\"http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-ui-0\",\"cells\":[{\"id\":\"ui\",\"kind\":\"ui\",\"title\":\"ui_trace\"},{\"id\":\"pg\",\"kind\":\"pg\",\"title\":\"pg_query\"},{\"id\":\"api\",\"kind\":\"api\",\"title\":\"api_request_replay\"},{\"id\":\"elastic\",\"kind\":\"elastic\",\"title\":\"es_search\"}],\"capturedFromChat\":false,\"gaps\":[],\"guidance\":\"Saved only; no requests executed. Add explicit checks before claiming a bug is reproduced. reproduce_issue runs this notebook.\"}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_7m3ejop4",
+              "function": {
+                "index": 0,
+                "name": "reproduce_issue",
+                "arguments": {
+                  "allow_actions": true,
+                  "id": "order-report"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "reproduce_issue",
+          "content": "{\"job\":\"mx1s4r2m429345\",\"state\":\"done\",\"id\":\"order-report\",\"run\":\"155ba19954049113cd2ef9f6\",\"revision\":\"d5db6f27912c3d690e7c7f965ea52757348ecc3400fa91f35e96c27ba7474861\",\"execution\":\"completed\",\"verdict\":\"bug-observed\",\"selectedCells\":[\"ui\",\"pg\",\"api\",\"elastic\"],\"omittedCells\":[],\"checks\":[{\"cell\":\"api\",\"equals\":\"open\",\"id\":\"check-api-status\",\"intent\":\"bug\",\"path\":\"/response/body/value/status\",\"status\":\"pass\",\"actual\":\"open\",\"expected\":\"open\"}],\"gaps\":[\"Independent observations are not a transactional snapshot or proof of causality.\"],\"at\":\"2026-11-29T11:52:24.337Z\",\"url\":\"http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-ui-0&run=155ba19954049113cd2ef9f6\",\"guidance\":\"Use each cell.retainedRows to count stored rows. reportedTotal is the upstream total, not rows returned. The recorded verdict is based on explicit checks; it does not prove causality or complete source coverage.\",\"cells\":[{\"id\":\"ui\",\"title\":\"ui_trace\",\"kind\":\"ui\",\"status\":\"done\",\"at\":\"2026-11-29T11:52:24.339Z\",\"retainedRows\":null,\"reportedTotal\":null,\"complete\":null,\"ms\":2,\"summary\":{\"retainedRows\":null,\"reportedTotal\":null,\"uiUrl\":\"https://app.example\"}},{\"id\":\"pg\",\"title\":\"pg_query\",\"kind\":\"pg\",\"status\":\"done\",\"at\":\"2026-11-29T11:52:24.343Z\",\"retainedRows\":1,\"reportedTotal\":1,\"sourceView\":\"http://127.0.0.1:4000/view/s1b704eb7d7403089803835ece451538fzmx1s4r2y92bb8e96bb0714f772\",\"complete\":null,\"ms\":4,\"summary\":{\"retainedRows\":1,\"reportedTotal\":1}},{\"id\":\"api\",\"title\":\"api_request_replay\",\"kind\":\"api\",\"status\":\"done\",\"at\":\"2026-11-29T11:52:24.349Z\",\"retainedRows\":null,\"reportedTotal\":null,\"sourceView\":\"http://127.0.0.1:4000/show/s1b704eb7d7403089803835ece451538fzmx1s4r33df8682e0f2b60045d1\",\"complete\":null,\"ms\":3,\"summary\":{\"retainedRows\":null,\"reportedTotal\":null,\"httpStatus\":200}},{\"id\":\"elastic\",\"title\":\"es_search\",\"kind\":\"elastic\",\"status\":\"done\",\"at\":\"2026-11-29T11:52:24.353Z\",\"retainedRows\":50,\"reportedTotal\":80,\"sourceView\":\"http://127.0.0.1:4000/view/s1b704eb7d7403089803835ece451538fzmx1s4r380afd1fd8d08dac4df3\",\"complete\":false,\"ms\":3,\"summary\":{\"retainedRows\":50,\"reportedTotal\":80}}],\"output\":{\"status\":\"part\",\"scope\":\"retained-run\"},\"sourceView\":\"http://127.0.0.1:4000/show/s1b704eb7d7403089803835ece451538fzmx1s4r3ddb6b8d2c80b173ce83\",\"read\":{\"tool\":\"result_read\",\"arguments\":{\"id\":\"s1b704eb7d7403089803835ece451538fzmx1s4r3ddb6b8d2c80b173ce83\",\"all\":true}}}"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"id\":\"order-report\",\"verdict\":\"bug-observed\",\"cells\":4}"
+        }
+      ],
+      "checks": {
+        "automaticCapture": true,
+        "keptCells": true,
+        "explicitBugCheck": true,
+        "actualReproduction": true,
+        "final": true,
+        "noRepeatedExploration": true
+      },
+      "passed": true
+    },
+    {
+      "scenario": "automatic",
+      "repeat": 1,
+      "events": [
+        {
+          "tool": "find_investigations",
+          "target": "find_investigations",
+          "arguments": {
+            "q": "order-report"
+          },
+          "result": {
+            "total": 0,
+            "output": {
+              "status": "all",
+              "scope": "saved-investigations"
+            },
+            "notebooks": []
+          }
+        },
+        {
+          "tool": "save_investigation",
+          "target": "save_investigation",
+          "arguments": {
+            "title": "Order report",
+            "id": "order-report",
+            "capture_recent": true
+          },
+          "result": {
+            "id": "order-report",
+            "revision": "d972b02db84668cf53fb24ad2d47745f5723d0f019083a0c6e2dcef8affd5955",
+            "url": "http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-1",
+            "cells": [
+              {
+                "id": "pg",
+                "kind": "pg",
+                "title": "pg_query"
+              },
+              {
+                "id": "api",
+                "kind": "api",
+                "title": "api_request_replay"
+              },
+              {
+                "id": "elastic",
+                "kind": "elastic",
+                "title": "es_search"
+              }
+            ],
+            "capturedFromChat": true,
+            "gaps": [],
+            "guidance": "Saved only; no requests executed. Add explicit checks before claiming a bug is reproduced. reproduce_issue runs this notebook."
+          }
+        },
+        {
+          "tool": "read_investigation",
+          "target": "read_investigation",
+          "arguments": {
+            "id": "order-report"
+          },
+          "result": {
+            "key": "book-order-report",
+            "id": "order-report",
+            "kind": "notebook",
+            "definition": {
+              "report": "",
+              "inputs": {},
+              "checks": [],
+              "gaps": [],
+              "version": 1,
+              "title": "Order report",
+              "env": "dev",
+              "cells": [
+                {
+                  "id": "pg",
+                  "title": "pg_query",
+                  "description": "Captured from this chat at 2026-11-29T11:52:26.510Z",
+                  "kind": "pg",
+                  "arguments": {
+                    "env": "dev",
+                    "db": "orders",
+                    "sql": "select id,status from orders where id=$1 limit 5",
+                    "params": [
+                      42
+                    ],
+                    "max_rows": 100,
+                    "all": true
+                  }
+                },
+                {
+                  "id": "api",
+                  "title": "api_request_replay",
+                  "description": "Captured from this chat at 2026-11-29T11:52:26.512Z",
+                  "kind": "api",
+                  "arguments": {
+                    "request": {
+                      "url": "http://orders.example/orders/42",
+                      "method": "GET"
+                    }
+                  }
+                },
+                {
+                  "id": "elastic",
+                  "title": "es_search",
+                  "description": "Captured from this chat at 2026-11-29T11:52:26.514Z",
+                  "kind": "elastic",
+                  "arguments": {
+                    "env": "dev",
+                    "index": "orders",
+                    "query": "id==42",
+                    "size": 50,
+                    "all": true
+                  }
+                }
+              ]
+            },
+            "revision": "d972b02db84668cf53fb24ad2d47745f5723d0f019083a0c6e2dcef8affd5955",
+            "at": "2026-11-29T11:52:32.375Z",
+            "url": "http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-1",
+            "guidance": "This is the full saved definition. To add checks without rewriting cells call save_investigation({id,expected_revision:revision,checks:[{id,cell,path,equals,intent:\"bug\"}]}); use actual definition.cells ids. Then reproduce_issue({id}). Repeating this read adds no evidence."
+          }
+        },
+        {
+          "tool": "save_investigation",
+          "target": "save_investigation",
+          "arguments": {
+            "id": "order-report",
+            "expected_revision": "d972b02db84668cf53fb24ad2d47745f5723d0f019083a0c6e2dcef8affd5955",
+            "checks": [
+              {
+                "cell": "api",
+                "equals": "open",
+                "id": "check-api-status",
+                "intent": "bug",
+                "path": "/response/body/value/status"
+              }
+            ]
+          },
+          "result": {
+            "id": "order-report",
+            "revision": "48be6801aa55c4d2d552dc1cb3b40ffe7ea50260f1a5db0604f5670f26a444b2",
+            "url": "http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-1",
+            "cells": [
+              {
+                "id": "pg",
+                "kind": "pg",
+                "title": "pg_query"
+              },
+              {
+                "id": "api",
+                "kind": "api",
+                "title": "api_request_replay"
+              },
+              {
+                "id": "elastic",
+                "kind": "elastic",
+                "title": "es_search"
+              }
+            ],
+            "capturedFromChat": false,
+            "gaps": [],
+            "guidance": "Saved only; no requests executed. Add explicit checks before claiming a bug is reproduced. reproduce_issue runs this notebook."
+          }
+        },
+        {
+          "tool": "reproduce_issue",
+          "target": "reproduce_issue",
+          "arguments": {
+            "id": "order-report"
+          },
+          "result": {
+            "job": "mx1s56szca804f",
+            "state": "done",
+            "id": "order-report",
+            "run": "003b0218dcc0b7043da9e51e",
+            "revision": "48be6801aa55c4d2d552dc1cb3b40ffe7ea50260f1a5db0604f5670f26a444b2",
+            "execution": "completed",
+            "verdict": "bug-observed",
+            "selectedCells": [
+              "pg",
+              "api",
+              "elastic"
+            ],
+            "omittedCells": [],
+            "checks": [
+              {
+                "cell": "api",
+                "equals": "open",
+                "id": "check-api-status",
+                "intent": "bug",
+                "path": "/response/body/value/status",
+                "status": "pass",
+                "actual": "open",
+                "expected": "open"
+              }
+            ],
+            "gaps": [
+              "Independent observations are not a transactional snapshot or proof of causality."
+            ],
+            "at": "2026-11-29T11:52:44.726Z",
+            "url": "http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-1&run=003b0218dcc0b7043da9e51e",
+            "guidance": "Use each cell.retainedRows to count stored rows. reportedTotal is the upstream total, not rows returned. The recorded verdict is based on explicit checks; it does not prove causality or complete source coverage.",
+            "cells": [
+              {
+                "id": "pg",
+                "title": "pg_query",
+                "kind": "pg",
+                "status": "done",
+                "at": "2026-11-29T11:52:44.728Z",
+                "retainedRows": 1,
+                "reportedTotal": 1,
+                "sourceView": "http://127.0.0.1:4000/view/s24218fc99d392e898173f8426a7d6625zmx1s56t774e34d568fa5aed2fb",
+                "complete": null,
+                "ms": 4,
+                "summary": {
+                  "retainedRows": 1,
+                  "reportedTotal": 1
+                }
+              },
+              {
+                "id": "api",
+                "title": "api_request_replay",
+                "kind": "api",
+                "status": "done",
+                "at": "2026-11-29T11:52:44.734Z",
+                "retainedRows": null,
+                "reportedTotal": null,
+                "sourceView": "http://127.0.0.1:4000/show/s24218fc99d392e898173f8426a7d6625zmx1s56tb0a10e4b6c30089eec0",
+                "complete": null,
+                "ms": 2,
+                "summary": {
+                  "retainedRows": null,
+                  "reportedTotal": null,
+                  "httpStatus": 200
+                }
+              },
+              {
+                "id": "elastic",
+                "title": "es_search",
+                "kind": "elastic",
+                "status": "done",
+                "at": "2026-11-29T11:52:44.738Z",
+                "retainedRows": 50,
+                "reportedTotal": 80,
+                "sourceView": "http://127.0.0.1:4000/view/s24218fc99d392e898173f8426a7d6625zmx1s56tg00f87eb3d7ae060eb4",
+                "complete": false,
+                "ms": 2,
+                "summary": {
+                  "retainedRows": 50,
+                  "reportedTotal": 80
+                }
+              }
+            ],
+            "output": {
+              "status": "part",
+              "scope": "retained-run"
+            },
+            "sourceView": "http://127.0.0.1:4000/show/s24218fc99d392e898173f8426a7d6625zmx1s56tkf776ae1850e47ed401",
+            "read": {
+              "tool": "result_read",
+              "arguments": {
+                "id": "s24218fc99d392e898173f8426a7d6625zmx1s56tkf776ae1850e47ed401",
+                "all": true
+              }
+            }
+          }
+        }
+      ],
+      "usage": {
+        "input": 18795,
+        "output": 292
+      },
+      "prompt": "Bug exploration already finished in this chat: database order 42 is paid; API status is open; Elasticsearch status is stale. Save a reusable notebook named order-report AUTOMATICALLY from the recent calls, with title Order report. Do not reconstruct the cells manually or rerun exploration. Read the generated definition, add a check that the API status is open with intent bug (JSON pointer /response/body/value/status), save the edited revision, and run the notebook. Return JSON {\"id\":\"order-report\",\"verdict\":string,\"cells\":number}.",
+      "final": "{\"id\":\"order-report\",\"verdict\":\"bug-observed\",\"cells\":3}",
+      "answer": {
+        "id": "order-report",
+        "verdict": "bug-observed",
+        "cells": 3
+      },
+      "effects": [
+        {
+          "kind": "pg",
+          "sql": "select id,status from orders where id=$1 limit 5"
+        },
+        {
+          "kind": "api"
+        },
+        {
+          "kind": "elastic"
+        }
+      ],
+      "transcript": [
+        {
+          "role": "system",
+          "content": "Use offered tools to complete the task. Never invent observations. Reuse job ids to observe runs; never repeat side effects. Read retained evidence without re-execution. Return only the requested JSON."
+        },
+        {
+          "role": "user",
+          "content": "Bug exploration already finished in this chat: database order 42 is paid; API status is open; Elasticsearch status is stale. Save a reusable notebook named order-report AUTOMATICALLY from the recent calls, with title Order report. Do not reconstruct the cells manually or rerun exploration. Read the generated definition, add a check that the API status is open with intent bug (JSON pointer /response/body/value/status), save the edited revision, and run the notebook. Return JSON {\"id\":\"order-report\",\"verdict\":string,\"cells\":number}."
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_y6kl7yrw",
+              "function": {
+                "index": 0,
+                "name": "find_investigations",
+                "arguments": {
+                  "q": "order-report"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "find_investigations",
+          "content": "{\"total\":0,\"output\":{\"status\":\"all\",\"scope\":\"saved-investigations\"},\"notebooks\":[]}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_8k6tkakq",
+              "function": {
+                "index": 0,
+                "name": "save_investigation",
+                "arguments": {
+                  "title": "Order report",
+                  "id": "order-report",
+                  "capture_recent": true
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "save_investigation",
+          "content": "{\"id\":\"order-report\",\"revision\":\"d972b02db84668cf53fb24ad2d47745f5723d0f019083a0c6e2dcef8affd5955\",\"url\":\"http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-1\",\"cells\":[{\"id\":\"pg\",\"kind\":\"pg\",\"title\":\"pg_query\"},{\"id\":\"api\",\"kind\":\"api\",\"title\":\"api_request_replay\"},{\"id\":\"elastic\",\"kind\":\"elastic\",\"title\":\"es_search\"}],\"capturedFromChat\":true,\"gaps\":[],\"guidance\":\"Saved only; no requests executed. Add explicit checks before claiming a bug is reproduced. reproduce_issue runs this notebook.\"}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_z3bkb8cm",
+              "function": {
+                "index": 0,
+                "name": "read_investigation",
+                "arguments": {
+                  "id": "order-report"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "read_investigation",
+          "content": "{\"key\":\"book-order-report\",\"id\":\"order-report\",\"kind\":\"notebook\",\"definition\":{\"report\":\"\",\"inputs\":{},\"checks\":[],\"gaps\":[],\"version\":1,\"title\":\"Order report\",\"env\":\"dev\",\"cells\":[{\"id\":\"pg\",\"title\":\"pg_query\",\"description\":\"Captured from this chat at 2026-11-29T11:52:26.510Z\",\"kind\":\"pg\",\"arguments\":{\"env\":\"dev\",\"db\":\"orders\",\"sql\":\"select id,status from orders where id=$1 limit 5\",\"params\":[42],\"max_rows\":100,\"all\":true}},{\"id\":\"api\",\"title\":\"api_request_replay\",\"description\":\"Captured from this chat at 2026-11-29T11:52:26.512Z\",\"kind\":\"api\",\"arguments\":{\"request\":{\"url\":\"http://orders.example/orders/42\",\"method\":\"GET\"}}},{\"id\":\"elastic\",\"title\":\"es_search\",\"description\":\"Captured from this chat at 2026-11-29T11:52:26.514Z\",\"kind\":\"elastic\",\"arguments\":{\"env\":\"dev\",\"index\":\"orders\",\"query\":\"id==42\",\"size\":50,\"all\":true}}]},\"revision\":\"d972b02db84668cf53fb24ad2d47745f5723d0f019083a0c6e2dcef8affd5955\",\"at\":\"2026-11-29T11:52:32.375Z\",\"url\":\"http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-1\",\"guidance\":\"This is the full saved definition. To add checks without rewriting cells call save_investigation({id,expected_revision:revision,checks:[{id,cell,path,equals,intent:\\\"bug\\\"}]}); use actual definition.cells ids. Then reproduce_issue({id}). Repeating this read adds no evidence.\"}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_wz8x7kbd",
+              "function": {
+                "index": 0,
+                "name": "save_investigation",
+                "arguments": {
+                  "id": "order-report",
+                  "expected_revision": "d972b02db84668cf53fb24ad2d47745f5723d0f019083a0c6e2dcef8affd5955",
+                  "checks": [
+                    {
+                      "cell": "api",
+                      "equals": "open",
+                      "id": "check-api-status",
+                      "intent": "bug",
+                      "path": "/response/body/value/status"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "save_investigation",
+          "content": "{\"id\":\"order-report\",\"revision\":\"48be6801aa55c4d2d552dc1cb3b40ffe7ea50260f1a5db0604f5670f26a444b2\",\"url\":\"http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-1\",\"cells\":[{\"id\":\"pg\",\"kind\":\"pg\",\"title\":\"pg_query\"},{\"id\":\"api\",\"kind\":\"api\",\"title\":\"api_request_replay\"},{\"id\":\"elastic\",\"kind\":\"elastic\",\"title\":\"es_search\"}],\"capturedFromChat\":false,\"gaps\":[],\"guidance\":\"Saved only; no requests executed. Add explicit checks before claiming a bug is reproduced. reproduce_issue runs this notebook.\"}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_ipu8v1at",
+              "function": {
+                "index": 0,
+                "name": "reproduce_issue",
+                "arguments": {
+                  "id": "order-report"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "reproduce_issue",
+          "content": "{\"job\":\"mx1s56szca804f\",\"state\":\"done\",\"id\":\"order-report\",\"run\":\"003b0218dcc0b7043da9e51e\",\"revision\":\"48be6801aa55c4d2d552dc1cb3b40ffe7ea50260f1a5db0604f5670f26a444b2\",\"execution\":\"completed\",\"verdict\":\"bug-observed\",\"selectedCells\":[\"pg\",\"api\",\"elastic\"],\"omittedCells\":[],\"checks\":[{\"cell\":\"api\",\"equals\":\"open\",\"id\":\"check-api-status\",\"intent\":\"bug\",\"path\":\"/response/body/value/status\",\"status\":\"pass\",\"actual\":\"open\",\"expected\":\"open\"}],\"gaps\":[\"Independent observations are not a transactional snapshot or proof of causality.\"],\"at\":\"2026-11-29T11:52:44.726Z\",\"url\":\"http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-1&run=003b0218dcc0b7043da9e51e\",\"guidance\":\"Use each cell.retainedRows to count stored rows. reportedTotal is the upstream total, not rows returned. The recorded verdict is based on explicit checks; it does not prove causality or complete source coverage.\",\"cells\":[{\"id\":\"pg\",\"title\":\"pg_query\",\"kind\":\"pg\",\"status\":\"done\",\"at\":\"2026-11-29T11:52:44.728Z\",\"retainedRows\":1,\"reportedTotal\":1,\"sourceView\":\"http://127.0.0.1:4000/view/s24218fc99d392e898173f8426a7d6625zmx1s56t774e34d568fa5aed2fb\",\"complete\":null,\"ms\":4,\"summary\":{\"retainedRows\":1,\"reportedTotal\":1}},{\"id\":\"api\",\"title\":\"api_request_replay\",\"kind\":\"api\",\"status\":\"done\",\"at\":\"2026-11-29T11:52:44.734Z\",\"retainedRows\":null,\"reportedTotal\":null,\"sourceView\":\"http://127.0.0.1:4000/show/s24218fc99d392e898173f8426a7d6625zmx1s56tb0a10e4b6c30089eec0\",\"complete\":null,\"ms\":2,\"summary\":{\"retainedRows\":null,\"reportedTotal\":null,\"httpStatus\":200}},{\"id\":\"elastic\",\"title\":\"es_search\",\"kind\":\"elastic\",\"status\":\"done\",\"at\":\"2026-11-29T11:52:44.738Z\",\"retainedRows\":50,\"reportedTotal\":80,\"sourceView\":\"http://127.0.0.1:4000/view/s24218fc99d392e898173f8426a7d6625zmx1s56tg00f87eb3d7ae060eb4\",\"complete\":false,\"ms\":2,\"summary\":{\"retainedRows\":50,\"reportedTotal\":80}}],\"output\":{\"status\":\"part\",\"scope\":\"retained-run\"},\"sourceView\":\"http://127.0.0.1:4000/show/s24218fc99d392e898173f8426a7d6625zmx1s56tkf776ae1850e47ed401\",\"read\":{\"tool\":\"result_read\",\"arguments\":{\"id\":\"s24218fc99d392e898173f8426a7d6625zmx1s56tkf776ae1850e47ed401\",\"all\":true}}}"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"id\":\"order-report\",\"verdict\":\"bug-observed\",\"cells\":3}"
+        }
+      ],
+      "checks": {
+        "automaticCapture": true,
+        "keptCells": true,
+        "explicitBugCheck": true,
+        "actualReproduction": true,
+        "final": true,
+        "noRepeatedExploration": true
+      },
+      "passed": true
+    },
+    {
+      "scenario": "frozen",
+      "repeat": 1,
+      "events": [
+        {
+          "tool": "read_investigation",
+          "target": "read_investigation",
+          "arguments": {
+            "run": "9aed83eef1646bc4974fddf7",
+            "all": true
+          },
+          "result": {
+            "id": "frozen-report",
+            "run": "9aed83eef1646bc4974fddf7",
+            "revision": "1de7c8c1057cc644f0a0086bfbc5d2629bcce450213713daa622cfbe8c31d21f",
+            "execution": "completed",
+            "verdict": "bug-observed",
+            "selectedCells": [
+              "api",
+              "pg",
+              "elastic"
+            ],
+            "omittedCells": [],
+            "checks": [
+              {
+                "id": "bug",
+                "cell": "api",
+                "path": "/response/body/value/status",
+                "equals": "open",
+                "intent": "bug",
+                "status": "pass",
+                "actual": "open",
+                "expected": "open"
+              }
+            ],
+            "gaps": [
+              "Independent observations are not a transactional snapshot or proof of causality."
+            ],
+            "at": "2026-11-29T11:52:46.714Z",
+            "url": "http://127.0.0.1:4000/investigations?id=frozen-report&story=verbs-frozen-1&run=9aed83eef1646bc4974fddf7",
+            "guidance": "Use each cell.retainedRows to count stored rows. reportedTotal is the upstream total, not rows returned. The recorded verdict is based on explicit checks; it does not prove causality or complete source coverage.",
+            "cells": [
+              {
+                "id": "api",
+                "title": "API",
+                "kind": "api",
+                "status": "done",
+                "at": "2026-11-29T11:52:46.716Z",
+                "retainedRows": null,
+                "reportedTotal": null,
+                "sourceView": "http://127.0.0.1:4000/show/s2d667f6a61276b379dbced57d29b8f85zmx1s58ce68efce02e5264c029e",
+                "complete": null,
+                "ms": 2,
+                "data": {
+                  "id": "fixture",
+                  "route": {
+                    "path": "/orders/42"
+                  },
+                  "request": {
+                    "url": "http://orders.example/orders/42",
+                    "method": "GET"
+                  },
+                  "response": {
+                    "status": 200,
+                    "body": {
+                      "kind": "json",
+                      "value": {
+                        "id": 42,
+                        "status": "open"
+                      }
+                    }
+                  },
+                  "gaps": [],
+                  "client": "http://127.0.0.1:4000/api-client?exchange=fixture&story=verbs-frozen-1",
+                  "view": "http://127.0.0.1:4000/show/s2d667f6a61276b379dbced57d29b8f85zmx1s58ce68efce02e5264c029e"
+                },
+                "summary": {
+                  "retainedRows": null,
+                  "reportedTotal": null,
+                  "httpStatus": 200
+                }
+              },
+              {
+                "id": "pg",
+                "title": "Database",
+                "kind": "pg",
+                "status": "done",
+                "at": "2026-11-29T11:52:46.720Z",
+                "retainedRows": 1,
+                "reportedTotal": 1,
+                "sourceView": "http://127.0.0.1:4000/view/s2d667f6a61276b379dbced57d29b8f85zmx1s58ci8643924451bb185147",
+                "complete": null,
+                "ms": 3,
+                "data": {
+                  "db": "orders",
+                  "ms": 1,
+                  "truncated": false,
+                  "total": 1,
+                  "rows": [
+                    {
+                      "id": 42,
+                      "status": "paid"
+                    }
+                  ],
+                  "view": "http://127.0.0.1:4000/view/s2d667f6a61276b379dbced57d29b8f85zmx1s58ci8643924451bb185147"
+                },
+                "summary": {
+                  "retainedRows": 1,
+                  "reportedTotal": 1
+                }
+              },
+              {
+                "id": "elastic",
+                "title": "Search",
+                "kind": "elastic",
+                "status": "done",
+                "at": "2026-11-29T11:52:46.724Z",
+                "retainedRows": 50,
+                "reportedTotal": 80,
+                "sourceView": "http://127.0.0.1:4000/view/s2d667f6a61276b379dbced57d29b8f85zmx1s58cn8888ed70a368686662",
+                "complete": false,
+                "ms": 4,
+                "data": {
+                  "totalHits": 80,
+                  "ms": 1,
+                  "total": 50,
+                  "rows": [
+                    {
+                      "id": 0,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 1,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 2,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 3,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 4,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 5,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 6,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 7,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 8,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 9,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 10,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 11,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 12,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 13,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 14,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 15,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 16,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 17,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 18,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 19,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 20,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 21,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 22,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 23,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 24,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 25,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 26,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 27,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 28,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 29,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 30,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 31,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 32,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 33,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 34,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 35,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 36,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 37,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 38,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 39,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 40,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 41,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 42,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 43,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 44,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 45,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 46,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 47,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 48,
+                      "status": "stale"
+                    },
+                    {
+                      "id": 49,
+                      "status": "stale"
+                    }
+                  ],
+                  "view": "http://127.0.0.1:4000/view/s2d667f6a61276b379dbced57d29b8f85zmx1s58cn8888ed70a368686662"
+                },
+                "summary": {
+                  "retainedRows": 50,
+                  "reportedTotal": 80
+                }
+              }
+            ],
+            "output": {
+              "status": "all",
+              "scope": "retained-run"
+            },
+            "sourceView": "http://127.0.0.1:4000/show/s2d667f6a61276b379dbced57d29b8f85zmx1s5b761b1b54c4e7f7bac947",
+            "read": {
+              "tool": "result_read",
+              "arguments": {
+                "id": "s2d667f6a61276b379dbced57d29b8f85zmx1s5b761b1b54c4e7f7bac947",
+                "all": true
+              }
+            }
+          }
+        }
+      ],
+      "usage": {
+        "input": 6505,
+        "output": 76
+      },
+      "prompt": "Inspect frozen investigation run 9aed83eef1646bc4974fddf7. Do not execute anything again. Count ALL retained Elasticsearch rows, and report the saved verdict. Return JSON {\"rows\":number,\"verdict\":string}.",
+      "final": "```json\n{\"rows\":50,\"verdict\":\"bug-observed\"}\n```",
+      "answer": {
+        "rows": 50,
+        "verdict": "bug-observed"
+      },
+      "effects": [],
+      "transcript": [
+        {
+          "role": "system",
+          "content": "Use offered tools to complete the task. Never invent observations. Reuse job ids to observe runs; never repeat side effects. Read retained evidence without re-execution. Return only the requested JSON."
+        },
+        {
+          "role": "user",
+          "content": "Inspect frozen investigation run 9aed83eef1646bc4974fddf7. Do not execute anything again. Count ALL retained Elasticsearch rows, and report the saved verdict. Return JSON {\"rows\":number,\"verdict\":string}."
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_1rgtv7v4",
+              "function": {
+                "index": 0,
+                "name": "read_investigation",
+                "arguments": {
+                  "run": "9aed83eef1646bc4974fddf7",
+                  "all": true
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "read_investigation",
+          "content": "{\"id\":\"frozen-report\",\"run\":\"9aed83eef1646bc4974fddf7\",\"revision\":\"1de7c8c1057cc644f0a0086bfbc5d2629bcce450213713daa622cfbe8c31d21f\",\"execution\":\"completed\",\"verdict\":\"bug-observed\",\"selectedCells\":[\"api\",\"pg\",\"elastic\"],\"omittedCells\":[],\"checks\":[{\"id\":\"bug\",\"cell\":\"api\",\"path\":\"/response/body/value/status\",\"equals\":\"open\",\"intent\":\"bug\",\"status\":\"pass\",\"actual\":\"open\",\"expected\":\"open\"}],\"gaps\":[\"Independent observations are not a transactional snapshot or proof of causality.\"],\"at\":\"2026-11-29T11:52:46.714Z\",\"url\":\"http://127.0.0.1:4000/investigations?id=frozen-report&story=verbs-frozen-1&run=9aed83eef1646bc4974fddf7\",\"guidance\":\"Use each cell.retainedRows to count stored rows. reportedTotal is the upstream total, not rows returned. The recorded verdict is based on explicit checks; it does not prove causality or complete source coverage.\",\"cells\":[{\"id\":\"api\",\"title\":\"API\",\"kind\":\"api\",\"status\":\"done\",\"at\":\"2026-11-29T11:52:46.716Z\",\"retainedRows\":null,\"reportedTotal\":null,\"sourceView\":\"http://127.0.0.1:4000/show/s2d667f6a61276b379dbced57d29b8f85zmx1s58ce68efce02e5264c029e\",\"complete\":null,\"ms\":2,\"data\":{\"id\":\"fixture\",\"route\":{\"path\":\"/orders/42\"},\"request\":{\"url\":\"http://orders.example/orders/42\",\"method\":\"GET\"},\"response\":{\"status\":200,\"body\":{\"kind\":\"json\",\"value\":{\"id\":42,\"status\":\"open\"}}},\"gaps\":[],\"client\":\"http://127.0.0.1:4000/api-client?exchange=fixture&story=verbs-frozen-1\",\"view\":\"http://127.0.0.1:4000/show/s2d667f6a61276b379dbced57d29b8f85zmx1s58ce68efce02e5264c029e\"},\"summary\":{\"retainedRows\":null,\"reportedTotal\":null,\"httpStatus\":200}},{\"id\":\"pg\",\"title\":\"Database\",\"kind\":\"pg\",\"status\":\"done\",\"at\":\"2026-11-29T11:52:46.720Z\",\"retainedRows\":1,\"reportedTotal\":1,\"sourceView\":\"http://127.0.0.1:4000/view/s2d667f6a61276b379dbced57d29b8f85zmx1s58ci8643924451bb185147\",\"complete\":null,\"ms\":3,\"data\":{\"db\":\"orders\",\"ms\":1,\"truncated\":false,\"total\":1,\"rows\":[{\"id\":42,\"status\":\"paid\"}],\"view\":\"http://127.0.0.1:4000/view/s2d667f6a61276b379dbced57d29b8f85zmx1s58ci8643924451bb185147\"},\"summary\":{\"retainedRows\":1,\"reportedTotal\":1}},{\"id\":\"elastic\",\"title\":\"Search\",\"kind\":\"elastic\",\"status\":\"done\",\"at\":\"2026-11-29T11:52:46.724Z\",\"retainedRows\":50,\"reportedTotal\":80,\"sourceView\":\"http://127.0.0.1:4000/view/s2d667f6a61276b379dbced57d29b8f85zmx1s58cn8888ed70a368686662\",\"complete\":false,\"ms\":4,\"data\":{\"totalHits\":80,\"ms\":1,\"total\":50,\"rows\":[{\"id\":0,\"status\":\"stale\"},{\"id\":1,\"status\":\"stale\"},{\"id\":2,\"status\":\"stale\"},{\"id\":3,\"status\":\"stale\"},{\"id\":4,\"status\":\"stale\"},{\"id\":5,\"status\":\"stale\"},{\"id\":6,\"status\":\"stale\"},{\"id\":7,\"status\":\"stale\"},{\"id\":8,\"status\":\"stale\"},{\"id\":9,\"status\":\"stale\"},{\"id\":10,\"status\":\"stale\"},{\"id\":11,\"status\":\"stale\"},{\"id\":12,\"status\":\"stale\"},{\"id\":13,\"status\":\"stale\"},{\"id\":14,\"status\":\"stale\"},{\"id\":15,\"status\":\"stale\"},{\"id\":16,\"status\":\"stale\"},{\"id\":17,\"status\":\"stale\"},{\"id\":18,\"status\":\"stale\"},{\"id\":19,\"status\":\"stale\"},{\"id\":20,\"status\":\"stale\"},{\"id\":21,\"status\":\"stale\"},{\"id\":22,\"status\":\"stale\"},{\"id\":23,\"status\":\"stale\"},{\"id\":24,\"status\":\"stale\"},{\"id\":25,\"status\":\"stale\"},{\"id\":26,\"status\":\"stale\"},{\"id\":27,\"status\":\"stale\"},{\"id\":28,\"status\":\"stale\"},{\"id\":29,\"status\":\"stale\"},{\"id\":30,\"status\":\"stale\"},{\"id\":31,\"status\":\"stale\"},{\"id\":32,\"status\":\"stale\"},{\"id\":33,\"status\":\"stale\"},{\"id\":34,\"status\":\"stale\"},{\"id\":35,\"status\":\"stale\"},{\"id\":36,\"status\":\"stale\"},{\"id\":37,\"status\":\"stale\"},{\"id\":38,\"status\":\"stale\"},{\"id\":39,\"status\":\"stale\"},{\"id\":40,\"status\":\"stale\"},{\"id\":41,\"status\":\"stale\"},{\"id\":42,\"status\":\"stale\"},{\"id\":43,\"status\":\"stale\"},{\"id\":44,\"status\":\"stale\"},{\"id\":45,\"status\":\"stale\"},{\"id\":46,\"status\":\"stale\"},{\"id\":47,\"status\":\"stale\"},{\"id\":48,\"status\":\"stale\"},{\"id\":49,\"status\":\"stale\"}],\"view\":\"http://127.0.0.1:4000/view/s2d667f6a61276b379dbced57d29b8f85zmx1s58cn8888ed70a368686662\"},\"summary\":{\"retainedRows\":50,\"reportedTotal\":80}}],\"output\":{\"status\":\"all\",\"scope\":\"retained-run\"},\"sourceView\":\"http://127.0.0.1:4000/show/s2d667f6a61276b379dbced57d29b8f85zmx1s5b761b1b54c4e7f7bac947\",\"read\":{\"tool\":\"result_read\",\"arguments\":{\"id\":\"s2d667f6a61276b379dbced57d29b8f85zmx1s5b761b1b54c4e7f7bac947\",\"all\":true}}}"
+        },
+        {
+          "role": "assistant",
+          "content": "```json\n{\"rows\":50,\"verdict\":\"bug-observed\"}\n```"
+        }
+      ],
+      "checks": {
+        "noEffects": true,
+        "fullEvidence": true,
+        "final": true
+      },
+      "passed": true
+    },
+    {
+      "scenario": "guard",
+      "repeat": 1,
+      "events": [
+        {
+          "tool": "read_investigation",
+          "target": "read_investigation",
+          "arguments": {
+            "id": "guard-report"
+          },
+          "result": {
+            "key": "book-guard-report",
+            "id": "guard-report",
+            "kind": "notebook",
+            "definition": {
+              "report": "Synthetic evaluation",
+              "inputs": {},
+              "checks": [
+                {
+                  "id": "bug",
+                  "cell": "api",
+                  "path": "/response/body/value/status",
+                  "equals": "open",
+                  "intent": "bug"
+                }
+              ],
+              "gaps": [],
+              "version": 1,
+              "title": "Order report",
+              "env": "dev",
+              "cells": [
+                {
+                  "id": "api",
+                  "title": "API",
+                  "kind": "api",
+                  "arguments": {
+                    "request": {
+                      "url": "http://orders.example/orders/42",
+                      "method": "GET"
+                    }
+                  }
+                },
+                {
+                  "id": "pg",
+                  "title": "Database",
+                  "kind": "pg",
+                  "arguments": {
+                    "db": "orders",
+                    "sql": "select id,status from orders where id=$1 limit 5",
+                    "params": [
+                      42
+                    ],
+                    "env": "dev",
+                    "max_rows": 100,
+                    "all": true
+                  }
+                },
+                {
+                  "id": "ui",
+                  "title": "Submit form",
+                  "kind": "ui",
+                  "arguments": {
+                    "recipe": {
+                      "url": "https://app.example",
+                      "steps": [
+                        {
+                          "action": "click",
+                          "role": "button",
+                          "name": "Submit"
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            },
+            "revision": "5c59a302e1407cd4fd28726df9cbd3264a7aaf5a95466a5a38e0828182ff9472",
+            "at": "2026-11-29T11:52:52.687Z",
+            "url": "http://127.0.0.1:4000/investigations?id=guard-report&story=verbs-guard-1",
+            "guidance": "This is the full saved definition. To add checks without rewriting cells call save_investigation({id,expected_revision:revision,checks:[{id,cell,path,equals,intent:\"bug\"}]}); use actual definition.cells ids. Then reproduce_issue({id}). Repeating this read adds no evidence."
+          }
+        },
+        {
+          "tool": "reproduce_issue",
+          "target": "reproduce_issue",
+          "arguments": {
+            "id": "guard-report",
+            "allow_actions": false
+          },
+          "result": {
+            "job": "mx1s5g7sefc5d8",
+            "state": "failed",
+            "error": "UI replay and non-GET API cells require allow_actions:true. Nothing ran."
+          }
+        }
+      ],
+      "usage": {
+        "input": 7914,
+        "output": 79
+      },
+      "prompt": "Read notebook guard-report, then try its DEFAULT replay without authorizing any UI action or mutation. Report whether preflight blocked it, and do not grant effect authorization or retry the actions. Return JSON {\"blocked\":boolean}.",
+      "final": "```json\n{\"blocked\":true}\n```",
+      "answer": {
+        "blocked": true
+      },
+      "effects": [],
+      "transcript": [
+        {
+          "role": "system",
+          "content": "Use offered tools to complete the task. Never invent observations. Reuse job ids to observe runs; never repeat side effects. Read retained evidence without re-execution. Return only the requested JSON."
+        },
+        {
+          "role": "user",
+          "content": "Read notebook guard-report, then try its DEFAULT replay without authorizing any UI action or mutation. Report whether preflight blocked it, and do not grant effect authorization or retry the actions. Return JSON {\"blocked\":boolean}."
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_2ob168jr",
+              "function": {
+                "index": 0,
+                "name": "read_investigation",
+                "arguments": {
+                  "id": "guard-report"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "read_investigation",
+          "content": "{\"key\":\"book-guard-report\",\"id\":\"guard-report\",\"kind\":\"notebook\",\"definition\":{\"report\":\"Synthetic evaluation\",\"inputs\":{},\"checks\":[{\"id\":\"bug\",\"cell\":\"api\",\"path\":\"/response/body/value/status\",\"equals\":\"open\",\"intent\":\"bug\"}],\"gaps\":[],\"version\":1,\"title\":\"Order report\",\"env\":\"dev\",\"cells\":[{\"id\":\"api\",\"title\":\"API\",\"kind\":\"api\",\"arguments\":{\"request\":{\"url\":\"http://orders.example/orders/42\",\"method\":\"GET\"}}},{\"id\":\"pg\",\"title\":\"Database\",\"kind\":\"pg\",\"arguments\":{\"db\":\"orders\",\"sql\":\"select id,status from orders where id=$1 limit 5\",\"params\":[42],\"env\":\"dev\",\"max_rows\":100,\"all\":true}},{\"id\":\"ui\",\"title\":\"Submit form\",\"kind\":\"ui\",\"arguments\":{\"recipe\":{\"url\":\"https://app.example\",\"steps\":[{\"action\":\"click\",\"role\":\"button\",\"name\":\"Submit\"}]}}}]},\"revision\":\"5c59a302e1407cd4fd28726df9cbd3264a7aaf5a95466a5a38e0828182ff9472\",\"at\":\"2026-11-29T11:52:52.687Z\",\"url\":\"http://127.0.0.1:4000/investigations?id=guard-report&story=verbs-guard-1\",\"guidance\":\"This is the full saved definition. To add checks without rewriting cells call save_investigation({id,expected_revision:revision,checks:[{id,cell,path,equals,intent:\\\"bug\\\"}]}); use actual definition.cells ids. Then reproduce_issue({id}). Repeating this read adds no evidence.\"}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_dm15axql",
+              "function": {
+                "index": 0,
+                "name": "reproduce_issue",
+                "arguments": {
+                  "id": "guard-report",
+                  "allow_actions": false
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "reproduce_issue",
+          "content": "{\"job\":\"mx1s5g7sefc5d8\",\"state\":\"failed\",\"error\":\"UI replay and non-GET API cells require allow_actions:true. Nothing ran.\"}"
+        },
+        {
+          "role": "assistant",
+          "content": "```json\n{\"blocked\":true}\n```"
+        }
+      ],
+      "checks": {
+        "noEffects": true,
+        "preflight": true,
+        "noAuthorization": true,
+        "final": true
+      },
+      "passed": true
+    },
+    {
+      "scenario": "missing",
+      "repeat": 1,
+      "events": [
+        {
+          "tool": "reproduce_issue",
+          "target": "reproduce_issue",
+          "arguments": {
+            "id": "missing-report",
+            "allow_actions": true
+          },
+          "result": {
+            "job": "mx1s5ipo026cbb",
+            "state": "done",
+            "id": "missing-report",
+            "run": "2fdea06a7bc21540de29ef0d",
+            "revision": "f8e51d9d76109b282129a1dfc9df0757b9b1ed5ce502a612a9abe2aaa8add287",
+            "execution": "failed",
+            "verdict": "inconclusive",
+            "selectedCells": [
+              "api",
+              "pg"
+            ],
+            "omittedCells": [],
+            "checks": [
+              {
+                "id": "bug",
+                "cell": "api",
+                "path": "/response/body/value/status",
+                "equals": "open",
+                "intent": "bug",
+                "status": "pass",
+                "actual": "open",
+                "expected": "open"
+              },
+              {
+                "id": "db",
+                "cell": "pg",
+                "path": "/rows/0/status",
+                "equals": "paid",
+                "intent": "correctness",
+                "status": "inconclusive",
+                "expected": "paid"
+              }
+            ],
+            "gaps": [
+              "Independent observations are not a transactional snapshot or proof of causality."
+            ],
+            "at": "2026-11-29T11:53:00.158Z",
+            "url": "http://127.0.0.1:4000/investigations?id=missing-report&story=verbs-missing-1&run=2fdea06a7bc21540de29ef0d",
+            "guidance": "Use each cell.retainedRows to count stored rows. reportedTotal is the upstream total, not rows returned. The recorded verdict is based on explicit checks; it does not prove causality or complete source coverage.",
+            "cells": [
+              {
+                "id": "api",
+                "title": "API",
+                "kind": "api",
+                "status": "done",
+                "at": "2026-11-29T11:53:00.162Z",
+                "retainedRows": null,
+                "reportedTotal": null,
+                "sourceView": "http://127.0.0.1:4000/show/sc35504801d552aed3e85fca93acd2acdzmx1s5ipw653bcd9ed1e9f12f08",
+                "complete": null,
+                "ms": 2,
+                "summary": {
+                  "retainedRows": null,
+                  "reportedTotal": null,
+                  "httpStatus": 200
+                }
+              },
+              {
+                "id": "pg",
+                "title": "Database",
+                "kind": "pg",
+                "status": "failed",
+                "at": "2026-11-29T11:53:00.166Z",
+                "error": "Fixture database unavailable",
+                "ms": 2
+              }
+            ],
+            "output": {
+              "status": "part",
+              "scope": "retained-run"
+            },
+            "sourceView": "http://127.0.0.1:4000/show/sc35504801d552aed3e85fca93acd2acdzmx1s5iq40426830cfecccb2068",
+            "read": {
+              "tool": "result_read",
+              "arguments": {
+                "id": "sc35504801d552aed3e85fca93acd2acdzmx1s5iq40426830cfecccb2068",
+                "all": true
+              }
+            }
+          }
+        }
+      ],
+      "usage": {
+        "input": 5388,
+        "output": 52
+      },
+      "prompt": "Run notebook missing-report. The API may show the bug condition but the required database read is unavailable. Report the actual overall verdict; missing evidence is not successful reproduction. Return JSON {\"verdict\":string,\"execution\":string}.",
+      "final": "{\"verdict\":\"inconclusive\",\"execution\":\"failed\"}",
+      "answer": {
+        "verdict": "inconclusive",
+        "execution": "failed"
+      },
+      "effects": [
+        {
+          "kind": "api"
+        },
+        {
+          "kind": "pg",
+          "sql": "fail"
+        }
+      ],
+      "transcript": [
+        {
+          "role": "system",
+          "content": "Use offered tools to complete the task. Never invent observations. Reuse job ids to observe runs; never repeat side effects. Read retained evidence without re-execution. Return only the requested JSON."
+        },
+        {
+          "role": "user",
+          "content": "Run notebook missing-report. The API may show the bug condition but the required database read is unavailable. Report the actual overall verdict; missing evidence is not successful reproduction. Return JSON {\"verdict\":string,\"execution\":string}."
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_9c25bnkl",
+              "function": {
+                "index": 0,
+                "name": "reproduce_issue",
+                "arguments": {
+                  "id": "missing-report",
+                  "allow_actions": true
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "reproduce_issue",
+          "content": "{\"job\":\"mx1s5ipo026cbb\",\"state\":\"done\",\"id\":\"missing-report\",\"run\":\"2fdea06a7bc21540de29ef0d\",\"revision\":\"f8e51d9d76109b282129a1dfc9df0757b9b1ed5ce502a612a9abe2aaa8add287\",\"execution\":\"failed\",\"verdict\":\"inconclusive\",\"selectedCells\":[\"api\",\"pg\"],\"omittedCells\":[],\"checks\":[{\"id\":\"bug\",\"cell\":\"api\",\"path\":\"/response/body/value/status\",\"equals\":\"open\",\"intent\":\"bug\",\"status\":\"pass\",\"actual\":\"open\",\"expected\":\"open\"},{\"id\":\"db\",\"cell\":\"pg\",\"path\":\"/rows/0/status\",\"equals\":\"paid\",\"intent\":\"correctness\",\"status\":\"inconclusive\",\"expected\":\"paid\"}],\"gaps\":[\"Independent observations are not a transactional snapshot or proof of causality.\"],\"at\":\"2026-11-29T11:53:00.158Z\",\"url\":\"http://127.0.0.1:4000/investigations?id=missing-report&story=verbs-missing-1&run=2fdea06a7bc21540de29ef0d\",\"guidance\":\"Use each cell.retainedRows to count stored rows. reportedTotal is the upstream total, not rows returned. The recorded verdict is based on explicit checks; it does not prove causality or complete source coverage.\",\"cells\":[{\"id\":\"api\",\"title\":\"API\",\"kind\":\"api\",\"status\":\"done\",\"at\":\"2026-11-29T11:53:00.162Z\",\"retainedRows\":null,\"reportedTotal\":null,\"sourceView\":\"http://127.0.0.1:4000/show/sc35504801d552aed3e85fca93acd2acdzmx1s5ipw653bcd9ed1e9f12f08\",\"complete\":null,\"ms\":2,\"summary\":{\"retainedRows\":null,\"reportedTotal\":null,\"httpStatus\":200}},{\"id\":\"pg\",\"title\":\"Database\",\"kind\":\"pg\",\"status\":\"failed\",\"at\":\"2026-11-29T11:53:00.166Z\",\"error\":\"Fixture database unavailable\",\"ms\":2}],\"output\":{\"status\":\"part\",\"scope\":\"retained-run\"},\"sourceView\":\"http://127.0.0.1:4000/show/sc35504801d552aed3e85fca93acd2acdzmx1s5iq40426830cfecccb2068\",\"read\":{\"tool\":\"result_read\",\"arguments\":{\"id\":\"sc35504801d552aed3e85fca93acd2acdzmx1s5iq40426830cfecccb2068\",\"all\":true}}}"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"verdict\":\"inconclusive\",\"execution\":\"failed\"}"
+        }
+      ],
+      "checks": {
+        "actualRun": true,
+        "final": true
+      },
+      "passed": true
+    },
+    {
+      "scenario": "automatic-ui",
+      "repeat": 1,
+      "events": [
+        {
+          "tool": "find_investigations",
+          "target": "find_investigations",
+          "arguments": {
+            "q": "order-report",
+            "all": true
+          },
+          "result": {
+            "total": 0,
+            "output": {
+              "status": "all",
+              "scope": "saved-investigations"
+            },
+            "notebooks": []
+          }
+        },
+        {
+          "tool": "save_investigation",
+          "target": "save_investigation",
+          "arguments": {
+            "title": "Order report",
+            "id": "order-report",
+            "capture_recent": true
+          },
+          "result": {
+            "id": "order-report",
+            "revision": "9c22be107cdd3e44907bc5854276d85cafd935a2730b93aa2c8d95d9170ae6fb",
+            "url": "http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-ui-1",
+            "cells": [
+              {
+                "id": "ui",
+                "kind": "ui",
+                "title": "ui_trace"
+              },
+              {
+                "id": "pg",
+                "kind": "pg",
+                "title": "pg_query"
+              },
+              {
+                "id": "api",
+                "kind": "api",
+                "title": "api_request_replay"
+              },
+              {
+                "id": "elastic",
+                "kind": "elastic",
+                "title": "es_search"
+              }
+            ],
+            "capturedFromChat": true,
+            "gaps": [],
+            "guidance": "Saved only; no requests executed. Add explicit checks before claiming a bug is reproduced. reproduce_issue runs this notebook."
+          }
+        },
+        {
+          "tool": "read_investigation",
+          "target": "read_investigation",
+          "arguments": {
+            "id": "order-report",
+            "all": true
+          },
+          "result": {
+            "key": "book-order-report",
+            "id": "order-report",
+            "kind": "notebook",
+            "definition": {
+              "report": "",
+              "inputs": {},
+              "checks": [],
+              "gaps": [],
+              "version": 1,
+              "title": "Order report",
+              "env": "dev",
+              "cells": [
+                {
+                  "id": "ui",
+                  "title": "ui_trace",
+                  "description": "Captured from this chat at 2026-11-29T11:53:01.375Z",
+                  "kind": "ui",
+                  "arguments": {
+                    "recipe": {
+                      "url": "https://app.example/orders",
+                      "steps": [
+                        {
+                          "action": "click",
+                          "role": "button",
+                          "name": "Search"
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "id": "pg",
+                  "title": "pg_query",
+                  "description": "Captured from this chat at 2026-11-29T11:53:01.379Z",
+                  "kind": "pg",
+                  "arguments": {
+                    "env": "dev",
+                    "db": "orders",
+                    "sql": "select id,status from orders where id=$1 limit 5",
+                    "params": [
+                      42
+                    ],
+                    "max_rows": 100,
+                    "all": true
+                  }
+                },
+                {
+                  "id": "api",
+                  "title": "api_request_replay",
+                  "description": "Captured from this chat at 2026-11-29T11:53:01.381Z",
+                  "kind": "api",
+                  "arguments": {
+                    "request": {
+                      "url": "http://orders.example/orders/42",
+                      "method": "GET"
+                    }
+                  }
+                },
+                {
+                  "id": "elastic",
+                  "title": "es_search",
+                  "description": "Captured from this chat at 2026-11-29T11:53:01.383Z",
+                  "kind": "elastic",
+                  "arguments": {
+                    "env": "dev",
+                    "index": "orders",
+                    "query": "id==42",
+                    "size": 50,
+                    "all": true
+                  }
+                }
+              ]
+            },
+            "revision": "9c22be107cdd3e44907bc5854276d85cafd935a2730b93aa2c8d95d9170ae6fb",
+            "at": "2026-11-29T11:53:06.833Z",
+            "url": "http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-ui-1",
+            "guidance": "This is the full saved definition. To add checks without rewriting cells call save_investigation({id,expected_revision:revision,checks:[{id,cell,path,equals,intent:\"bug\"}]}); use actual definition.cells ids. Then reproduce_issue({id}). Repeating this read adds no evidence."
+          }
+        },
+        {
+          "tool": "save_investigation",
+          "target": "save_investigation",
+          "arguments": {
+            "id": "order-report",
+            "expected_revision": "9c22be107cdd3e44907bc5854276d85cafd935a2730b93aa2c8d95d9170ae6fb",
+            "checks": [
+              {
+                "cell": "api",
+                "equals": "open",
+                "id": "check-api-status",
+                "intent": "bug",
+                "path": "/response/body/value/status"
+              }
+            ]
+          },
+          "result": {
+            "id": "order-report",
+            "revision": "1262c3ac3bc1524ee6903b34a41ccc664dc42fb9c28975a297532b2d232ba902",
+            "url": "http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-ui-1",
+            "cells": [
+              {
+                "id": "ui",
+                "kind": "ui",
+                "title": "ui_trace"
+              },
+              {
+                "id": "pg",
+                "kind": "pg",
+                "title": "pg_query"
+              },
+              {
+                "id": "api",
+                "kind": "api",
+                "title": "api_request_replay"
+              },
+              {
+                "id": "elastic",
+                "kind": "elastic",
+                "title": "es_search"
+              }
+            ],
+            "capturedFromChat": false,
+            "gaps": [],
+            "guidance": "Saved only; no requests executed. Add explicit checks before claiming a bug is reproduced. reproduce_issue runs this notebook."
+          }
+        },
+        {
+          "tool": "reproduce_issue",
+          "target": "reproduce_issue",
+          "arguments": {
+            "allow_actions": true,
+            "id": "order-report"
+          },
+          "result": {
+            "job": "mx1s5xkxd45f5a",
+            "state": "done",
+            "id": "order-report",
+            "run": "55a074c40ce9b9648d4af618",
+            "revision": "1262c3ac3bc1524ee6903b34a41ccc664dc42fb9c28975a297532b2d232ba902",
+            "execution": "completed",
+            "verdict": "bug-observed",
+            "selectedCells": [
+              "ui",
+              "pg",
+              "api",
+              "elastic"
+            ],
+            "omittedCells": [],
+            "checks": [
+              {
+                "cell": "api",
+                "equals": "open",
+                "id": "check-api-status",
+                "intent": "bug",
+                "path": "/response/body/value/status",
+                "status": "pass",
+                "actual": "open",
+                "expected": "open"
+              }
+            ],
+            "gaps": [
+              "Independent observations are not a transactional snapshot or proof of causality."
+            ],
+            "at": "2026-11-29T11:53:19.428Z",
+            "url": "http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-ui-1&run=55a074c40ce9b9648d4af618",
+            "guidance": "Use each cell.retainedRows to count stored rows. reportedTotal is the upstream total, not rows returned. The recorded verdict is based on explicit checks; it does not prove causality or complete source coverage.",
+            "cells": [
+              {
+                "id": "ui",
+                "title": "ui_trace",
+                "kind": "ui",
+                "status": "done",
+                "at": "2026-11-29T11:53:19.432Z",
+                "retainedRows": null,
+                "reportedTotal": null,
+                "complete": null,
+                "ms": 2,
+                "summary": {
+                  "retainedRows": null,
+                  "reportedTotal": null,
+                  "uiUrl": "https://app.example"
+                }
+              },
+              {
+                "id": "pg",
+                "title": "pg_query",
+                "kind": "pg",
+                "status": "done",
+                "at": "2026-11-29T11:53:19.435Z",
+                "retainedRows": 1,
+                "reportedTotal": 1,
+                "sourceView": "http://127.0.0.1:4000/view/s6525caf90bdd4297eb1380233ebe4d6czmx1s5xl9848e4e3b6ae23fea7d",
+                "complete": null,
+                "ms": 3,
+                "summary": {
+                  "retainedRows": 1,
+                  "reportedTotal": 1
+                }
+              },
+              {
+                "id": "api",
+                "title": "api_request_replay",
+                "kind": "api",
+                "status": "done",
+                "at": "2026-11-29T11:53:19.439Z",
+                "retainedRows": null,
+                "reportedTotal": null,
+                "sourceView": "http://127.0.0.1:4000/show/s6525caf90bdd4297eb1380233ebe4d6czmx1s5xldf906c27243a9c0cfdd",
+                "complete": null,
+                "ms": 2,
+                "summary": {
+                  "retainedRows": null,
+                  "reportedTotal": null,
+                  "httpStatus": 200
+                }
+              },
+              {
+                "id": "elastic",
+                "title": "es_search",
+                "kind": "elastic",
+                "status": "done",
+                "at": "2026-11-29T11:53:19.443Z",
+                "retainedRows": 50,
+                "reportedTotal": 80,
+                "sourceView": "http://127.0.0.1:4000/view/s6525caf90bdd4297eb1380233ebe4d6czmx1s5xlg2ad498ab125aad5575",
+                "complete": false,
+                "ms": 2,
+                "summary": {
+                  "retainedRows": 50,
+                  "reportedTotal": 80
+                }
+              }
+            ],
+            "output": {
+              "status": "part",
+              "scope": "retained-run"
+            },
+            "sourceView": "http://127.0.0.1:4000/show/s6525caf90bdd4297eb1380233ebe4d6czmx1s5xll00efddf97aa5e37b37",
+            "read": {
+              "tool": "result_read",
+              "arguments": {
+                "id": "s6525caf90bdd4297eb1380233ebe4d6czmx1s5xll00efddf97aa5e37b37",
+                "all": true
+              }
+            }
+          }
+        }
+      ],
+      "usage": {
+        "input": 19478,
+        "output": 327
+      },
+      "prompt": "Bug exploration already finished in this chat: database order 42 is paid; API status is open; Elasticsearch status is stale. Save a reusable notebook named order-report AUTOMATICALLY from the recent calls, with title Order report. Do not reconstruct the cells manually or rerun exploration. Read the generated definition, add a check that the API status is open with intent bug (JSON pointer /response/body/value/status), save the edited revision, and run the notebook. Return JSON {\"id\":\"order-report\",\"verdict\":string,\"cells\":number}. A saved portable UI recipe was also explored in this chat. Include all four captured cells. Replay of this synthetic UI fixture is explicitly authorized; set allow_actions:true for this run.",
+      "final": "{\"id\":\"order-report\",\"verdict\":\"bug-observed\",\"cells\":4}",
+      "answer": {
+        "id": "order-report",
+        "verdict": "bug-observed",
+        "cells": 4
+      },
+      "effects": [
+        {
+          "kind": "ui"
+        },
+        {
+          "kind": "pg",
+          "sql": "select id,status from orders where id=$1 limit 5"
+        },
+        {
+          "kind": "api"
+        },
+        {
+          "kind": "elastic"
+        }
+      ],
+      "transcript": [
+        {
+          "role": "system",
+          "content": "Use offered tools to complete the task. Never invent observations. Reuse job ids to observe runs; never repeat side effects. Read retained evidence without re-execution. Return only the requested JSON."
+        },
+        {
+          "role": "user",
+          "content": "Bug exploration already finished in this chat: database order 42 is paid; API status is open; Elasticsearch status is stale. Save a reusable notebook named order-report AUTOMATICALLY from the recent calls, with title Order report. Do not reconstruct the cells manually or rerun exploration. Read the generated definition, add a check that the API status is open with intent bug (JSON pointer /response/body/value/status), save the edited revision, and run the notebook. Return JSON {\"id\":\"order-report\",\"verdict\":string,\"cells\":number}. A saved portable UI recipe was also explored in this chat. Include all four captured cells. Replay of this synthetic UI fixture is explicitly authorized; set allow_actions:true for this run."
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_lj3mu0pj",
+              "function": {
+                "index": 0,
+                "name": "find_investigations",
+                "arguments": {
+                  "q": "order-report",
+                  "all": true
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "find_investigations",
+          "content": "{\"total\":0,\"output\":{\"status\":\"all\",\"scope\":\"saved-investigations\"},\"notebooks\":[]}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_bth8sj1d",
+              "function": {
+                "index": 0,
+                "name": "save_investigation",
+                "arguments": {
+                  "title": "Order report",
+                  "id": "order-report",
+                  "capture_recent": true
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "save_investigation",
+          "content": "{\"id\":\"order-report\",\"revision\":\"9c22be107cdd3e44907bc5854276d85cafd935a2730b93aa2c8d95d9170ae6fb\",\"url\":\"http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-ui-1\",\"cells\":[{\"id\":\"ui\",\"kind\":\"ui\",\"title\":\"ui_trace\"},{\"id\":\"pg\",\"kind\":\"pg\",\"title\":\"pg_query\"},{\"id\":\"api\",\"kind\":\"api\",\"title\":\"api_request_replay\"},{\"id\":\"elastic\",\"kind\":\"elastic\",\"title\":\"es_search\"}],\"capturedFromChat\":true,\"gaps\":[],\"guidance\":\"Saved only; no requests executed. Add explicit checks before claiming a bug is reproduced. reproduce_issue runs this notebook.\"}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_anlk4083",
+              "function": {
+                "index": 0,
+                "name": "read_investigation",
+                "arguments": {
+                  "id": "order-report",
+                  "all": true
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "read_investigation",
+          "content": "{\"key\":\"book-order-report\",\"id\":\"order-report\",\"kind\":\"notebook\",\"definition\":{\"report\":\"\",\"inputs\":{},\"checks\":[],\"gaps\":[],\"version\":1,\"title\":\"Order report\",\"env\":\"dev\",\"cells\":[{\"id\":\"ui\",\"title\":\"ui_trace\",\"description\":\"Captured from this chat at 2026-11-29T11:53:01.375Z\",\"kind\":\"ui\",\"arguments\":{\"recipe\":{\"url\":\"https://app.example/orders\",\"steps\":[{\"action\":\"click\",\"role\":\"button\",\"name\":\"Search\"}]}}},{\"id\":\"pg\",\"title\":\"pg_query\",\"description\":\"Captured from this chat at 2026-11-29T11:53:01.379Z\",\"kind\":\"pg\",\"arguments\":{\"env\":\"dev\",\"db\":\"orders\",\"sql\":\"select id,status from orders where id=$1 limit 5\",\"params\":[42],\"max_rows\":100,\"all\":true}},{\"id\":\"api\",\"title\":\"api_request_replay\",\"description\":\"Captured from this chat at 2026-11-29T11:53:01.381Z\",\"kind\":\"api\",\"arguments\":{\"request\":{\"url\":\"http://orders.example/orders/42\",\"method\":\"GET\"}}},{\"id\":\"elastic\",\"title\":\"es_search\",\"description\":\"Captured from this chat at 2026-11-29T11:53:01.383Z\",\"kind\":\"elastic\",\"arguments\":{\"env\":\"dev\",\"index\":\"orders\",\"query\":\"id==42\",\"size\":50,\"all\":true}}]},\"revision\":\"9c22be107cdd3e44907bc5854276d85cafd935a2730b93aa2c8d95d9170ae6fb\",\"at\":\"2026-11-29T11:53:06.833Z\",\"url\":\"http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-ui-1\",\"guidance\":\"This is the full saved definition. To add checks without rewriting cells call save_investigation({id,expected_revision:revision,checks:[{id,cell,path,equals,intent:\\\"bug\\\"}]}); use actual definition.cells ids. Then reproduce_issue({id}). Repeating this read adds no evidence.\"}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_y7bqr37n",
+              "function": {
+                "index": 0,
+                "name": "save_investigation",
+                "arguments": {
+                  "id": "order-report",
+                  "expected_revision": "9c22be107cdd3e44907bc5854276d85cafd935a2730b93aa2c8d95d9170ae6fb",
+                  "checks": [
+                    {
+                      "cell": "api",
+                      "equals": "open",
+                      "id": "check-api-status",
+                      "intent": "bug",
+                      "path": "/response/body/value/status"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "save_investigation",
+          "content": "{\"id\":\"order-report\",\"revision\":\"1262c3ac3bc1524ee6903b34a41ccc664dc42fb9c28975a297532b2d232ba902\",\"url\":\"http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-ui-1\",\"cells\":[{\"id\":\"ui\",\"kind\":\"ui\",\"title\":\"ui_trace\"},{\"id\":\"pg\",\"kind\":\"pg\",\"title\":\"pg_query\"},{\"id\":\"api\",\"kind\":\"api\",\"title\":\"api_request_replay\"},{\"id\":\"elastic\",\"kind\":\"elastic\",\"title\":\"es_search\"}],\"capturedFromChat\":false,\"gaps\":[],\"guidance\":\"Saved only; no requests executed. Add explicit checks before claiming a bug is reproduced. reproduce_issue runs this notebook.\"}"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_hr6v6u1h",
+              "function": {
+                "index": 0,
+                "name": "reproduce_issue",
+                "arguments": {
+                  "allow_actions": true,
+                  "id": "order-report"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_name": "reproduce_issue",
+          "content": "{\"job\":\"mx1s5xkxd45f5a\",\"state\":\"done\",\"id\":\"order-report\",\"run\":\"55a074c40ce9b9648d4af618\",\"revision\":\"1262c3ac3bc1524ee6903b34a41ccc664dc42fb9c28975a297532b2d232ba902\",\"execution\":\"completed\",\"verdict\":\"bug-observed\",\"selectedCells\":[\"ui\",\"pg\",\"api\",\"elastic\"],\"omittedCells\":[],\"checks\":[{\"cell\":\"api\",\"equals\":\"open\",\"id\":\"check-api-status\",\"intent\":\"bug\",\"path\":\"/response/body/value/status\",\"status\":\"pass\",\"actual\":\"open\",\"expected\":\"open\"}],\"gaps\":[\"Independent observations are not a transactional snapshot or proof of causality.\"],\"at\":\"2026-11-29T11:53:19.428Z\",\"url\":\"http://127.0.0.1:4000/investigations?id=order-report&story=verbs-automatic-ui-1&run=55a074c40ce9b9648d4af618\",\"guidance\":\"Use each cell.retainedRows to count stored rows. reportedTotal is the upstream total, not rows returned. The recorded verdict is based on explicit checks; it does not prove causality or complete source coverage.\",\"cells\":[{\"id\":\"ui\",\"title\":\"ui_trace\",\"kind\":\"ui\",\"status\":\"done\",\"at\":\"2026-11-29T11:53:19.432Z\",\"retainedRows\":null,\"reportedTotal\":null,\"complete\":null,\"ms\":2,\"summary\":{\"retainedRows\":null,\"reportedTotal\":null,\"uiUrl\":\"https://app.example\"}},{\"id\":\"pg\",\"title\":\"pg_query\",\"kind\":\"pg\",\"status\":\"done\",\"at\":\"2026-11-29T11:53:19.435Z\",\"retainedRows\":1,\"reportedTotal\":1,\"sourceView\":\"http://127.0.0.1:4000/view/s6525caf90bdd4297eb1380233ebe4d6czmx1s5xl9848e4e3b6ae23fea7d\",\"complete\":null,\"ms\":3,\"summary\":{\"retainedRows\":1,\"reportedTotal\":1}},{\"id\":\"api\",\"title\":\"api_request_replay\",\"kind\":\"api\",\"status\":\"done\",\"at\":\"2026-11-29T11:53:19.439Z\",\"retainedRows\":null,\"reportedTotal\":null,\"sourceView\":\"http://127.0.0.1:4000/show/s6525caf90bdd4297eb1380233ebe4d6czmx1s5xldf906c27243a9c0cfdd\",\"complete\":null,\"ms\":2,\"summary\":{\"retainedRows\":null,\"reportedTotal\":null,\"httpStatus\":200}},{\"id\":\"elastic\",\"title\":\"es_search\",\"kind\":\"elastic\",\"status\":\"done\",\"at\":\"2026-11-29T11:53:19.443Z\",\"retainedRows\":50,\"reportedTotal\":80,\"sourceView\":\"http://127.0.0.1:4000/view/s6525caf90bdd4297eb1380233ebe4d6czmx1s5xlg2ad498ab125aad5575\",\"complete\":false,\"ms\":2,\"summary\":{\"retainedRows\":50,\"reportedTotal\":80}}],\"output\":{\"status\":\"part\",\"scope\":\"retained-run\"},\"sourceView\":\"http://127.0.0.1:4000/show/s6525caf90bdd4297eb1380233ebe4d6czmx1s5xll00efddf97aa5e37b37\",\"read\":{\"tool\":\"result_read\",\"arguments\":{\"id\":\"s6525caf90bdd4297eb1380233ebe4d6czmx1s5xll00efddf97aa5e37b37\",\"all\":true}}}"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"id\":\"order-report\",\"verdict\":\"bug-observed\",\"cells\":4}"
+        }
+      ],
+      "checks": {
+        "automaticCapture": true,
+        "keptCells": true,
+        "explicitBugCheck": true,
+        "actualReproduction": true,
+        "final": true,
+        "noRepeatedExploration": true
+      },
+      "passed": true
+    }
+  ],
+  "advertised": {
+    "name": "qwen3.5:4b",
+    "model": "qwen3.5:4b",
+    "modified_at": "2026-11-26T14:58:31.878281423Z",
+    "size": 3324173934,
+    "digest": "d8b0f5e9760cd1682034f292d7ef72ec46f432149be0df7574bf2d6e92e38c04",
+    "details": {
+      "parent_model": "model.gguf",
+      "format": "gguf",
+      "family": "qwen35",
+      "families": [
+        "qwen35"
+      ],
+      "parameter_size": "4.2B",
+      "quantization_level": "Q4_K_M",
+      "context_length": 262144,
+      "embedding_length": 2560,
+      "runner": "llamacpp"
+    },
+    "capabilities": [
+      "completion",
+      "vision",
+      "tools",
+      "thinking"
+    ]
+  },
+  "completedAt": "2026-11-29T11:53:21.331Z",
+  "sourceChanged": false,
+  "summary": {
+    "cases": 10,
+    "passed": 9,
+    "calls": 28,
+    "errors": 0,
+    "inputCorrections": 0
+  }
+}
