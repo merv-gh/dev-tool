@@ -88,9 +88,18 @@ The opt-in `test/pg-notebooks.live.test.js` uses `DT_TEST_NOTEBOOK_PG_URL`, `DT_
 
 For mixed UI/API/Elasticsearch/Postgres bug exploration, use [general investigation notebooks](investigation-notebooks.md). They can automatically capture recent replay inputs and publish a frozen Grafana report.
 
-Saved and executed notebooks also return a `view` link to a frozen visual
-snapshot, separately from the live editor `url` and raw `sourceView`. Open WebUI
+Saved and executed notebooks also return a `view` link to a visual notebook
+player, separately from the live editor `url` and raw `sourceView`. Open WebUI
 embeds it through the usual OpenAPI inline protocol; the same link opens directly.
-Snapshots contain sortable tables and numeric charts, with explicit preview and
+The player contains sortable tables and numeric charts, with explicit preview and
 source coverage labels. **Show all retained rows** expands table previews without
 running SQL. Code mode renders the latest notebook snapshot inline as well.
+
+
+Use `/play/<id>` to edit SQL and inputs, run one cell, run from a cell onward, or
+run all. Ctrl/⌘ + Enter runs a cell; Shift + Enter advances to the next. Edited
+SQL saves a new revision. Earlier retained results are labelled as reused;
+downstream results clear after a single-cell run. Changed inputs or code clear
+previous execution state. `pg_notebook({action:"run",id,cells:["orders","totals"]})`
+executes an ordered subset directly. Opening the player runs no SQL; every run
+uses current Postgres and notebook grants.

@@ -13901,6 +13901,13 @@ Workflow: [Extend tools and result views](README.md#extend) · Origin: built-in
       "type": "string",
       "description": "Run one cell; omit for all cells"
     },
+    "cells": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Run these cell ids in notebook order; omit for all"
+    },
     "params": {
       "type": "object",
       "additionalProperties": true,
@@ -14325,6 +14332,10 @@ Workflow: [Extend tools and result views](README.md#extend) · Origin: built-in
     "revision": {
       "type": "string",
       "description": "Optional current revision guard"
+    },
+    "base_run": {
+      "type": "string",
+      "description": "Reuse earlier completed cells from this frozen run, only with identical definition and params. Cells after the selected cell are cleared. Omit for a fresh execution."
     },
     "cells": {
       "type": "array",

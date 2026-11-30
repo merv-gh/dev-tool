@@ -10,6 +10,7 @@ const request=(tool,args={},options={})=>['/api/tool/'+tool,{method:'POST',heade
 test('native frame popup escape is limited to same-origin retained /show responses and resets on other content',()=>{
  const {resultFrame}=require('../web/tool-client'),attrs=new Map(),frame={setAttribute:(k,v)=>attrs.set(k,v),removeAttribute:k=>attrs.delete(k)};
  for(const src of ['/show/retained123?embed=1','http://example.test/show/my-view']){attrs.set('srcdoc','preview');resultFrame(frame,src,{origin:'http://example.test'});assert.match(attrs.get('sandbox'),/allow-popups-to-escape-sandbox/);assert.doesNotMatch(attrs.get('sandbox'),/allow-same-origin/);assert.equal(attrs.has('srcdoc'),false);assert.equal(frame.src,src);}
+ resultFrame(frame,'/play/retained123?embed=1',{origin:'http://example.test'});assert.match(attrs.get('sandbox'),/allow-same-origin/);
  for(const src of ['https://outside.test/show/retained123','http://user:pass@example.test/show/retained123','/view/retained123','/admin','about:blank','javascript:alert(1)']){resultFrame(frame,src,{origin:'http://example.test'});assert.doesNotMatch(attrs.get('sandbox'),/escape-sandbox|allow-same-origin/);}
 });
 test('UI fetch adapter multiplexes calls, preserves JSON/error/status semantics and only emits metadata progress',async()=>{

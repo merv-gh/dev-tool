@@ -115,7 +115,7 @@ The [Qwen 4B comparison and raw evidence](benchmarks/investigations/README.md) r
 ## Inline visualization and standalone snapshots
 
 `save_investigation`, `read_investigation` and completed `reproduce_issue` results
-return `view`, a retained `/show/<id>` visual notebook. OpenAPI delivers it through
+return `view`, a retained `/play/<id>` visual notebook. OpenAPI delivers it through
 the same inline-response protocol as other result views, including calls through
 `tool_execute`. Open WebUI embeds the snapshot in chat; the identical URL opens
 it separately. Code mode includes the latest notebook visualization inside its
@@ -129,7 +129,33 @@ Source coverage is labelled complete, partial/truncated or unknown. The raw
 `sourceView` / `result_read` bridge still contains all retained evidence.
 
 Opening a view never queries a source or replays an action. A definition-only
-view says **not run**. `url` opens the interactive editor; `view` opens the frozen
-presentation; published Grafana reports retain their existing `/i/<name>` URL.
+view says **not run**. `url` opens the interactive editor; `view` opens the replayable
+player; published Grafana reports retain their existing `/i/<name>` URL.
 These are authenticated, owner-scoped retained links, subject to normal result
 retention. Set `server.publicUrl` to a browser-reachable URL for Open WebUI.
+
+
+## Replay cells like a notebook
+
+The `/play/<id>` player starts with recorded results and never runs on open.
+Edit a cell and press **Run cell**, **Run from here**, or **Run all cells**.
+Ctrl/⌘ + Enter runs the focused cell; Shift + Enter runs and selects the next.
+Inputs are editable JSON, and execution refreshes tables and charts in place.
+Edited code is saved with optimistic revision checks before execution. Runtime
+credentials stay in memory and are cleared when submitted.
+
+A single-cell run can reuse completed earlier cells from the preceding run when
+code and typed inputs match. Reused outputs show their original run identity;
+downstream outputs are cleared and missing check evidence stays inconclusive.
+Code or input changes clear this state: run prerequisites again before dependent
+cells. Each execution creates a new immutable run and result URL; old evidence
+is preserved. `reproduce_issue({id,cells:["pg"],base_run:"..."})` exposes the same
+stateful replay contract to models. Omit `cells` and `base_run` for a fresh run all.
+
+The player uses an authenticated fixed application host, while `/show/<id>` stays
+a sandboxed read-only snapshot with a replay link. A result link permits reading
+its recorded evidence; it cannot grant execution access. Replay rechecks the
+current identity, story, environment and tool grants. UI and API writes require
+an explicit checkbox for each run. If Open WebUI blocks session cookies, the
+player accepts your dt access token in memory for that tab, or opens separately.
+Grafana publications continue to read frozen evidence without replay on refresh.

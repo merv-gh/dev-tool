@@ -1,11 +1,11 @@
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else{root.DTToolSocket=api.create({WebSocket:root.WebSocket,fetch:root.fetch.bind(root),location:root.location,emit:(type,detail)=>root.dispatchEvent(new CustomEvent(type,{detail}))});root.fetch=root.DTToolSocket.fetch;}})(globalThis,function(){
  'use strict';
  function resultFrame(frame,src,location){
-  const base='allow-scripts allow-popups allow-downloads';let trusted=false;
-  try{const url=new URL(src,location.origin);trusted=url.origin===location.origin&&!url.username&&!url.password&&/^\/show\/[a-z0-9-]+$/.test(url.pathname);}catch{}
+  const base='allow-scripts allow-popups allow-downloads';let trusted=false,player=false;
+  try{const url=new URL(src,location.origin);player=url.origin===location.origin&&!url.username&&!url.password&&/^\/play\/[a-z0-9]+$/.test(url.pathname);trusted=url.origin===location.origin&&!url.username&&!url.password&&/^\/show\/[a-z0-9-]+$/.test(url.pathname);}catch{}
   // The /show response CSP decides whether a builtin may open a normal tab.
   // Custom overrides keep their restrictive CSP. Never relax srcdoc/external previews.
-  frame.setAttribute('sandbox',base+(trusted?' allow-popups-to-escape-sandbox':''));
+  frame.setAttribute('sandbox',base+(trusted||player?' allow-popups-to-escape-sandbox':'')+(player?' allow-same-origin':''));
   frame.removeAttribute('srcdoc');frame.src=src;
  }
  function create({WebSocket:Socket,fetch:original,location,emit=()=>{}}){

@@ -26,7 +26,7 @@ test('publishing pins the SQL definition, variables are encoded, short URLs forw
  await assert.rejects(N.publish({id:'orders',share:true}),/expectedVersion/);
 }));
 test('unpublished revisions, unknown cells and unsafe cell shapes cannot execute',async()=>A.run(admin,async()=>{
- await assert.rejects(N.data({revision:'a'.repeat(64),cell:'orders'}),/not found/);await assert.rejects(N.run({id:'orders',cell:'missing'}),/Unknown notebook cell/);const d=N.example({env:'dev',db:'lab'}).definition;d.cells[0].evil=true;assert.throws(()=>N.normalize(d),/Invalid SQL cell/);
+ await assert.rejects(N.data({revision:'a'.repeat(64),cell:'orders'}),/not found/);await assert.rejects(N.run({id:'orders',cell:'missing'}),/known.*notebook cell/i);const d=N.example({env:'dev',db:'lab'}).definition;d.cells[0].evil=true;assert.throws(()=>N.normalize(d),/Invalid SQL cell/);
 }));
 test('HTTP notebook data and short links require authentication and preserve parameter-only redirects',async()=>{
  const file=path.join(home,'config.json'),cfg=JSON.parse(fs.readFileSync(file));cfg.server.accessTokens=[{id:'notebook-reader',token:'notebook-reader-fixture-token-12345',role:'user',principal:'reader',story:'two',envs:['dev'],tools:['pg_query']}];fs.writeFileSync(file,JSON.stringify(cfg));require('../lib/config').reload();const server=require('../server').start({host:'127.0.0.1',port:0});await new Promise(r=>server.listening?r():server.once('listening',r));const base='http://127.0.0.1:'+server.address().port;
@@ -44,8 +44,23 @@ test('notebooks expose frozen inline/direct views via Open WebUI, wrappers and c
  // Owner-scoped HTTP calls use their own default scope; create a definition there first.
  const post=(name,args)=>fetch(base+'/oapi/'+name,{method:'POST',headers,body:JSON.stringify(args)});
  const savedHttp=await post('pg_notebook',{action:'save',id:'inline-http',expected_revision:null,definition:N.example().definition});assert.equal(savedHttp.status,200, savedHttp.status===200?'':await savedHttp.text());assert.equal(savedHttp.headers.get('content-disposition'),'inline');const [marker,body]=await savedHttp.json();assert.equal(marker,'embed');assert.equal(calls.length,after);
- for(const suffix of ['', '?embed=1']){const page=await fetch(base+new URL(body.view).pathname+suffix,{headers});assert.equal(page.status,200);const html=await page.text();assert.match(html,/DTNotebook.mount/);assert.match(html,/notebook-snapshot/);assert.match(page.headers.get('content-security-policy'),/connect-src 'none'/);}
+ for(const suffix of ['', '?embed=1']){const page=await fetch(base+new URL(body.view).pathname+suffix,{headers});assert.equal(page.status,200);const html=await page.text();assert.match(html,/notebook-player.js/);assert.match(html,/notebook-snapshot/);assert.match(page.headers.get('content-security-policy'),/connect-src 'self'/);}
  const runHttp=await post('tool_execute',{name:'pg_notebook',arguments:{action:'run',id:'inline-http'}});assert.equal(runHttp.headers.get('content-disposition'),'inline');assert.match(runHttp.headers.get('location'),/embed=1/);assert.equal((await runHttp.json())[0],'embed');
  assert.match(V.render('notebook',snap.data),/Chart numeric field/);assert.match(V.policy(V.get('notebook')),/allow-popups-to-escape-sandbox/);
+ }finally{await new Promise(r=>server.close(r));}
+}));
+test('Postgres player runs ordered subsets, preserves labelled earlier cells, and edited SQL clears previous outputs',async()=>A.run(admin,async()=>{
+ const Player=require('../lib/notebook-player'),R=require('../lib/results'),s=await N.tool({action:'save',id:'player-pg',expected_revision:null,definition:N.example().definition}),key=R.referenceId(s.view),before=calls.length;
+ const all=await Player.replay(key,{mode:'all',params:{minimum:50,status:'paid'}});assert.equal(calls.length,before+3);assert.equal(all.snapshot.cells.length,3);
+ const one=await Player.replay(R.referenceId(all.result.view),{mode:'cell',cell:'orders',params:{minimum:50,status:'paid'}});assert.equal(calls.length,before+4);assert.deepEqual(one.result.reusedCells,['connection']);assert.deepEqual(one.result.omittedCells,['totals']);assert.equal(one.snapshot.cells[0].reused,true);
+ const definition=all.snapshot.definition;definition.cells[1].sql='select $1 as value';const edit=await Player.replay(R.referenceId(one.result.view),{mode:'cell',cell:'orders',params:{minimum:50,status:'paid'},definition});assert.notEqual(edit.result.revision,s.revision);assert.deepEqual(edit.result.selectedCells,['orders']);assert.equal(edit.result.cells.length,1);assert.equal(edit.result.reusedCells,undefined);
+}));
+test('HTTP player permits keyed snapshot reads but requires current identity and grants to replay',async()=>A.run(admin,async()=>{
+ const R=require('../lib/results'),book=N.get({id:saved.id}),key=R.referenceId(book.view),file=path.join(home,'config.json'),cfg=JSON.parse(fs.readFileSync(file));
+ cfg.server.accessTokens.push({id:'author',token:'notebook-player-author-fixture-12345',role:'user',tools:['pg_notebook']},{id:'author-bound',principal:'author',token:'notebook-player-bound-fixture-12345',role:'user',story:'another',tools:['pg_notebook','pg_query']});fs.writeFileSync(file,JSON.stringify(cfg));
+ const server=require('../server').start({port:0});await new Promise(r=>server.listening?r():server.once('listening',r));const base='http://127.0.0.1:'+server.address().port,body=JSON.stringify({mode:'cell',cell:'orders',params:{minimum:50,status:'paid'}}),post=token=>fetch(base+'/api/notebook-replay/'+key,{method:'POST',headers:{'content-type':'application/json',...(token?{authorization:'Bearer '+token}:{})},body}),n=calls.length;
+ try{assert.equal((await fetch(base+'/api/notebook-player/'+key)).status,200);assert.equal((await post()).status,403);assert.equal((await post('notebook-reader-fixture-token-12345')).status,403);assert.equal((await post('notebook-player-bound-fixture-12345')).status,403);assert.equal((await post('notebook-player-author-fixture-12345')).status,403);assert.equal(calls.length,n);
+ cfg.server.accessTokens.find(t=>t.token==='notebook-player-author-fixture-12345').tools.push('pg_query');fs.writeFileSync(file,JSON.stringify(cfg));require('../lib/config').reload();const result=await post('notebook-player-author-fixture-12345');assert.equal(result.status,200,result.status===200?'':await result.text());assert.equal((await result.json()).snapshot.cells.length,1);assert.equal(calls.length,n+1);
+ for(const file of ['notebook-player.js','notebook-snapshot.js','views/_helpers.js'])assert.equal((await fetch(base+'/static/'+file)).status,200);
  }finally{await new Promise(r=>server.close(r));}
 }));

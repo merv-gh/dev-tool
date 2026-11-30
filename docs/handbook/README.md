@@ -2547,7 +2547,7 @@ What is this autonomous worker doing, and where can I steer it? Read the retaine
 
 #### notebook
 
-What did this investigation or SQL notebook actually observe? Inspect checks, source coverage, sortable tables and numeric charts. Expand all retained rows or raw cell evidence without rerunning anything. Definition-only snapshots say not run. Open the authenticated editor for explicit execution, or the same snapshot URL separately from Open WebUI. Code mode includes its latest notebook visualization.
+What did this investigation or SQL notebook actually observe? Inspect checks, source coverage, sortable tables and numeric charts. Expand all retained rows or raw cell evidence without rerunning anything. Definition-only notebooks say not run. The authenticated player edits cells and inputs, runs one cell/from here/all, and labels reused earlier observations while clearing downstream results. Opening never executes. Code mode includes its latest visualization and replay link.
 
 ### Standalone workbenches
 

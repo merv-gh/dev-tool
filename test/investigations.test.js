@@ -29,3 +29,19 @@ test('investigation definitions and runs render frozen visual evidence, preservi
  assert.equal(effects.length,before);await A.run({...actor,storyId:'wrong-view-owner'},async()=>assert.equal(R.load(R.referenceId(compact.view)),null));
  const code=await T.call('code',{code:'return await tools.read_investigation({run:'+JSON.stringify(run.run)+'});'});assert.equal(R.load(R.referenceId(code.view)).data.notebook.run,run.run);assert.equal(effects.length,before);
 }));
+test('cell replay reuses compatible earlier observations, clears downstream outputs and rejects stale kernels before effects',async()=>A.run(actor,async()=>{
+ const s=N.save({id:'cell-replay',definition:definition()}),first=await N.run({id:s.id,all:true}),n=effects.length;
+ const cell=await N.run({id:s.id,cells:['pg'],base_run:first.run,all:true});assert.equal(effects.length,n+1);assert.deepEqual(cell.reusedCells,['api']);assert.deepEqual(cell.omittedCells,['elastic']);assert.equal(cell.cells[0].reused,true);assert.equal(cell.cells[0].fromRun,first.run);assert.equal(cell.cells[1].data.rows[0].id,42);assert.match(cell.gaps.join(' '),/not freshly executed/);
+ const count=effects.length;await assert.rejects(N.run({id:s.id,cells:['pg'],base_run:first.run,params:{orderId:99}}),/different code or inputs/);assert.equal(effects.length,count);
+ const changed=N.read({id:s.id});changed.definition.report='Edited';N.save({id:s.id,definition:changed.definition,expected_revision:changed.revision});await assert.rejects(T.call('reproduce_issue',{id:s.id,revision:s.revision}),/changed/);await assert.rejects(N.run({id:s.id,cells:['pg'],base_run:first.run}),/different code or inputs/);assert.equal(effects.length,count);
+}));
+test('authenticated replay host preserves grants and story boundaries, supports ordered replay and returns saved edits after preflight errors',async()=>A.run(actor,async()=>{
+ const Player=require('../lib/notebook-player'),R=require('../lib/results'),s=N.save({id:'player-replay',definition:definition()}),key=R.referenceId(s.view),n=effects.length;assert.equal(Player.data(key).notRun,true);assert.equal(effects.length,n);
+ await assert.rejects(A.run({...actor,principalId:'other'},()=>Player.replay(key,{mode:'all'})),/available/);
+ await assert.rejects(A.run({...actor,storyId:'other'},()=>Player.replay(key,{mode:'all'})),/available/);
+ await assert.rejects(A.run({...actor,envs:['missing']},()=>Player.replay(key,{mode:'all'})),/Environment/);
+ await assert.rejects(A.run({...actor,storyId:'other',tools:['read_investigation']},()=>Player.replay(key,{mode:'all'},{restoreStory:true})),/not available/);assert.equal(effects.length,n);
+ let played=await Player.replay(key,{mode:'all',params:{orderId:42},request_id:'player-first'});while(played.result.state==='running')played=await Player.replay(key,{job:played.result.job});assert.equal(played.snapshot.cells.length,3);
+ const nextKey=R.referenceId(played.result.view),count=effects.length;let next=await Player.replay(nextKey,{mode:'from',cell:'pg',params:{orderId:42},request_id:'player-next'});while(next.result.state==='running')next=await Player.replay(nextKey,{job:next.result.job});assert.equal(effects.length,count+2);assert.deepEqual(next.result.reusedCells,['api']);
+ const d=N.read({id:s.id}).definition;d.cells[0].arguments.request.method='POST';const failed=await Player.replay(nextKey,{mode:'all',definition:d,params:{orderId:42}});assert.match(failed.result.error,/allow_actions/);assert.equal(failed.snapshot.notRun,true);assert.equal(failed.snapshot.definition.cells[0].arguments.request.method,'POST');assert.equal(effects.length,count+2);
+}));

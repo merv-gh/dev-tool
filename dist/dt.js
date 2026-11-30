@@ -18265,7 +18265,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "0f898c04cf904382e2c06f273df4771320054e40d798405cbb18fd7a86266130",
+      sourceDigest: "08bb9e5115a5fd9dd2b5eb4248f0d1bd44d69932949c8db13cb42b0703a272e5",
       machines: [
         {
           id: "IO.atomic-file",
@@ -23219,8 +23219,8 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/investigations.js",
-              line: 54,
-              snippet: "const key=crypto.randomBytes(12).toString('hex'),indexRows=index().list();if(indexRows.filter(r=>r.kind==='run').length>=200||indexRows.reduce((n,r)=>n+(r.bytes||0),0)>256*1048576)throw bad('Recording budget reached; remove old owned state before running');const record={key:'run-'+key,id:r.id,run:key,kind:'run',revision:r.revision,definition:d,params:require('./redact').clean(params),at:new Date()"
+              line: 55,
+              snippet: "const key=crypto.randomBytes(12).toString('hex'),indexRows=index().list();if(indexRows.filter(r=>r.kind==='run').length>=200||indexRows.reduce((n,r)=>n+(r.bytes||0),0)>256*1048576)throw bad('Recording budget reached; remove old owned state before running');const record={key:'run-'+key,id:r.id,run:key,kind:'run',revision:r.revision,definition:d,runtimeSupplied:Object.keys(a.runtime||{}).length>0,pa"
             },
             {
               file: "lib/ui-pages.js",
@@ -24630,7 +24630,7 @@ var require_results = __commonJS({
       try {
         const base = new URL(publicUrl(), "http://dt.local"), resolved = new URL(url, base);
         if (resolved.origin !== base.origin) return null;
-        return /\/(?:show|view|logs|pr|files|map|map-preview)\/([a-z0-9]+)$/.exec(resolved.pathname)?.[1] || null;
+        return /\/(?:play|show|view|logs|pr|files|map|map-preview)\/([a-z0-9]+)$/.exec(resolved.pathname)?.[1] || null;
       } catch {
         return null;
       }
@@ -74034,12 +74034,12 @@ var require_notebook_view = __commonJS({
     function attach(data, { title, url, definition, notRun = false } = {}) {
       const savedDefinition = definition || data.definition;
       const snapshot = { ...data, title: title || savedDefinition?.title || data.id, url, definition: savedDefinition, notRun };
-      return R.saveView("notebook", snapshot, { title: snapshot.title || "Notebook" });
+      return R.saveView("notebook", snapshot, { title: snapshot.title || "Notebook" }).replace("/show/", "/play/");
     }
     function fromView(url) {
       try {
         const r = R.load(R.referenceId(url));
-        return r?.kind === "view" && r.view === "notebook" ? r.data : void 0;
+        return r?.kind === "view" && r.view === "notebook" ? { ...r.data, replayUrl: url } : void 0;
       } catch {
         return void 0;
       }
@@ -82789,9 +82789,10 @@ var require_pg_notebooks = __commonJS({
     }
     async function run(a) {
       const r = get(a), page = normalize(r.definition), values = M.params(page, a.params || {}), sources = await P.authorize({ definition: page }, values);
-      if (a.cell && !sources.some((s) => s.id === a.cell)) throw fail("Unknown notebook cell");
+      const selected = a.cells || (a.cell ? [a.cell] : sources.map((s) => s.id));
+      if (!Array.isArray(selected) || !selected.length || selected.some((id) => !sources.some((s) => s.id === id)) || new Set(selected).size !== selected.length) throw fail("Choose known unique notebook cells");
       const cells = [];
-      for (const s of sources.filter((s2) => !a.cell || s2.id === a.cell)) {
+      for (const s of sources.filter((s2) => selected.includes(s2.id))) {
         try {
           const raw2 = await require_tools().call("pg_query", s.arguments, { source: "pg-notebook" });
           cells.push({ id: s.id, rows: raw2.rows, total: raw2.total, complete: raw2.truncated !== true, sourceView: raw2.view, ms: raw2.ms });
@@ -82799,7 +82800,7 @@ var require_pg_notebooks = __commonJS({
           cells.push({ id: s.id, error: require_redact().clean(e.message), complete: false });
         }
       }
-      const raw = { id: r.id, revision: r.revision, params: values, cells }, retained = require_grafana().retain("pg_notebook_run", raw);
+      const raw = { id: r.id, revision: r.revision, params: values, selectedCells: selected, omittedCells: sources.filter((s) => !selected.includes(s.id)).map((s) => s.id), cells }, retained = require_grafana().retain("pg_notebook_run", raw);
       return { ...raw, url: r.url, view: require_notebook_view().attach({ ...raw, ...retained }, { url: r.url, definition: r.definition }), cells: cells.map((c) => ({ ...c, rows: a.all ? c.rows : c.rows?.slice(0, 20) })), output: { status: a.all || cells.every((c) => !c.rows || c.rows.length <= 20) ? "all" : "part", scope: "retained-run" }, ...retained };
     }
     function publication(revision) {
@@ -82899,7 +82900,7 @@ var require_tools_grafana = __commonJS({
     module2.exports = () => {
       const str = (description) => ({ type: "string", description }), obj = (description) => ({ type: "object", additionalProperties: true, description }), G = () => require_grafana();
       return [
-        { name: "pg_notebook", description: 'Interactive, revisioned Postgres SQL notebooks with bound $1 parameters. example returns three runnable, non-mutating examples for env/db; save/get/list never execute; run executes all cells or cell under viewer grants. inputs bind exact {$param:"name"} references in cell.params, never SQL interpolation. Private by default. publish requires admin, share:true, and Grafana permissions; publishes an immutable SQL definition with native variable controls and short /n/id link. Republish requires expectedVersion. all:true returns full retained run; read bridges exact data.', input: { action: { type: "string", enum: ["example", "list", "get", "save", "run", "publish"], default: "list" }, id: str("Short lowercase notebook name, up to 36 characters"), scope: { type: "string", enum: ["private", "shared"], default: "private" }, env: str("Environment for example"), db: str("Configured Postgres database for example"), q: str("Notebook search"), revision: str("Pinned saved revision"), expected_revision: { type: ["string", "null"], description: "null for new notebook; current revision for edits" }, definition: obj('version:1,title,description,env,db,inputs,cells:[{id,title,description,sql,params,columns:[{field,label,format}]}]. SQL uses bound $1,$2; params may contain {$param:"input"}.'), cell: str("Run one cell; omit for all cells"), params: obj("Typed notebook input values"), share: { type: "boolean", default: false }, expectedVersion: { type: "integer", description: "Current Grafana dashboard version for republish" }, datasourceUid: str("Infinity datasource uid; default dev-tool-json"), dtUrl: str("dt backend URL reachable from Grafana"), folderUid: str("Destination Grafana folder") }, run: (a) => require_pg_notebooks().tool(a) },
+        { name: "pg_notebook", description: 'Interactive, revisioned Postgres SQL notebooks with bound $1 parameters. example returns three runnable, non-mutating examples for env/db; save/get/list never execute; run executes all cells or cell under viewer grants. inputs bind exact {$param:"name"} references in cell.params, never SQL interpolation. Private by default. publish requires admin, share:true, and Grafana permissions; publishes an immutable SQL definition with native variable controls and short /n/id link. Republish requires expectedVersion. all:true returns full retained run; read bridges exact data.', input: { action: { type: "string", enum: ["example", "list", "get", "save", "run", "publish"], default: "list" }, id: str("Short lowercase notebook name, up to 36 characters"), scope: { type: "string", enum: ["private", "shared"], default: "private" }, env: str("Environment for example"), db: str("Configured Postgres database for example"), q: str("Notebook search"), revision: str("Pinned saved revision"), expected_revision: { type: ["string", "null"], description: "null for new notebook; current revision for edits" }, definition: obj('version:1,title,description,env,db,inputs,cells:[{id,title,description,sql,params,columns:[{field,label,format}]}]. SQL uses bound $1,$2; params may contain {$param:"input"}.'), cell: str("Run one cell; omit for all cells"), cells: { type: "array", items: { type: "string" }, description: "Run these cell ids in notebook order; omit for all" }, params: obj("Typed notebook input values"), share: { type: "boolean", default: false }, expectedVersion: { type: "integer", description: "Current Grafana dashboard version for republish" }, datasourceUid: str("Infinity datasource uid; default dev-tool-json"), dtUrl: str("dt backend URL reachable from Grafana"), folderUid: str("Destination Grafana folder") }, run: (a) => require_pg_notebooks().tool(a) },
         { name: "grafana_status", description: "Check configured Grafana through GCX; credentials stay on the server.", input: {}, run: () => G().api("/api/health") },
         { name: "grafana_dashboards", description: "Find Grafana dashboards by title. Compact rows include uid and browser URL; result_read retrieves the full retained response. List is capped at 1000 with complete=false at that boundary.", input: { q: str("Dashboard title search"), page: { type: "integer", minimum: 1, default: 1, description: "Search page; follow next when complete=false. all returns full selected page." } }, run: (a) => G().dashboards(a) },
         { name: "grafana_dashboard", description: "Get, create/update or delete a Grafana dashboard using GCX. get returns version, panels, URL and full JSON read receipt; all=true includes dashboard JSON for editing inside code. Save accepts the full dashboard JSON with its version, never silently overwrites. Delete requires expectedVersion. Shared writes require dt admin and appropriate Grafana permissions. Configured embedding returns view for inline display; external Grafana must allow framing and browser login.", input: { action: { type: "string", enum: ["get", "save", "delete"], default: "get" }, uid: str("Grafana dashboard uid, not its title"), dashboard: obj("Full Grafana dashboard JSON. Keep uid/version for updates; omit id for creation."), folderUid: str("Destination folder uid"), expectedVersion: { type: "integer" }, message: str("Change description") }, run: (a) => G().dashboard(a) },
@@ -83591,7 +83592,7 @@ var require_investigations = __commonJS({
     }
     function expose(r, all) {
       const ref = resultRef(r), live = url(r.id) + "&run=" + r.run, view = require_notebook_view().attach({ ...r, ...ref }, { url: live, title: r.definition?.title || r.id });
-      return { id: r.id, run: r.run, revision: r.revision, execution: r.execution, verdict: r.verdict, retainedRowsByCell: Object.fromEntries(r.cells.filter((c) => typeof c.retainedRows === "number").map((c) => [c.id, c.retainedRows])), rowCountScope: "all-retained-cell-data", view, selectedCells: r.selectedCells, omittedCells: r.omittedCells, checks: r.checks, gaps: r.gaps, at: r.at, url: url(r.id) + "&run=" + r.run, guidance: "Use each cell.retainedRows to count stored rows. reportedTotal is the upstream total, not rows returned. The recorded verdict is based on explicit checks; it does not prove causality or complete source coverage.", cells: r.cells.map((c) => {
+      return { id: r.id, run: r.run, revision: r.revision, runtimeSupplied: r.runtimeSupplied, execution: r.execution, verdict: r.verdict, retainedRowsByCell: Object.fromEntries(r.cells.filter((c) => typeof c.retainedRows === "number").map((c) => [c.id, c.retainedRows])), rowCountScope: "all-retained-cell-data", view, selectedCells: r.selectedCells, reusedCells: r.reusedCells, base_run: r.base_run, omittedCells: r.omittedCells, checks: r.checks, gaps: r.gaps, at: r.at, url: url(r.id) + "&run=" + r.run, guidance: "Use each cell.retainedRows to count stored rows. reportedTotal is the upstream total, not rows returned. The recorded verdict is based on explicit checks; it does not prove causality or complete source coverage.", cells: r.cells.map((c) => {
         const { data, reportedTotal, ...meta } = c;
         return { ...meta, ...all ? { data, reportedTotal } : {}, ...data ? { summary: { retainedRows: c.retainedRows, httpStatus: data.response?.status, uiUrl: data.state?.url } } : {} };
       }), output: { status: all ? "all" : "part", scope: "retained-run" }, ...ref };
@@ -83619,6 +83620,17 @@ var require_investigations = __commonJS({
       const d = normalize(r.definition), params = M.params(inputs(d), a.params || {}), selected = a.cells || a.steps || d.cells.map((c) => c.id);
       if (!Array.isArray(selected) || !selected.length || selected.some((id2) => !d.cells.some((c) => c.id === id2)) || new Set(selected).size !== selected.length) throw bad("Select known unique cell ids, or omit cells to run all");
       const cells = d.cells.filter((c) => selected.includes(c.id)), T = require_tools(), schemas = new Map((await T.schemas({ metadata: true })).map((t) => [t.name, t]));
+      const reused = [];
+      if (a.base_run) {
+        A.checkTool("read_investigation");
+        const base = load("run-" + a.base_run);
+        if (base.runtimeSupplied || Object.keys(a.runtime || {}).length || base.id !== r.id || base.revision !== r.revision || !require("node:util").isDeepStrictEqual(base.params, require_redact().clean(params))) throw bad("Previous execution state has different code or inputs; run all cells to restart");
+        const first = d.cells.findIndex((c) => selected.includes(c.id));
+        for (const c of d.cells.slice(0, first)) {
+          const prior = base.cells.find((x) => x.id === c.id && x.status === "done");
+          if (prior) reused.push({ ...prior, reused: true, fromRun: prior.fromRun || base.run });
+        }
+      }
       for (const c of cells) {
         if (effect(c) && a.allow_actions !== true) throw bad("UI replay and non-GET API cells require allow_actions:true. Nothing ran.");
         const names = c.kind === "ui" ? ["api_browser_open", "api_browser_action", "api_browser_capture", "api_browser_close"] : c.kind === "note" ? [] : [kinds[c.kind]];
@@ -83629,7 +83641,7 @@ var require_investigations = __commonJS({
       }
       const key = crypto.randomBytes(12).toString("hex"), indexRows = index().list();
       if (indexRows.filter((r2) => r2.kind === "run").length >= 200 || indexRows.reduce((n, r2) => n + (r2.bytes || 0), 0) > 256 * 1048576) throw bad("Recording budget reached; remove old owned state before running");
-      const record = { key: "run-" + key, id: r.id, run: key, kind: "run", revision: r.revision, definition: d, params: require_redact().clean(params), at: (/* @__PURE__ */ new Date()).toISOString(), execution: "running", selectedCells: cells.map((c) => c.id), omittedCells: d.cells.filter((c) => !selected.includes(c.id)).map((c) => c.id), cells: [], checks: [], gaps: [...d.gaps, ...cells.length < d.cells.length ? ["Only selected cells ran; other notebook cells were omitted."] : [], "Independent observations are not a transactional snapshot or proof of causality."] }, done = {}, lifecycle = require_state_machine2().create(require_lifecycles().uiPageRun);
+      const record = { key: "run-" + key, id: r.id, run: key, kind: "run", revision: r.revision, definition: d, runtimeSupplied: Object.keys(a.runtime || {}).length > 0, params: require_redact().clean(params), at: (/* @__PURE__ */ new Date()).toISOString(), execution: "running", selectedCells: cells.map((c) => c.id), reusedCells: reused.map((c) => c.id), base_run: a.base_run, omittedCells: d.cells.filter((c) => !selected.includes(c.id) && !reused.some((x) => x.id === c.id)).map((c) => c.id), cells: [...reused], checks: [], gaps: [...d.gaps, ...reused.length ? ["Earlier cells reuse retained observations from run " + a.base_run + "; they were not freshly executed."] : [], ...cells.length < d.cells.length ? ["Only selected cells ran; other notebook cells were omitted."] : [], "Independent observations are not a transactional snapshot or proof of causality."] }, done = Object.fromEntries(reused.map((c) => [c.id, c])), lifecycle = require_state_machine2().create(require_lifecycles().uiPageRun);
       write(record);
       lifecycle.to("reading");
       try {
@@ -83703,7 +83715,8 @@ var require_investigations = __commonJS({
       } else {
         if (!a.id) throw bad("Provide a saved notebook id, or job to observe a running reproduction");
         const r = load("book-" + id(a.id));
-        const signature = M.digest([r.revision, a.params || {}, a.cells || a.steps || null, !!a.allow_actions, D.hash(JSON.stringify(a.runtime || {}))]);
+        if (a.revision && a.revision !== r.revision) throw bad("Notebook changed; read its current revision before running");
+        const signature = M.digest([r.revision, a.base_run || null, a.params || {}, a.cells || a.steps || null, !!a.allow_actions, D.hash(JSON.stringify(a.runtime || {}))]);
         const request = a.request_id || crypto.randomUUID();
         if (typeof request !== "string" || request.length > 160) throw bad("request_id must be a short string");
         const key = "investigation:" + r.id + ":" + D.hash(request), existing = J.list(200).find((j) => j.key === key);
@@ -83785,7 +83798,7 @@ var require_tools_investigations = __commonJS({
       const str = (description) => ({ type: "string", description }), obj = (description) => ({ type: "object", additionalProperties: true, description }), array = (description) => ({ type: "array", items: obj("Notebook cell or check"), description }), N = () => require_investigations();
       return [
         { name: "save_investigation", description: 'Turn bug exploration into a reproducible investigation notebook/report across UI, HTTP API, Elasticsearch and Postgres. Omit cells to automatically collect the last replayable calls in THIS chat; title alone is enough after exploration. Does not execute. Four cell kinds plus note; API uses request, PG uses db/sql/params, elastic uses index/query, UI uses recipe:{url,steps:[{action,role,name,value}]}. Exact {$param:"name"} or {$cell:"earlierId",path:"/rows/0/id"} bindings preserve types. No secrets in definitions. Add checks:{id,cell,path,equals,intent:"bug"|"correctness"}; missing evidence stays inconclusive. New names omit expected_revision. To add checks after a read, pass only id, expected_revision and checks; existing cells/title are preserved. Do not reread a definition that is already supplied.', input: { id: str("Optional readable name; derived from title"), title: str("Short bug/investigation title"), report: str("Symptoms, expected behavior and exploration notes"), env: str("Environment; defaults first configured"), capture_recent: { type: "boolean", default: true, description: "Auto-capture when cells are omitted; also repair incomplete cell summaries only when each kind has one unambiguous recent replay input. false requires strict explicit definitions." }, inputs: obj('Typed input definitions, e.g. {orderId:{type:"number",label:"Order ID",default:42}}'), cells: array('Optional explicit ordered cells: {id,title,kind:"pg"|"api"|"elastic"|"ui"|"note",arguments:{...}}. Omit to capture recent exploration automatically.'), steps: array("Compatibility alias for cells"), checks: array("Declarative checks: {id,cell,path,equals,intent}; right:{cell,path} compares two observations"), definition: obj("Full version:1,title,report,env,inputs,cells,checks definition, instead of flat arguments"), expected_revision: { type: ["string", "null"] } }, run: (a) => N().save(a) },
-        { name: "reproduce_issue", description: 'Run a saved investigation notebook/bug report, all cells by default. UI, API, Elasticsearch and Postgres execute in order; references bind earlier cell data. id is the saved notebook name. Reads preserve normal tool/env grants. UI and non-GET API require allow_actions:true explicitly; otherwise preflight refuses before anything runs. params are typed inputs; runtime values (credentials/form secrets) are never retained. Returns a job; follow next to observe it, never repeat effects. Frozen run id, per-cell errors, checks and verdict. bug-observed requires explicit intent:"bug" checks; no checks means observations only. all:true includes full retained cell data; exact raw read never reruns effects.', input: { id: str("Saved investigation name from save_investigation/find_investigations"), revision: str("Optional current revision guard"), cells: { type: "array", items: { type: "string" }, description: "Only these cell ids; omit to run all in definition order" }, steps: { type: "array", items: { type: "string" }, description: "Alias for cells" }, params: obj("Typed notebook input values"), runtime: obj("Named runtime-only UI/API string values; not saved in definitions or run evidence"), job: str("Observe an existing job; omit id"), waitMs: { type: "integer", minimum: 0, maximum: 3e4, default: 1e3 }, request_id: str("Optional retry identity; reuse it after a lost reply to avoid repeating effects"), allow_actions: { type: "boolean", default: false, description: "Explicitly authorize UI replay and API mutation for this run" } }, run: (a) => N().reproduce(a) },
+        { name: "reproduce_issue", description: 'Run a saved investigation notebook/bug report, all cells by default. UI, API, Elasticsearch and Postgres execute in order; references bind earlier cell data. id is the saved notebook name. Reads preserve normal tool/env grants. UI and non-GET API require allow_actions:true explicitly; otherwise preflight refuses before anything runs. params are typed inputs; runtime values (credentials/form secrets) are never retained. Returns a job; follow next to observe it, never repeat effects. Frozen run id, per-cell errors, checks and verdict. bug-observed requires explicit intent:"bug" checks; no checks means observations only. all:true includes full retained cell data; exact raw read never reruns effects.', input: { id: str("Saved investigation name from save_investigation/find_investigations"), revision: str("Optional current revision guard"), base_run: str("Reuse earlier completed cells from this frozen run, only with identical definition and params. Cells after the selected cell are cleared. Omit for a fresh execution."), cells: { type: "array", items: { type: "string" }, description: "Only these cell ids; omit to run all in definition order" }, steps: { type: "array", items: { type: "string" }, description: "Alias for cells" }, params: obj("Typed notebook input values"), runtime: obj("Named runtime-only UI/API string values; not saved in definitions or run evidence"), job: str("Observe an existing job; omit id"), waitMs: { type: "integer", minimum: 0, maximum: 3e4, default: 1e3 }, request_id: str("Optional retry identity; reuse it after a lost reply to avoid repeating effects"), allow_actions: { type: "boolean", default: false, description: "Explicitly authorize UI replay and API mutation for this run" } }, run: (a) => N().reproduce(a) },
         { name: "find_investigations", description: "Find reusable investigation notebooks and bug reproduction reports saved in this chat. Search title/id; runs:true finds frozen execution records. No execution or traffic.", input: { q: str("Title, bug id or notebook name"), runs: { type: "boolean", default: false } }, run: (a) => N().list(a) },
         { name: "read_investigation", description: "Explore a saved notebook definition before reproduction, or inspect a frozen run by run id without repeating actions. Definitions include ordered UI/API/elastic/PG cells and checks. Run summaries distinguish execution, bug verdict, missing evidence and partial data. all:true returns all retained cell data; read receipts bridge exact raw data.", input: { id: str("Notebook name; required unless run is provided"), run: str("Frozen run id from reproduce_issue; takes precedence over id") }, run: (a) => N().read(a) },
         { name: "publish_investigation", description: "Publish a selected frozen investigation run as a native Grafana report, with a short /i/name URL. Never reruns UI or API actions when a dashboard opens. Shares bounded recorded data and the reviewed definition, so admin and share:true are required. Republish requires expectedVersion from grafana_dashboard.", input: { id: str("Notebook short name"), run: str("Frozen run id to publish"), share: { type: "boolean", default: false }, expectedVersion: { type: "integer" }, dtUrl: str("dt backend URL reachable from Grafana; default http://dt:4000"), datasourceUid: str("Infinity datasource uid; default dev-tool-json"), folderUid: str("Grafana folder") }, required: ["id", "run"], run: (a) => require_investigation_publication().publish(a) }
@@ -85380,7 +85393,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "0f898c04cf904382e2c06f273df4771320054e40d798405cbb18fd7a86266130";
+      if (true) return "08bb9e5115a5fd9dd2b5eb4248f0d1bd44d69932949c8db13cb42b0703a272e5";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -86066,7 +86079,7 @@ node cli.js tool label_stats '{"label":"refund approved"}'` }
       ])
     ], ["start", "developer-studio"]));
     visualHelp["task-run"] = ["What is this autonomous worker doing, and where can I steer it?", "Read the retained state, counters and failed evidence. Open the authenticated live task desk for memory, exact model context, controls and publication. This snapshot makes no network/model requests and never resumes work."];
-    visualHelp["notebook"] = ["What did this investigation or SQL notebook actually observe?", "Inspect checks, source coverage, sortable tables and numeric charts. Expand all retained rows or raw cell evidence without rerunning anything. Definition-only snapshots say not run. Open the authenticated editor for explicit execution, or the same snapshot URL separately from Open WebUI. Code mode includes its latest notebook visualization.", false];
+    visualHelp["notebook"] = ["What did this investigation or SQL notebook actually observe?", "Inspect checks, source coverage, sortable tables and numeric charts. Expand all retained rows or raw cell evidence without rerunning anything. Definition-only notebooks say not run. The authenticated player edits cells and inputs, runs one cell/from here/all, and labels reused earlier observations while clearing downstream results. Opening never executes. Code mode includes its latest visualization and replay link.", false];
     module2.exports = { version: 1, title: "The dev-tool field guide", chapters, indexes, groupChapters, visualHelp };
   }
 });
@@ -101286,6 +101299,80 @@ var require_architecture_http = __commonJS({
   }
 });
 
+// lib/notebook-player.js
+var require_notebook_player = __commonJS({
+  "lib/notebook-player.js"(exports2, module2) {
+    var A = require_access();
+    var R = require_results();
+    var M = require_ui_page_model();
+    function snapshot(id) {
+      const r = R.raw(id);
+      if (!r || r.kind !== "view" || r.view !== "notebook") throw Object.assign(Error("Notebook snapshot not found"), { statusCode: 404 });
+      return r;
+    }
+    function data(id) {
+      const r = snapshot(id);
+      return { ...r.data, replayUrl: require_config().getServer().publicUrl + "/play/" + id };
+    }
+    async function replay(id, args, { restoreStory = false } = {}) {
+      const r = snapshot(id), actor = A.current(), owner = r.owner || A.LEGACY;
+      if (actor.principalId !== owner.principalId || !restoreStory && actor.scopeKey !== (owner.scopeKey || "legacy")) throw A.deny();
+      return A.run({ ...actor, storyId: owner.storyId }, async () => {
+        M.keys(args, ["mode", "cell", "params", "runtime", "allow_actions", "definition", "request_id", "job", "cancel"], "notebook replay");
+        const T = require_tools(), d = r.data, pg = !!d.definition?.db, tool = pg ? "pg_notebook" : "reproduce_issue", scope = new URL(d.url).searchParams.get("scope") || "private";
+        A.checkTool(tool);
+        if (args.cancel) {
+          if (pg) throw M.invalid("Postgres cells finish under their query timeout");
+          return T.call("job_cancel", { job: args.cancel }, { source: "notebook-player" });
+        }
+        if (args.job) {
+          if (pg) throw M.invalid("Postgres notebooks do not use replay jobs");
+          const result2 = await T.call(tool, { job: args.job, waitMs: 1e3, all: true }, { source: "notebook-player" });
+          return presented(result2);
+        }
+        if (!["all", "cell", "from"].includes(args.mode || "all")) throw M.invalid("Choose all, cell or from");
+        let definition = args.definition || d.definition, revision = d.revision, saved;
+        if (!definition || !Array.isArray(definition.cells)) throw M.invalid("Notebook definition needs cells");
+        const ids = definition.cells.map((c) => c.id), start = ids.indexOf(args.cell);
+        if (args.mode !== "all" && args.mode !== void 0 && start < 0) throw M.invalid("Choose a known cell");
+        const edited = JSON.stringify(definition) !== JSON.stringify(d.definition);
+        if (edited) {
+          saved = await T.call(pg ? "pg_notebook" : "save_investigation", { ...pg ? { action: "save", scope } : {}, id: d.id, expected_revision: revision, definition }, { source: "notebook-player" });
+          if (saved.saved === false) throw M.invalid(saved.error);
+          revision = saved.revision;
+        }
+        const cells = args.mode === "cell" ? [args.cell] : args.mode === "from" ? ids.slice(start) : ids;
+        const params = args.params || {}, sameParams = require("node:util").isDeepStrictEqual(params, d.params || {});
+        let result;
+        try {
+          result = await T.call(tool, { id: d.id, revision, params, all: true, ...pg ? { action: "run", scope, cells } : { cells, runtime: args.runtime || {}, allow_actions: args.allow_actions === true, request_id: args.request_id, ...!edited && sameParams && !d.runtimeSupplied && !Object.keys(args.runtime || {}).length && d.run ? { base_run: d.run } : {} } }, { source: "notebook-player" });
+        } catch (e) {
+          if (!saved) throw e;
+          return { ...presented(saved), result: { error: e.message } };
+        }
+        if (result.error && saved) return { ...presented(saved), result };
+        if (pg && !edited && sameParams && args.mode !== "all" && args.mode !== void 0) {
+          const first = ids.indexOf(cells[0]), reused = (d.cells || []).filter((c) => ids.indexOf(c.id) < first && !c.error).map((c) => ({ ...c, reused: true, fromRun: d.run || d.replayUrl || id }));
+          if (reused.length) {
+            const raw = { ...result, cells: [...reused, ...result.cells], reusedCells: reused.map((c) => c.id), gaps: ["Earlier cells reuse retained SQL observations; they were not freshly executed."] };
+            delete raw.view;
+            delete raw.sourceView;
+            delete raw.read;
+            raw.omittedCells = ids.filter((x) => !raw.cells.some((c) => c.id === x));
+            const ref = require_grafana().retain("pg_notebook_run", raw);
+            result = { ...raw, ...ref, view: require_notebook_view().attach({ ...raw, ...ref }, { definition, url: d.url }) };
+          }
+        }
+        return { ...presented(result), ...saved ? { draftSnapshot: require_notebook_view().fromView(saved.view) } : {} };
+      });
+    }
+    function presented(result) {
+      return { result, ...result.view ? { snapshot: require_notebook_view().fromView(result.view) } : {} };
+    }
+    module2.exports = { snapshot, data, replay };
+  }
+});
+
 // lib/cors.js
 var require_cors = __commonJS({
   "lib/cors.js"(exports2, module2) {
@@ -105880,6 +105967,17 @@ var require_server2 = __commonJS({
       ["GET", "/view", true, viewPage],
       ["GET", "/view/*", false, viewPage],
       // views: sandboxed pages with their data inside; ?view=<name> shows the same data another way
+      ["GET", "/play/*", false, (req, res, url) => {
+        const id = url.pathname.split("/").pop();
+        require_notebook_player().snapshot(id);
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors *" });
+        res.end(pageHtml("notebook-player.html"));
+      }],
+      ["GET", "/api/notebook-player/*", false, (req, res, url) => send(res, 200, require_notebook_player().data(url.pathname.split("/").pop()))],
+      ["POST", "/api/notebook-replay/*", true, async (req, res, url) => {
+        const restoreStory = !require_access().current().storyBound && !req.headers["x-dt-story"] && !req.headers["x-openwebui-chat-id"] && !req.headers["x-chat-id"];
+        send(res, 200, await require_notebook_player().replay(url.pathname.split("/").pop(), await readJsonBody(req), { restoreStory }));
+      }],
       ["GET", "/show/*", false, (req, res, url) => {
         const key = url.pathname.split("/").pop(), named = require_named_views();
         let r = results.load(key);

@@ -352,6 +352,9 @@ const routes = [
   ['GET', '/view', true, viewPage],
   ['GET', '/view/*', false, viewPage],
   // views: sandboxed pages with their data inside; ?view=<name> shows the same data another way
+  ['GET','/play/*',false,(req,res,url)=>{const id=url.pathname.split('/').pop();require('./lib/notebook-player').snapshot(id);res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','referrer-policy':'no-referrer','content-security-policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors *"});res.end(pageHtml('notebook-player.html'));}],
+  ['GET','/api/notebook-player/*',false,(req,res,url)=>send(res,200,require('./lib/notebook-player').data(url.pathname.split('/').pop()))],
+  ['POST','/api/notebook-replay/*',true,async(req,res,url)=>{const restoreStory=!require('./lib/access').current().storyBound&&!req.headers['x-dt-story']&&!req.headers['x-openwebui-chat-id']&&!req.headers['x-chat-id'];send(res,200,await require('./lib/notebook-player').replay(url.pathname.split('/').pop(),await readJsonBody(req),{restoreStory}));}],
   ['GET', '/show/*', false, (req, res, url) => {
     const key=url.pathname.split('/').pop(),named=require('./lib/named-views');let r=results.load(key);
     if(!results.raw(key)&&named.slug(key))try{r=named.resolve(key,{scope:url.searchParams.get('scope')||'shared',revision:url.searchParams.get('revision')||undefined,capability:url.searchParams.get('key')||undefined,authenticated:trusted(req)});}catch(e){if(e.code!=='DT_NOT_FOUND')return send(res,e.statusCode||400,{error:e.message});}

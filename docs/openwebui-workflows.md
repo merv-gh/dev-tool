@@ -132,8 +132,15 @@ transport instead of embedding its database choices in the client.
 For a focused MCP connection, use `/mcp?profile=semantic-read`; bare `/mcp` keeps all enabled tools. Initialization instructions match that connection profile. Open WebUI setup installs the selected profile guidance while retaining existing user instructions; `/api/prompt?profile=semantic-read` exposes the same prompt. Profiles select discovery, never permissions.
 
 Investigation and Postgres notebooks use the same `view` / OpenAPI inline-response
-protocol as other visual tools. Their `/show/<id>` snapshots open separately from
+protocol as other visual tools. Their `/play/<id>` players open separately from
 the chat, while `url` opens the editor and `sourceView` opens retained JSON.
 `tool_execute` forwards the visual result; `code` embeds its latest notebook result
 and keeps host-view links. Viewing these snapshots never runs queries or UI/API
 actions. See [investigation notebooks](investigation-notebooks.md#inline-visualization-and-standalone-snapshots).
+
+
+Notebook players provide explicit Run cell / Run from here / Run all controls and
+editable code and input values. Opening a player remains read-only until a run
+button is pressed. Execution uses the viewer's dt session or an optional in-memory
+access token when embedded cookies are blocked. Read-only `/show/<id>` snapshots
+and Grafana refreshes never execute cells.
