@@ -11,6 +11,7 @@ test('live handbook covers the exact enabled registry, native views and every ch
  const ids=new Set(catalog.chapters.map(c=>c.id));for(const chapter of catalog.chapters){assert.ok(chapter.sections.length);for(const related of chapter.related)assert.ok(ids.has(related),related);}
  for(const tool of catalog.tools)assert.ok(ids.has(tool.chapter),tool.name);
  for(const view of catalog.views)assert.ok(content.visualHelp[view.name]||!view.builtin);
+ assert.equal(catalog.views.find(v=>v.name==='notebook').image,null,'unverified notebook screenshot is not advertised');
 });
 test('all prepared handbook examples conform to actual input schemas',async()=>{
  const tools=await T.schemas({metadata:true}),values={env:'dev',service:'checkout',repo:'DEMO/checkout',db:'orders',context:'handbook-task',ticket:'HANDBOOK-101',revisionKey:'returned-revision-key',analysis:'returned-analysis-id',run:'run-returned-id'},fill=a=>JSON.parse(JSON.stringify(a).replace(/\{\{(\w+)\}\}/g,(_,name)=>values[name]));

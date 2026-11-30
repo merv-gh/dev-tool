@@ -87,3 +87,10 @@ This creates its own named Infinity datasource and dashboard, and prints editor/
 The opt-in `test/pg-notebooks.live.test.js` uses `DT_TEST_NOTEBOOK_PG_URL`, `DT_TEST_GRAFANA_URL`, `DT_TEST_GRAFANA_PASSWORD` or `DT_TEST_GRAFANA_TOKEN`, and `DT_TEST_GCX`. Grafana must reach the test server on `host.docker.internal` (override its host with `DT_TEST_NOTEBOOK_HOST`). It tests real bound filters, aggregates, read-only enforcement, code mode, publication, redirects and Infinity result frames, and deletes only resources it creates.
 
 For mixed UI/API/Elasticsearch/Postgres bug exploration, use [general investigation notebooks](investigation-notebooks.md). They can automatically capture recent replay inputs and publish a frozen Grafana report.
+
+Saved and executed notebooks also return a `view` link to a frozen visual
+snapshot, separately from the live editor `url` and raw `sourceView`. Open WebUI
+embeds it through the usual OpenAPI inline protocol; the same link opens directly.
+Snapshots contain sortable tables and numeric charts, with explicit preview and
+source coverage labels. **Show all retained rows** expands table previews without
+running SQL. Code mode renders the latest notebook snapshot inline as well.

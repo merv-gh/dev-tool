@@ -19,6 +19,7 @@
   .cm-err { color: var(--bad); }
   .cm-calls { display: flex; gap: 6px; flex-wrap: wrap; font-size: 12px; }
 </style>
+<div id="notebook-result"></div>
 <div class="cm">
   <div class="cm-head"><b data-title></b><span id="ms"></span></div>
   <details class="cm-box"><summary class="cm-bar"><span class="ic">&lt;/&gt;</span>JavaScript<span class="sp"></span><button data-wrap="code" title="Wrap lines">⏎</button><button data-copy="code">Copy</button></summary><pre id="code"></pre></details>
@@ -26,6 +27,7 @@
   <details><summary id="call-count">Tool calls</summary><div class="cm-calls" id="calls"></div></details>
 </div>
 <script>
+  if(DATA.notebook) DTNotebook.mount(document.getElementById('notebook-result'), DATA.notebook);
   const KW = /\b(const|let|var|await|async|function|return|if|else|for|of|in|while|new|try|catch|throw|true|false|null|undefined|typeof)\b/g;
   const hl = (src) => dt.esc(src).replace(/(\/\/[^\n]*)|("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`)|\b(\d+(?:\.\d+)?)\b|\b(tools|text|log)\b(?=[.(])/g,
     (m, c, str, num, fn) => c ? `<span class="c">${c}</span>` : str ? `<span class="s">${str}</span>` : num ? `<span class="n">${num}</span>` : `<span class="f">${fn}</span>`)

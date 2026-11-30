@@ -2545,6 +2545,10 @@ What is this autonomous worker doing, and where can I steer it? Read the retaine
 
 </details>
 
+#### notebook
+
+What did this investigation or SQL notebook actually observe? Inspect checks, source coverage, sortable tables and numeric charts. Expand all retained rows or raw cell evidence without rerunning anything. Definition-only snapshots say not run. Open the authenticated editor for explicit execution, or the same snapshot URL separately from Open WebUI. Code mode includes its latest notebook visualization.
+
 ### Standalone workbenches
 
 Passports combine service boundary graphs and detected/manual evidence; API explorer prepares and sends reviewed requests; Services map explores bounded relationships and editable tool inspections; architecture/dossiers add C4/environment/requirement views and exports. Logs/trace, PR, files, dashboard and showcase have their own explorers. Use the selected inspector before exporting or summarizing a large graph.

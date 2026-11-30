@@ -18265,7 +18265,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "eafe5263a7d7e866e9036233c48714c7ffb50289e67b66bd26fdce4e77107ec2",
+      sourceDigest: "0f898c04cf904382e2c06f273df4771320054e40d798405cbb18fd7a86266130",
       machines: [
         {
           id: "IO.atomic-file",
@@ -19739,7 +19739,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/tools.js",
-              line: 1055,
+              line: 1057,
               snippet: "const activation=require('./state-machine').create(require('./lifecycles').registry,prior?'active':'missing');"
             }
           ],
@@ -74027,6 +74027,27 @@ var require_call_outcome = __commonJS({
   }
 });
 
+// lib/notebook-view.js
+var require_notebook_view = __commonJS({
+  "lib/notebook-view.js"(exports2, module2) {
+    var R = require_results();
+    function attach(data, { title, url, definition, notRun = false } = {}) {
+      const savedDefinition = definition || data.definition;
+      const snapshot = { ...data, title: title || savedDefinition?.title || data.id, url, definition: savedDefinition, notRun };
+      return R.saveView("notebook", snapshot, { title: snapshot.title || "Notebook" });
+    }
+    function fromView(url) {
+      try {
+        const r = R.load(R.referenceId(url));
+        return r?.kind === "view" && r.view === "notebook" ? r.data : void 0;
+      } catch {
+        return void 0;
+      }
+    }
+    module2.exports = { attach, fromView };
+  }
+});
+
 // lib/views.js
 var require_views = __commonJS({
   "lib/views.js"(exports2, module2) {
@@ -74050,7 +74071,7 @@ var require_views = __commonJS({
       "frame-ancestors *"
     ].join("; ");
     function policy(view) {
-      return ["data-lineage", "mapping-debugger", "service-environment", "ui-page", "ui-trace", "capabilities", "ci", "workspace-coverage", "workbench", "semantic-path-trace"].includes(view.name) && view.builtin ? CSP.replace("allow-popups ", "allow-popups allow-popups-to-escape-sandbox ") : CSP;
+      return ["notebook", "code", "data-lineage", "mapping-debugger", "service-environment", "ui-page", "ui-trace", "capabilities", "ci", "workspace-coverage", "workbench", "semantic-path-trace"].includes(view.name) && view.builtin ? CSP.replace("allow-popups ", "allow-popups allow-popups-to-escape-sandbox ") : CSP;
     }
     function parse(text) {
       const m = text.match(/^\s*<!--\s*(\{[\s\S]*?\})\s*-->\s*/);
@@ -74136,13 +74157,14 @@ dt.diffLines = ${diffLines.toString()};
       const capabilities = name === "capabilities" ? "<style>" + fs3.readFileSync(path3.join(BUILTIN, "../capability-map.css"), "utf8") + "</style><script>" + fs3.readFileSync(path3.join(BUILTIN, "../capability-layout.js"), "utf8") + "\n" + fs3.readFileSync(path3.join(BUILTIN, "../capability-map.js"), "utf8") + "</script>" : "";
       const uiTrace = name === "ui-trace" ? "<style>" + fs3.readFileSync(path3.join(BUILTIN, "../ui-trace-inline.css"), "utf8") + "</style><script>" + fs3.readFileSync(path3.join(BUILTIN, "../ui-trace-layout.js"), "utf8") + "\n" + fs3.readFileSync(path3.join(BUILTIN, "../ui-trace-inline.js"), "utf8") + "</script>" : "";
       const uiPage = name === "ui-page" ? "<style>" + fs3.readFileSync(path3.join(BUILTIN, "../pages.css"), "utf8") + "</style><script>" + fs3.readFileSync(path3.join(BUILTIN, "../page-primitives.js"), "utf8") + "</script>" : "";
+      const notebook = ["notebook", "code"].includes(name) ? "<script>" + fs3.readFileSync(path3.join(BUILTIN, "../notebook-snapshot.js"), "utf8") + "</script>" : "";
       const repoModel = name === "repo-model" ? "<style>" + fs3.readFileSync(path3.join(BUILTIN, "../repo-model.css"), "utf8") + "</style><script>" + fs3.readFileSync(path3.join(BUILTIN, "../repo-model.js"), "utf8") + "</script>" : "";
       const pathBrowser = name === "semantic-path-trace" ? "<style>" + fs3.readFileSync(path3.join(BUILTIN, "_path-browser.css"), "utf8") + "</style><script>" + fs3.readFileSync(path3.join(BUILTIN, "_path-browser.js"), "utf8") + "</script>" : "";
       const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
       return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(meta.title || name)}</title>${metaCsp ? `<meta http-equiv="Content-Security-Policy" content="${esc(CSP.split("; ").filter((d) => !/^(sandbox|frame-ancestors)/.test(d)).join("; "))}">` : ""}
 <style>${a.css}</style>
 <script>window.DATA = ${safeJson(data)}; window.META = ${safeJson({ publicUrl: require_config().getServer().publicUrl, view: name, ...meta })};</script>
-<script>${a.js}</script>${diagnostics}${projectContext}${capabilities}${uiTrace}${uiPage}${repoModel}${pathBrowser}</head>
+<script>${a.js}</script>${diagnostics}${projectContext}${capabilities}${uiTrace}${uiPage}${notebook}${repoModel}${pathBrowser}</head>
 <body class="${embed ? "embed" : ""}"><div class="wrap">${v.html}</div><script>dtInline.mount(document.querySelector('.wrap'), dtInline.describe(META.view, DATA, META));</script></body></html>`;
     }
     module2.exports = { list, get, save, remove, render, policy, CSP, BUILTIN, DIR };
@@ -79831,7 +79853,7 @@ var require_tool_output = __commonJS({
       if (!value || typeof value !== "object" || Array.isArray(value) || typeof value.view !== "string") return value;
       const id = require_results().referenceId(value.view);
       const record = id && require_results().load(id);
-      if (!record) return value;
+      if (!record || record.view === "notebook") return value;
       if (Array.isArray(record.rows)) {
         if (Array.isArray(value.rows) && value.rows.length >= record.rows.length) return value;
         return { ...value, rows: record.rows, ...record.truncated ? { truncated: true } : {} };
@@ -82758,7 +82780,8 @@ var require_pg_notebooks = __commonJS({
       const r = P.get(name(a.id), a.scope || "private", a.revision);
       const d = definition(r.definition);
       A.checkEnv(d.env);
-      return { ...r, definition: d, url: C.getServer().publicUrl + "/notebooks?" + new URLSearchParams({ id: r.id, scope: r.scope, story: A.current().storyId }) };
+      const url = C.getServer().publicUrl + "/notebooks?" + new URLSearchParams({ id: r.id, scope: r.scope, story: A.current().storyId });
+      return { ...r, definition: d, url, view: require_notebook_view().attach(r, { url, definition: d, notRun: true }) };
     }
     function example(a = {}) {
       const env = a.env || C.envNames()[0], db = a.db || Object.keys(C.getEnv(env).pg || {})[0];
@@ -82777,7 +82800,7 @@ var require_pg_notebooks = __commonJS({
         }
       }
       const raw = { id: r.id, revision: r.revision, params: values, cells }, retained = require_grafana().retain("pg_notebook_run", raw);
-      return { ...raw, cells: cells.map((c) => ({ ...c, rows: a.all ? c.rows : c.rows?.slice(0, 20) })), output: { status: a.all || cells.every((c) => !c.rows || c.rows.length <= 20) ? "all" : "part", scope: "retained-run" }, ...retained };
+      return { ...raw, url: r.url, view: require_notebook_view().attach({ ...raw, ...retained }, { url: r.url, definition: r.definition }), cells: cells.map((c) => ({ ...c, rows: a.all ? c.rows : c.rows?.slice(0, 20) })), output: { status: a.all || cells.every((c) => !c.rows || c.rows.length <= 20) ? "all" : "part", scope: "retained-run" }, ...retained };
     }
     function publication(revision) {
       if (!/^[a-f0-9]{64}$/.test(revision || "")) throw fail("Invalid published revision");
@@ -82843,7 +82866,8 @@ var require_pg_notebooks = __commonJS({
           return example(a);
         case "save": {
           const r = P.save({ id: name(a.id), scope: a.scope || "private", expected_revision: a.expected_revision, definition: normalize(a.definition) });
-          return { id: r.id, revision: r.revision, url: get({ ...a, revision: r.revision }).url };
+          const opened = get({ ...a, revision: r.revision });
+          return { id: r.id, revision: r.revision, url: opened.url, view: opened.view };
         }
         case "get":
           return get(a);
@@ -83551,7 +83575,7 @@ var require_investigations = __commonJS({
         index().write(r.key, { key: r.key, id: r.id, kind: r.kind, title: d.title, envs: environments(d), revision: r.revision, at: r.at, bytes: Buffer.byteLength(JSON.stringify(r)) });
         s.write("book-" + key, r);
         return r;
-      }) && { id: key, revision: D.hash(JSON.stringify(d)), url: url(key), cells: d.cells.map((c) => ({ id: c.id, kind: c.kind, title: c.title })), capturedFromChat: auto, ...inputCorrection ? { inputCorrection } : {}, gaps: d.gaps, guidance: "Saved only; no requests executed. Add explicit checks before claiming a bug is reproduced. reproduce_issue runs this notebook." };
+      }) && { id: key, revision: D.hash(JSON.stringify(d)), url: url(key), view: require_notebook_view().attach({ id: key, revision: D.hash(JSON.stringify(d)) }, { url: url(key), definition: d, notRun: true }), cells: d.cells.map((c) => ({ id: c.id, kind: c.kind, title: c.title })), capturedFromChat: auto, ...inputCorrection ? { inputCorrection } : {}, gaps: d.gaps, guidance: "Saved only; no requests executed. Add explicit checks before claiming a bug is reproduced. reproduce_issue runs this notebook." };
     }
     function list(a = {}) {
       const rows = index().list().filter((r) => r.envs.every(A.allowsEnv)).filter((r) => a.runs ? r.kind === "run" : r.kind === "notebook").filter((r) => !a.q || (r.title + " " + r.id).toLowerCase().includes(a.q.toLowerCase()));
@@ -83559,15 +83583,15 @@ var require_investigations = __commonJS({
     }
     function read(a) {
       const r = load(a.run ? "run-" + a.run : "book-" + id(a.id));
-      if (r.kind === "notebook") return { ...r, url: url(r.id), guidance: 'This is the full saved definition. To add checks without rewriting cells call save_investigation({id,expected_revision:revision,checks:[{id,cell,path,equals,intent:"bug"}]}); use actual definition.cells ids. Then reproduce_issue({id}). Repeating this read adds no evidence.' };
+      if (r.kind === "notebook") return { ...r, url: url(r.id), view: require_notebook_view().attach(r, { url: url(r.id), definition: r.definition, notRun: true }), guidance: 'This is the full saved definition. To add checks without rewriting cells call save_investigation({id,expected_revision:revision,checks:[{id,cell,path,equals,intent:"bug"}]}); use actual definition.cells ids. Then reproduce_issue({id}). Repeating this read adds no evidence.' };
       return expose(r, a.all);
     }
     function resultRef(value) {
       return require_grafana().retain("investigation_run", value);
     }
     function expose(r, all) {
-      const ref = resultRef(r);
-      return { id: r.id, run: r.run, revision: r.revision, execution: r.execution, verdict: r.verdict, retainedRowsByCell: Object.fromEntries(r.cells.filter((c) => typeof c.retainedRows === "number").map((c) => [c.id, c.retainedRows])), rowCountScope: "all-retained-cell-data", selectedCells: r.selectedCells, omittedCells: r.omittedCells, checks: r.checks, gaps: r.gaps, at: r.at, url: url(r.id) + "&run=" + r.run, guidance: "Use each cell.retainedRows to count stored rows. reportedTotal is the upstream total, not rows returned. The recorded verdict is based on explicit checks; it does not prove causality or complete source coverage.", cells: r.cells.map((c) => {
+      const ref = resultRef(r), live = url(r.id) + "&run=" + r.run, view = require_notebook_view().attach({ ...r, ...ref }, { url: live, title: r.definition?.title || r.id });
+      return { id: r.id, run: r.run, revision: r.revision, execution: r.execution, verdict: r.verdict, retainedRowsByCell: Object.fromEntries(r.cells.filter((c) => typeof c.retainedRows === "number").map((c) => [c.id, c.retainedRows])), rowCountScope: "all-retained-cell-data", view, selectedCells: r.selectedCells, omittedCells: r.omittedCells, checks: r.checks, gaps: r.gaps, at: r.at, url: url(r.id) + "&run=" + r.run, guidance: "Use each cell.retainedRows to count stored rows. reportedTotal is the upstream total, not rows returned. The recorded verdict is based on explicit checks; it does not prove causality or complete source coverage.", cells: r.cells.map((c) => {
         const { data, reportedTotal, ...meta } = c;
         return { ...meta, ...all ? { data, reportedTotal } : {}, ...data ? { summary: { retainedRows: c.retainedRows, httpStatus: data.response?.status, uiUrl: data.state?.url } } : {} };
       }), output: { status: all ? "all" : "part", scope: "retained-run" }, ...ref };
@@ -85356,7 +85380,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "eafe5263a7d7e866e9036233c48714c7ffb50289e67b66bd26fdce4e77107ec2";
+      if (true) return "0f898c04cf904382e2c06f273df4771320054e40d798405cbb18fd7a86266130";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -86042,6 +86066,7 @@ node cli.js tool label_stats '{"label":"refund approved"}'` }
       ])
     ], ["start", "developer-studio"]));
     visualHelp["task-run"] = ["What is this autonomous worker doing, and where can I steer it?", "Read the retained state, counters and failed evidence. Open the authenticated live task desk for memory, exact model context, controls and publication. This snapshot makes no network/model requests and never resumes work."];
+    visualHelp["notebook"] = ["What did this investigation or SQL notebook actually observe?", "Inspect checks, source coverage, sortable tables and numeric charts. Expand all retained rows or raw cell evidence without rerunning anything. Definition-only snapshots say not run. Open the authenticated editor for explicit execution, or the same snapshot URL separately from Open WebUI. Code mode includes its latest notebook visualization.", false];
     module2.exports = { version: 1, title: "The dev-tool field guide", chapters, indexes, groupChapters, visualHelp };
   }
 });
@@ -86412,7 +86437,7 @@ var require_handbook = __commonJS({
     }
     async function catalog() {
       const tools = (await require_tools().schemas({ metadata: true })).map((tool) => ({ ...tool, chapter: chapterFor(tool) }));
-      const views = require_views().list().map((view) => ({ ...view, help: content.visualHelp[view.name] || ["Configured result view", "Inspect its description/sample and current story override."], image: content.visualHelp[view.name] ? "sample-" + view.name + ".png" : null }));
+      const views = require_views().list().map((view) => ({ ...view, help: content.visualHelp[view.name] || ["Configured result view", "Inspect its description/sample and current story override."], image: content.visualHelp[view.name] && content.visualHelp[view.name][2] !== false ? "sample-" + view.name + ".png" : null }));
       return { ...content, tools, views, profiles: require_tool_profiles().list(tools), coverage: { tools: tools.length, chapters: content.chapters.length, views: views.length, meaning: "Current authorized enabled registry. Schema coverage does not claim every tool was executed." } };
     }
     async function query({ query: query2 = "", chapter, env, limit = 6 } = {}) {
@@ -86426,7 +86451,7 @@ var require_handbook = __commonJS({
       const chapters = all.filter((item) => !words.length || words.every((word) => JSON.stringify(item).toLowerCase().includes(word))).slice(0, Math.min(20, Math.max(1, Number(limit) || 6))).map(({ id, title, summary, outcome }) => ({ id, title, summary, outcome, url: "/handbook#" + id }));
       return { title: content.title, chapters, total: all.length, note: "Read a chapter for prerequisites, editable examples and proof limits. For exact enabled schemas use tool_describe or the live handbook reference.", url: "/handbook" };
     }
-    var imageNames = () => [.../* @__PURE__ */ new Set([...content.chapters.flatMap((c) => c.sections.map((s) => s.figure?.file).filter(Boolean)), ...Object.keys(content.visualHelp).map((name) => "sample-" + name + ".png")])];
+    var imageNames = () => [.../* @__PURE__ */ new Set([...content.chapters.flatMap((c) => c.sections.map((s) => s.figure?.file).filter(Boolean)), ...Object.entries(content.visualHelp).filter(([, help]) => help[2] !== false).map(([name]) => "sample-" + name + ".png")])];
     function imageFile(name) {
       if (!imageNames().includes(name)) return null;
       for (const file of [path3.join(C.ROOT, "web/handbook-images", name), path3.join(C.ROOT, "docs/screenshots", name)]) if (fs3.existsSync(file)) return file;
@@ -97390,7 +97415,7 @@ var require_tools = __commonJS({
                   recentResults.push({ tool: name, value: res });
                   if (recentResults.length > 3) recentResults.shift();
                   const evidenceView = res?.view || (evidenceName === "result_read" ? res?.sourceView : void 0);
-                  if (typeof evidenceView === "string") views.push({ tool: name, view: evidenceView });
+                  if (typeof evidenceView === "string") views.push({ tool: name, view: evidenceView, ...["save_investigation", "read_investigation", "reproduce_issue", "pg_notebook"].includes(evidenceName) ? { notebook: true } : {} });
                   return res;
                 } catch (e) {
                   const definition = e.code === "DT_ARGUMENT_INVALID" ? (await ready()).byName[name] : null;
@@ -97416,7 +97441,9 @@ var require_tools = __commonJS({
           const diagnostic = require_code_result().diagnostic(r.error, recentResults, toolResults) || (provenance.evidenceCheck ? require_code_result().recovery(recentResults, toolResults, provenance.evidenceCheck.status === "contradictory-retained-coverage") : void 0);
           if (diagnostic && provenance.evidenceCheck) provenance.evidenceCheck = { ...provenance.evidenceCheck, retry: diagnostic.retry, meaning: diagnostic.message };
           const guidance = provenance.evidenceCheck ? provenance.evidenceCheck.meaning + (provenance.evidenceCheck.status === "unbacked-references" && !diagnostic ? " Execute the described source tool before making source-behavior claims." : "") : toolErrors.length ? "Internal tool calls failed or reported an error. Inspect toolErrors; code ok only means the cell completed, not that its tools succeeded." : r.error ? "Cell failed. Inspect error/diagnostic and retained calls before retrying; completed tools are not rolled back." : discoveryOnly ? "This cell returned discovery metadata only, not a map, trace or source-data result. For a source-behavior question execute the described tool with the actual selectors before answering." : !calls.length && (r.hasReturn || output || r.logs?.length) ? "Only code inputs were used; this cell did not retrieve retained/live source evidence. For a question about unseen source/data, call the corresponding dt tool first." : largePrintedOutput && toolResults.length ? "Printed output exceeds the model preview budget. toolResults are bounded host-call summaries with full-data reads, not the cell computation. Use their selected summaries and evidence links to answer if sufficient; otherwise read only missing details. Do not rerun completed tools or use code just to format a final answer." : silent ? toolErrors.length ? "Internal tool calls failed; inspect toolErrors and correct the inputs. Return or text the result." : "No text(...) output or return value; console output is in logs. toolResults are host-call receipts, not a computed answer. If their summaries answer the request, answer the user directly; otherwise read missing details or compute. Do not repeat discovery." : calls.length ? "If the returned/logged facts answer the request, give the final answer to the user now. Do not call code again merely to format it. Keep the source evidence links and completeness/proof limits." : void 0;
-          const shown = { code: a.code, title: a.title || "", output, returned: r.hasReturn ? r.returned : void 0, error: r.error, logs: r.logs, calls, views, ms, toolResults, toolErrors, guidance };
+          const notebookView = [...views].reverse().find((v) => v.notebook);
+          const notebook = notebookView && require_notebook_view().fromView(notebookView.view);
+          const shown = { ...notebook ? { notebook } : {}, code: a.code, title: a.title || "", output, returned: r.hasReturn ? r.returned : void 0, error: r.error, logs: r.logs, calls, views, ms, toolResults, toolErrors, guidance };
           return {
             ok: !r.error,
             ms,

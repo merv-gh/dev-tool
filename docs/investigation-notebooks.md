@@ -111,3 +111,25 @@ Refreshing the report never reruns UI, API, Elasticsearch or Postgres. To collec
 `dev/eval-investigations.cjs` compares Qwen 4B navigation with native verb tools against a single action-based interface using the same production backend. It checks automatic capture/edit/replay, frozen reads without effects, default effect blocking, missing-evidence verdicts and retained-row counts. Its adapters are synthetic; this measures tool navigation and report handling, separately from live system integration.
 
 The [Qwen 4B comparison and raw evidence](benchmarks/investigations/README.md) records the final 10/10 native-tool result, 4/10 action-tool control, earlier failures and the retained-count output refinement.
+
+## Inline visualization and standalone snapshots
+
+`save_investigation`, `read_investigation` and completed `reproduce_issue` results
+return `view`, a retained `/show/<id>` visual notebook. OpenAPI delivers it through
+the same inline-response protocol as other result views, including calls through
+`tool_execute`. Open WebUI embeds the snapshot in chat; the identical URL opens
+it separately. Code mode includes the latest notebook visualization inside its
+own result and keeps links to all host-tool views.
+
+Snapshots show sortable tables, selectable numeric bar charts, API responses,
+UI state, checks, coverage gaps and expandable cell evidence. The initial table
+shows at most 200 rows, with **Show all retained rows**; charts explicitly show
+at most the first 50 rows. Retained row counts and upstream totals are separate.
+Source coverage is labelled complete, partial/truncated or unknown. The raw
+`sourceView` / `result_read` bridge still contains all retained evidence.
+
+Opening a view never queries a source or replays an action. A definition-only
+view says **not run**. `url` opens the interactive editor; `view` opens the frozen
+presentation; published Grafana reports retain their existing `/i/<name>` URL.
+These are authenticated, owner-scoped retained links, subject to normal result
+retention. Set `server.publicUrl` to a browser-reachable URL for Open WebUI.

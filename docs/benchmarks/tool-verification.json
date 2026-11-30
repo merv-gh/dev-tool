@@ -1,6 +1,6 @@
 {
   "protocol": "dt.release-inventory/v1",
-  "sourceDigest": "eafe5263a7d7e866e9036233c48714c7ffb50289e67b66bd26fdce4e77107ec2",
+  "sourceDigest": "15b93df1e4e32712483f0e1931e2447f6203b2829ce3892df14436f5705d5dd2",
   "tools": [
     {
       "name": "find",
@@ -757,6 +757,7 @@
         "test/inline-views.test.js",
         "test/investigations.test.js",
         "test/pg-notebooks.live.test.js",
+        "test/pg-notebooks.test.js",
         "test/project-context.test.js",
         "test/reproduction.test.js",
         "test/run-sh.test.js",
@@ -1969,7 +1970,8 @@
       "inputSchema": true,
       "resultContract": false,
       "referenceTests": [
-        "test/investigations.live.test.js"
+        "test/investigations.live.test.js",
+        "test/investigations.test.js"
       ],
       "integrationReferences": [
         "test/investigations.live.test.js"
@@ -3543,6 +3545,7 @@
         "test/fixture-runtime-bridge.test.js",
         "test/model-discovery-eval.test.js",
         "test/node-targets.test.js",
+        "test/pg-notebooks.test.js",
         "test/result-operations.test.js",
         "test/task-model-evaluation.test.js",
         "test/tool-contracts.test.js",
@@ -4383,6 +4386,7 @@
     "list-diff",
     "logic-model",
     "mapping-debugger",
+    "notebook",
     "observability",
     "passport-ports",
     "patch",
