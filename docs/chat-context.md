@@ -188,10 +188,12 @@ Keep native context compaction enabled and set `LLM_CONTEXT_WINDOW` to the actua
 serving limit. Manual mode still leaves proactive rolling summaries off.
 
 A pre-stream 400, 413 or 422 reporting context overflow can trigger one retry
-for a saved chat owned by the caller. A bare “Invalid request” also requires
-the previous assistant turn on the same branch and model to report at least
-90% prompt usage and the current messages to occupy at least one byte per
-configured token. This is a heuristic. Missing usage leaves ambiguous errors alone.
+for a saved chat owned by the caller. A bare “Invalid request” can trigger recovery with 32 KiB of removable
+history, or 8 KiB when that history contains tool results. This works even
+when a streaming provider omits token usage. Smaller histories require a
+previous turn on the same branch and model reporting at least 90% prompt usage
+and at least one byte of current messages per configured token. These are
+heuristics. A specific parameter error stays visible without a retry.
 
 The same model summarizes older text in up to 16 bounded requests without tools.
 The latest user instruction, system and developer prompts and the last tool batch
@@ -204,8 +206,8 @@ diff and proof before acting. Partial streams, unhandled attachments, failed
 summaries and oversized retained prompts can still require manual intervention.
 
 The disposable fixture injects provider failures with `CONTEXT_TEST_RECOVERY=0`
-(before tools), `5` (after five results) or `generic` (bare rejection with high
-reported usage) in the manual 262K case. Each must finish all twelve calls once
+(before tools), `5` (after five results) or `generic` and `no-usage` (bare rejection with high
+reported usage or after five tool results with usage omitted) in the manual 262K case. Each must finish all twelve calls once
 and retain the checkpoint across subsequent tool rounds.
 
 For a failing long chat, open Open WebUI's context status (`/status` where supported)

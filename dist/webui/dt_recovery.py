@@ -25,31 +25,42 @@ def rejection(response):
         error = json.loads(body)
     except (ValueError, TypeError):
         error = body.decode("utf8", "replace")
-    if isinstance(error, dict):
-        error = error.get("error", error.get("detail", error))
-    if isinstance(error, dict):
+    for _ in range(4):
+        if not isinstance(error, dict):
+            break
         if error.get("code") in EXPLICIT or error.get("type") in EXPLICIT:
             return "overflow"
         if error.get("param") or error.get("code") not in (None, 400, "400", "invalid_request", "invalid_request_error"):
             return None
-        error = error.get("message")
+        error = error.get("error") or error.get("detail") or error.get("message")
     if not isinstance(error, str):
         return None
     if OVERFLOW.search(error):
         return "overflow"
-    if error.strip(" .\n").lower() == "invalid request":
+    if re.fullmatch(r"(?:400(?: bad request)?[: -]+)?invalid[ _]request[.!]?", error.strip(), re.I):
         return "ambiguous"
 
 
-def near_limit(history, current, model, size):
-    # A generic 400 alone says nothing about token pressure. Require the previous
-    # assistant on this branch to report actual prompt usage from this model.
+def near_limit(history, current, model, size, old):
+    # Streaming providers may omit usage, and the previous prompt excludes all
+    # tool results in the current turn. Count only removable history in that case.
+    removable = sum(len(str(m.get("content") or "").encode()) for m in old)
+    if removable >= 32768 or (removable >= 8192 and any(m.get("role") == "tool" for m in old)):
+        return True
     window = int(os.getenv("DT_RECOVERY_WINDOW") or 0)
     previous = history.get(current.get("parentId")) or {}
     usage = previous.get("usage") or (previous.get("info") or {}).get("usage") or {}
     tokens = usage.get("prompt_tokens") or usage.get("input_tokens")
     return (window >= 4096 and size >= window and previous.get("role") == "assistant"
             and previous.get("model") == model and isinstance(tokens, int) and tokens >= window * .9)
+
+
+def text_content(message):
+    content = message.get("content")
+    if isinstance(content, list) and all(isinstance(p, dict) and p.get("type") == "text"
+                                         and isinstance(p.get("text"), str) for p in content):
+        return "".join(p["text"] for p in content)
+    return content
 
 
 def split(messages):
@@ -66,7 +77,7 @@ def split(messages):
         if i >= cut or i == end or msg.get("role") in ("system", "developer"):
             keep.append(msg)
         else:
-            if not isinstance(msg.get("content"), (str, type(None))):
+            if not isinstance(text_content(msg), (str, type(None))):
                 return None  # do not silently discard attachments
             old.append({k: msg[k] for k in ("role", "content", "tool_calls", "tool_call_id", "name") if k in msg})
     if not old:
@@ -156,13 +167,17 @@ async def recover(send, request, form_data, user):
         history = await Chats.get_messages_map_by_chat_id(chat_id) or chat.chat["history"]["messages"]
         current = history.get(uid) or {}
         messages = form["messages"]
-        if current.get("role") != "user" or (reason == "ambiguous" and not near_limit(history, current, form["model"], size(messages))):
+        if current.get("role") != "user":
             return response
         parts = split(messages)
         if not parts:
             return response
         old, keep, latest, persist = parts
-        if latest.get("content") != current.get("content"):
+        if reason == "ambiguous" and not near_limit(history, current, form["model"], size(messages), old):
+            log.warning("Generic provider rejection without enough removable history or usage evidence")
+            return response
+        if text_content(latest) != text_content(current):
+            log.warning("Context recovery skipped because the active user turn changed")
             return response
         request.state.dt_attempted = True
         # Carry forward the native summary without copying system instructions
@@ -196,6 +211,8 @@ async def recover(send, request, form_data, user):
     retry_form = {**form, "messages": deepcopy(keep)}
     retry = await dispatch(retry_form)
     if getattr(retry, "status_code", 200) >= 400 or isinstance(retry, dict) and retry.get("error"):
+        log.warning("Context retry rejected (HTTP %s, %d to %d bytes). Inspect provider parameters and tool schemas.",
+                    getattr(retry, "status_code", None), size(messages), size(keep))
         return retry
     request.state.dt_checkpoint = ((user.id, chat_id), form["model"], uid, len(messages), digest, keep)
     form_data["messages"] = retry_form["messages"]

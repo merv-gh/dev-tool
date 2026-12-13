@@ -188,6 +188,84 @@ test('cold workspace waits for exact starter, publisher and transitive audit pin
   assert.ok(fs.existsSync(path.join(lib.dir,'graph.json')));
   const pom=path.join(W.checkId(ws.id).path,'pom.xml');
   fs.writeFileSync(pom,fs.readFileSync(pom,'utf8').replaceAll('1.2.0','73.9.9'));
-  await assert.rejects(prepare(ws.id,{git:gitImpl}),/Incomplete library graph/);
-  assert.deepEqual(W.keys(ws.id).slice(1),ready.libraries);
+  const partial=await prepare(ws.id,{git:gitImpl});
+  assert.equal(partial.libraryGraphComplete,false);
+  assert.match(partial.warnings.join(' '),/73.9.9.*version not verified/);
+  assert.deepEqual(W.keys(ws.id).slice(1),partial.libraries);
+  assert.equal(partial.libraries.length,0);
+  fs.writeFileSync(pom,fs.readFileSync(pom,'utf8').replace('${acme.libs.version}','1.2.0'));
+  const mixed=await prepare(ws.id,{git:gitImpl});
+  assert.ok(mixed.libraries.length>0 && mixed.libraries.length<ready.libraries.length);
+  assert.ok(mixed.warnings.length);
+  assert.ok(W.checkId(ws.id).libs.every(l=>l.exactVersion && l.version==='1.2.0'));
+});
+
+test('nested Gradle builds publish coordinates independent of repository and directory names',async()=>{
+  const B=require('../lib/bbindex');
+  const files={
+    'settings.gradle.kts':`include(
+      ":shared:outbound",
+      ":alias"
+    )
+    project(":alias").projectDir = file("libs/hidden")`,
+    'build.gradle.kts':'group = "com.acme"',
+    'shared/outbound/build.gradle.kts':'base { archivesName.set("acme-audit-events") }',
+    'libs/hidden/build.gradle':"publishing { publications { mavenJava(MavenPublication) { artifactId = 'acme-payment-http' } } }",
+    'extras/platform/db/build.gradle.kts':'archiveBaseName.set("acme-postgres-starter")',
+  };
+  const entry=await B.indexRepo({project:'LIB',repo:'misc'},{
+    browse:async()=>[{type:'DIRECTORY',name:'shared'},...Object.keys(files).filter(f=>!f.includes('/')).map(name=>({type:'FILE',name}))],
+    files:async()=>Object.keys(files),file:async(p,r,f)=>files[f],
+  },async()=>{});
+  for(const [artifactId,dir] of [['acme-audit-events','shared/outbound'],['acme-payment-http','libs/hidden'],['acme_postgres_starter','extras/platform/db']]){
+    const [hit]=B.lookup({artifactId,groupId:'com.acme'},{repos:[entry]});
+    assert.equal(hit.module,dir);
+    assert.ok(hit.score>=90);
+  }
+});
+
+test('different repositories resolve concurrently, shared checkouts serialize and order is stable',async()=>{
+  const B=require('../lib/bbindex'), lookup=B.lookup;
+  B.lookup=({artifactId})=>[{project:'LIB',repo:artifactId.split('-')[0],score:100,why:'test'}];
+  let peak=0;
+  const active=new Set(), overlapping=[];
+  try {
+    const ids=['alpha-a','alpha-b','beta-c','gamma','delta','epsilon'];
+    const result=await require('../lib/passport').fetchLibraries(ids.map(artifactId=>({groupId:'com.acme',artifactId,version:'1'})),{
+      async fetchFirst(p,r){
+        if(active.has(r))overlapping.push(r);
+        active.add(r);peak=Math.max(peak,active.size);
+        await new Promise(resolve=>setTimeout(resolve,20));
+        active.delete(r);throw Error('offline');
+      },
+      async fetchRef(){throw Error('offline');}
+    });
+    assert.ok(peak>=2 && peak<=4);
+    assert.deepEqual(overlapping,[]);
+    assert.deepEqual(result.map(l=>l.artifactId),ids);
+    assert.ok(result.every(l=>l.error==='offline'));
+  }finally{B.lookup=lookup;}
+});
+
+test('cold module search pins a nested Gradle publication and warns about a missing sibling',async()=>{
+  const root=repos['PLAT/starter'], module='adapters/legacy/bridge';
+  fs.mkdirSync(path.join(root,module),{recursive:true});
+  fs.writeFileSync(path.join(root,module,'build.gradle.kts'),'group = "com.acme.libs"\nbase.archivesName.set("acme-payment-http")');
+  fs.writeFileSync(path.join(root,module,'Payment.java'),'class Payment { void submit(){} }');
+  git(root,'add','.');git(root,'commit','-qm','nested publication');git(root,'tag','v1.2.0');
+  const W=require('../lib/workspace'),{prepare}=require('../lib/workspace-analysis');
+  const ws=await W.open({project:'SHOP',repo:'orders-service',ref:'main',fresh:true,libraries:false,url:'file://'+repos['SHOP/orders-service'],git:gitImpl});
+  const pom=path.join(W.checkId(ws.id).path,'pom.xml');
+  fs.writeFileSync(pom,fs.readFileSync(pom,'utf8').replace('acme-web-starter','acme-payment-http').replace('acme-kafka-support','acme-missing-custom'));
+  W.reindex(ws.id,[]);
+  fs.unlinkSync(require('../lib/bbindex').FILE);
+  const partial=await prepare(ws.id,{git:gitImpl});
+  assert.equal(partial.libraryGraphComplete,false);
+  assert.match(partial.warnings.join(' '),/acme-missing-custom/);
+  assert.equal(partial.libraries.length,1);
+  const [pin]=W.checkId(ws.id).libs;
+  assert.equal(pin.module,module);
+  assert.equal(pin.sha,git(root,'rev-parse','v1.2.0'));
+  assert.ok(require('../lib/codeindex').load(pin.index).list.some(f=>f.path==='Payment.java'));
+  assert.deepEqual((await prepare(ws.id,{git:{}})).libraries,partial.libraries);
 });

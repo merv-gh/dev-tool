@@ -20,15 +20,22 @@ function start({ repos, noise = [], token = 'test-token', pageSize = 25 }) {
       const values = list.slice(start, start + limit).map(r => ({ slug: r.key.split('/')[1], name: r.key.split('/')[1], project: { key: r.key.split('/')[0] } }));
       return send(res, 200, { values, isLastPage: start + limit >= list.length, nextPageStart: start + limit });
     }
-    const m = u.pathname.match(/^\/rest\/api\/1\.0\/projects\/([^/]+)\/repos\/([^/]+)\/(browse|raw)(?:\/(.*))?$/);
+    const m = u.pathname.match(/^\/rest\/api\/1\.0\/projects\/([^/]+)\/repos\/([^/]+)\/(browse|raw|files)(?:\/(.*))?$/);
     if (!m) return send(res, 404, { errors: [{ message: 'not found' }] });
     const key = `${m[1]}/${m[2]}`, rel = decodeURIComponent(m[4] || '');
     const dir = repos[key];
     if (!dir) {
       const n = noise.find(r => r.key === key);
       if (!n) return send(res, 404, { errors: [{ message: 'no repo' }] });
+      if (m[3] === 'files') return send(res,200,{values:[],isLastPage:true});
       if (m[3] === 'raw') return send(res, 404, { errors: [{ message: 'no file' }] });
       return send(res, 200, { children: { values: (n.dirs || []).map(d => ({ path: { name: d }, type: 'DIRECTORY' })).concat((n.files || []).map(f => ({ path: { name: f }, type: 'FILE' }))), isLastPage: true } });
+    }
+    if (m[3] === 'files') {
+      const values=fs.readdirSync(dir,{recursive:true,withFileTypes:true})
+        .filter(f=>f.isFile()).map(f=>path.relative(dir,path.join(f.parentPath,f.name)).split(path.sep).join('/'))
+        .filter(f=>!f.startsWith('.git/'));
+      return send(res,200,{values,isLastPage:true});
     }
     const full = path.join(dir, rel);
     if (!full.startsWith(dir) || !fs.existsSync(full)) return send(res, 404, { errors: [{ message: 'no such path' }] });

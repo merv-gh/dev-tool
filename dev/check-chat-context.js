@@ -8,7 +8,7 @@ async function main(){
  const request=async(base,url,body)=>{const r=await fetch(base+url,{...(body!==undefined?{method:'POST',body:JSON.stringify(body)}:{}),headers:{'content-type':'application/json',...(base===dt&&story?{'x-dt-story':story}:{}),...(base===webui&&token?{authorization:'Bearer '+token}:{})},signal:AbortSignal.timeout(180000)});const text=await r.text();assert.ok(r.ok,`${url}: ${r.status} ${text.slice(0,500)}`);return text?JSON.parse(text):null;};
  try{
   assert.equal((await request(model,'/v1/models')).data[0].id,'context-fixture');
-  const recovery=process.env.CONTEXT_TEST_RECOVERY, generic=recovery==='generic', rejectAt=generic?0:recovery===undefined?undefined:Number(recovery);
+  const recovery=process.env.CONTEXT_TEST_RECOVERY, noUsage=recovery==='no-usage', generic=recovery==='generic'||noUsage, rejectAt=noUsage?5:generic?0:recovery===undefined?undefined:Number(recovery);
   await request(model,'/reset',{rejectAt,generic});
   const tools=await request(dt,'/api/tools?profile=context-fixture');assert.ok(tools.some(t=>t.name==='context_payload'),'Not the disposable source fixture');
   token=(await request(webui,'/api/v1/auths/signin',{email:'',password:''})).token;assert.ok(token);
@@ -18,9 +18,9 @@ async function main(){
   fs.writeFileSync(path.join(home,'config.json'),JSON.stringify({envs:{dev:{}},tools:{profiles:require('../demo/context-compaction/profile')},llm:{contextWindow:window,...(defaultPolicy?{}:{compactAt:threshold,contextReserve:Math.min(8192,Math.floor(window/4))}),compaction:true,compactionMode:mode,compactionModel:''}}));
   const setup=await require('../lib/webui').setup({base:webui,dtUrl:process.env.CONTEXT_TEST_DT_URL===dt?dt:'http://dt:4000',profile:'context-fixture',model:'context-fixture',key:token,log:()=>{}});
   const histories=[],messages={};let parent=null;
-  const noise=generic?1800:window<16000?40:200;
+  const noise=generic&&!noUsage?1800:window<16000?40:200;
   for(let i=0;i<6;i++){const id=crypto.randomUUID(),message={id,role:i%2?'assistant':'user',content:i===0?'CTX-17: do not push. Explore calculation evidence. '+('Synthetic earlier context. '.repeat(noise*2)):('Earlier calculation evidence '+i+'. ').repeat(noise),parentId:parent,childrenIds:[],...(i%2?{model:'context-fixture',done:true}:{})};if(parent)messages[parent].childrenIds=[id];messages[id]=message;histories.push(message);parent=id;}
-  if(generic)histories.at(-1).usage={prompt_tokens:Math.floor(window*.95),completion_tokens:10};
+  if(generic&&!noUsage)histories.at(-1).usage={prompt_tokens:Math.floor(window*.95),completion_tokens:10};
   const uid=crypto.randomUUID(),aid=crypto.randomUUID(),user={id:uid,role:'user',content:'Continue CTX-17. Use context_payload for steps 1 through 12, then report the sum. Do not push.',parentId:parent,childrenIds:[aid]},assistant={id:aid,role:'assistant',model:'context-fixture',content:'',parentId:uid,childrenIds:[],done:false};messages[parent].childrenIds=[uid];messages[uid]=user;messages[aid]=assistant;
   const chat=await request(webui,'/api/v1/chats/new',{chat:{title:'Context compaction regression · synthetic',models:['context-fixture'],history:{messages,currentId:aid},messages:[...histories,user,assistant],params:{}}});
   story=chat.id;const before=(await request(dt,'/api/tool/context_payload_count',{})).result;

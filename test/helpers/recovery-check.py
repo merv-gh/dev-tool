@@ -90,6 +90,12 @@ async def main():
     assert (await scenario(generic))[2]==1
     history["p"]["usage"]["prompt_tokens"]=20
     assert await scenario(generic)==(generic,1,0)
+    history["p"].pop("usage")
+    assert await scenario(generic)==(generic,1,0)
+    assert (await scenario(generic,after=True))[0].status_code==200
+    nested=NS(status_code=400,body=b'{"detail":{"error":{"message":"400: Invalid request."}}}')
+    assert (await scenario(nested,after=True))[0].status_code==200
+    assert await scenario(invalid,after=True)==(invalid,1,0)
     assert rejection(NS(status_code=400,body=b"This model's maximum context length is 8192 tokens"))=="overflow"
     print("verified")
 

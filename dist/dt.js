@@ -18271,7 +18271,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "2038d17cf375aea370ff4baabfb3a5f656e53c65296d566d41d9b74beccb529b",
+      sourceDigest: "85a7303b4e9ab89c9c2176c2d3955ff5bb16275625f95dfe61c4bd1bb4efa3af",
       machines: [
         {
           id: "IO.atomic-file",
@@ -29260,6 +29260,13 @@ var require_bbindex = __commonJS({
     var path3 = require("path");
     var { CACHE: CACHE2, readJson, writeJson, pool } = require_util2();
     var FILE = path3.join(CACHE2, "bitbucket", "_index.json");
+    var schema = 2;
+    var safeDir = (dir) => dir && dir.split("/").every((part) => /^[a-zA-Z0-9_.-]+$/.test(part) && ![".", ".."].includes(part));
+    function gradleIdentity(text) {
+      const clean = String(text || "").replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, "");
+      const literal = (key) => clean.match(new RegExp("(?:^|[\\s{;.])(?:" + key + `)\\s*(?:\\.set\\s*\\(|=|\\s)\\s*["']([A-Za-z0-9_.-]+)["']`, "m"))?.[1];
+      return { artifactId: literal("artifactId") || literal("archivesBaseName|archivesName|archiveBaseName"), groupId: literal("groupId|group") };
+    }
     var norm = (s) => String(s || "").toLowerCase().replace(/[-_.]/g, "");
     var own = (xml) => String(xml).replace(/<(parent|dependencies|dependencyManagement|build|profiles|reporting|modules)>[\s\S]*?<\/\1>/g, "");
     var tag = (xml, name) => {
@@ -29291,7 +29298,7 @@ var require_bbindex = __commonJS({
       const children = await call(() => atl.browse(r.project, r.repo));
       const files = children.filter((c) => c.type === "FILE").map((c) => c.name);
       const dirs = children.filter((c) => c.type === "DIRECTORY" && !c.name.startsWith(".")).map((c) => c.name);
-      const out2 = { project: r.project, repo: r.repo, root: files.filter((f) => /^(pom\.xml|build\.gradle(\.kts)?|settings\.gradle(\.kts)?|gradle\.properties|package\.json)$/.test(f)), dirs, modules: [] };
+      const out2 = { schema, project: r.project, repo: r.repo, root: files.filter((f) => /^(pom\.xml|build\.gradle(\.kts)?|settings\.gradle(\.kts)?|gradle\.properties|package\.json)$/.test(f)), dirs, modules: [] };
       let wanted = [];
       if (files.includes("pom.xml")) {
         const pom = await raw("pom.xml");
@@ -29305,10 +29312,43 @@ var require_bbindex = __commonJS({
         const text = await raw(settings) || "";
         const name = text.match(/rootProject\.name\s*=\s*["']([^"']+)["']/);
         if (name) out2.self = { ...out2.self || {}, artifactId: out2.self?.artifactId || name[1] };
-        for (const m of text.matchAll(/include\s*\(?([^\n)]*)/g)) for (const x of m[1].matchAll(/["']:?([^"']+)["']/g)) out2.modules.push({ dir: x[1].replace(/:/g, "/"), artifactId: x[1].split(":").pop(), build: "gradle" });
+        const clean = text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
+        const paths = /* @__PURE__ */ new Map();
+        for (const m of clean.matchAll(/project\s*\(\s*["']:?([^"']+)["']\s*\)\.projectDir\s*=\s*(?:file\(|(?:new\s+)?File\(\s*(?:rootDir|settingsDir)\s*,)\s*["']([^"']+)["']/g))
+          paths.set(m[1], m[2]);
+        for (const m of clean.matchAll(/\binclude\b\s*(?:\(([^)]*)\)|([^\n;]*))/g))
+          for (const x of (m[1] || m[2] || "").matchAll(/["']:?([^"']+)["']/g)) {
+            const dir = paths.get(x[1]) || x[1].replace(/:/g, "/");
+            if (safeDir(dir)) out2.modules.push({ dir, artifactId: x[1].split(":").pop(), build: "gradle" });
+          }
       }
-      if (!out2.root.length && dirs.length <= 30) wanted = dirs;
-      for (const dir of wanted.slice(0, 40)) {
+      const gradle = /^build\.gradle(?:\.kts)?$/;
+      const rootBuild = files.find((f) => gradle.test(f));
+      if (rootBuild) {
+        const id = gradleIdentity(await raw(rootBuild));
+        if (id.artifactId || id.groupId) out2.self = { ...out2.self, artifactId: id.artifactId || out2.self?.artifactId, groupId: id.groupId || out2.self?.groupId };
+      }
+      const builds = /* @__PURE__ */ new Map();
+      if (atl.files && (rootBuild || settings || !out2.root.length || wanted.length) && dirs.some((d) => !["src", "gradle", "build", "docs"].includes(d))) {
+        const tree = await call(() => atl.files(r.project, r.repo)).catch(() => []);
+        for (const file of tree) {
+          if (typeof file !== "string" || !gradle.test(path3.posix.basename(file))) continue;
+          const dir = path3.posix.dirname(file);
+          if (safeDir(dir) && !/(^|\/)(build|buildSrc|src|node_modules|\.gradle)(\/|$)/.test(dir)) builds.set(dir, file);
+        }
+      }
+      for (const m of out2.modules) if (!builds.has(m.dir)) builds.set(m.dir, null);
+      for (const [dir, file] of [...builds].slice(0, 100)) {
+        const text = file ? await raw(file) : await raw(dir + "/build.gradle") || await raw(dir + "/build.gradle.kts");
+        if (!text) continue;
+        const id = gradleIdentity(text);
+        const mod = out2.modules.find((m) => m.dir === dir);
+        const data = { dir, artifactId: id.artifactId || mod?.artifactId || path3.posix.basename(dir), groupId: id.groupId || out2.self?.groupId, build: "gradle" };
+        if (mod) Object.assign(mod, data);
+        else out2.modules.push(data);
+      }
+      if (!out2.root.length && dirs.length <= 30) wanted = dirs.filter((d) => !out2.modules.some((m) => m.dir === d));
+      for (const dir of wanted.filter(safeDir).slice(0, 40)) {
         const pom = await raw(`${dir}/pom.xml`);
         if (pom) out2.modules.push({ dir, artifactId: tag(pom, "artifactId"), groupId: tag(pom, "groupId") || parentGroup(pom), build: "maven" });
         else if (!out2.modules.some((m) => m.dir === dir)) out2.modules.push({ dir, artifactId: null, build: null });
@@ -29322,7 +29362,7 @@ var require_bbindex = __commonJS({
       const byKey = new Map(prev.repos.map((r) => [`${r.project}/${r.repo}`, r]));
       let all = await atl.repos("");
       if (only && only.length) all = all.filter((r) => only.some((o) => `${r.project}/${r.repo}`.toLowerCase().includes(String(o).toLowerCase())));
-      const fresh = (r) => r && !r.error && Date.now() - Date.parse(r.indexedAt) < maxAgeDays * 864e5;
+      const fresh = (r) => r && r.schema === schema && !r.error && Date.now() - Date.parse(r.indexedAt) < maxAgeDays * 864e5;
       const todo = all.filter((r) => force || !fresh(byKey.get(`${r.project}/${r.repo}`)));
       log(`bitbucket: ${all.length} repos, indexing ${todo.length}`);
       const wait = throttle(perSec || require_config().getPersonal().indexRatePerSec || 8);
@@ -29342,20 +29382,23 @@ var require_bbindex = __commonJS({
       log(`bitbucket: ${data.repos.length} repos in the index, ${data.repos.reduce((n, r) => n + (r.modules || []).length, 0)} modules${failed ? `, ${failed} failed` : ""}`);
       return { repos: data.repos.length, indexed: todo.length - failed, failed, modules: data.repos.reduce((n, r) => n + (r.modules || []).length, 0) };
     }
-    async function indexSome(repos, { atl = require_atlassian(), perSec } = {}) {
-      const wait = throttle(perSec || require_config().getPersonal().indexRatePerSec || 8);
+    async function indexSome(repos, { atl = require_atlassian(), perSec, shared = /* @__PURE__ */ new Map() } = {}) {
+      if (!shared.has("index:wait")) shared.set("index:wait", throttle(perSec || require_config().getPersonal().indexRatePerSec || 8));
+      const wait = shared.get("index:wait");
       const prev = load();
       const byKey = new Map(prev.repos.map((r) => [`${r.project}/${r.repo}`, r]));
       const out2 = [];
       for (const r of repos) {
         const k = `${r.project}/${r.repo}`;
         const have = byKey.get(k);
-        if (have && !have.error && Date.now() - Date.parse(have.indexedAt) < 7 * 864e5) {
+        if (have && have.schema === schema && !have.error && Date.now() - Date.parse(have.indexedAt) < 7 * 864e5) {
           out2.push(have);
           continue;
         }
+        const job = "index:repo:" + k;
+        if (!shared.has(job)) shared.set(job, indexRepo(r, atl, wait));
         try {
-          const x = await indexRepo(r, atl, wait);
+          const x = await shared.get(job);
           byKey.set(k, x);
           out2.push(x);
         } catch (e) {
@@ -29364,7 +29407,9 @@ var require_bbindex = __commonJS({
           out2.push(x);
         }
       }
-      writeJson(FILE, { builtAt: prev.builtAt, partial: !prev.builtAt || void 0, repos: [...byKey.values()].sort((a, b) => `${a.project}/${a.repo}`.localeCompare(`${b.project}/${b.repo}`)) });
+      const current = load(), merged = new Map(current.repos.map((r) => [r.project + "/" + r.repo, r]));
+      for (const r of out2) merged.set(r.project + "/" + r.repo, r);
+      writeJson(FILE, { builtAt: current.builtAt, partial: !current.builtAt || void 0, repos: [...merged.values()].sort((a, b) => `${a.project}/${a.repo}`.localeCompare(`${b.project}/${b.repo}`)) });
       return out2;
     }
     function lookup(dep, index = load()) {
@@ -29376,11 +29421,14 @@ var require_bbindex = __commonJS({
         const add = (score, module3, why, group) => out2.push({ project: r.project, repo: r.repo, module: module3 || null, score: score + g(group), why });
         for (const m of r.modules || []) {
           if (m.artifactId === a) add(100, m.dir, `module ${m.dir} declares ${a}`, m.groupId || r.self?.groupId);
-          else if (m.dir === a || norm(m.dir.split("/").pop()) === na) add(85, m.dir, `folder ${m.dir}`, m.groupId || r.self?.groupId);
+          else if (na && norm(m.artifactId) === na) add(92, m.dir, "normalized artifact " + m.artifactId, m.groupId || r.self?.groupId);
+          else if (na && norm(r.repo + "-" + m.dir.replaceAll("/", "-")) === na) add(82, m.dir, "nested folder " + m.dir, r.self?.groupId);
+          else if ((!m.artifactId || m.artifactId === path3.posix.basename(m.dir)) && (m.dir === a || norm(m.dir.split("/").pop()) === na)) add(85, m.dir, `folder ${m.dir}`, m.groupId || r.self?.groupId);
         }
         if (r.self?.artifactId === a) add(95, null, `${r.repo} is ${a}`, r.self.groupId);
         if (r.repo === a || norm(r.repo) === na) add(90, null, "same name", r.self?.groupId);
         for (const d of r.dirs || []) {
+          if (r.modules?.some((m) => m.dir === d && m.artifactId && m.artifactId !== d && m.artifactId !== a)) continue;
           if (d === a) add(80, d, `folder ${d}`, r.self?.groupId);
           else if (a === `${r.repo}-${d}`) add(82, d, `folder ${d} of ${r.repo}`, r.self?.groupId);
           else if (d.length >= 3 && a.endsWith(`-${d}`) && !(r.modules || []).some((m) => m.dir === d && m.artifactId && m.artifactId !== a)) add(50, d, `folder ${d} (${a} without its prefix)`, r.self?.groupId);
@@ -29399,7 +29447,7 @@ var require_bbindex = __commonJS({
         return `repo ${r.project}/${r.repo}${r.self?.artifactId ? ` ${r.self.groupId || ""}:${r.self.artifactId}` : ""}: ${mods.length ? `modules ${mods.join(", ")}; ` : ""}dirs ${(r.dirs || []).join(", ")}`;
       });
     }
-    module2.exports = { build, throttle, indexSome, lookup, load, catalogLines, indexRepo, FILE };
+    module2.exports = { schema, gradleIdentity, build, throttle, indexSome, lookup, load, catalogLines, indexRepo, FILE };
   }
 });
 
@@ -68755,15 +68803,21 @@ var require_workspace_analysis = __commonJS({
     var E = require_execution();
     var P = require_passport();
     var dependency = (d) => [d.groupId, d.artifactId, d.version].join(":");
-    function valid(deps, libs) {
-      const wanted = new Set(deps.map(dependency)), seen = /* @__PURE__ */ new Set();
-      for (const l of libs) {
-        const idx = l.index && CI.load(l.index);
-        if (!idx?.immutable || !l.version || l.exactVersion !== true || l.found?.includes("(also ") || l.error || idx.sha !== l.sha || !fs3.existsSync(idx.root) || !["graph.json", "tri.bin"].every((f) => fs3.existsSync(path3.join(idx.dir, f)))) return false;
-        seen.add(dependency(l));
-        for (const d of l.internal || []) wanted.add(dependency(d));
+    function closure(deps, libs) {
+      const available = new Map(libs.map((l) => [dependency(l), l]));
+      const wanted = new Map(deps.map((d) => [dependency(d), d]));
+      const pins = [], warnings = [];
+      for (const key of wanted.keys()) {
+        const l = available.get(key), idx = l?.index && CI.load(l.index);
+        const reason = !l ? "not resolved within dependency limit" : l.error ? "repository or source unavailable" : l.found?.includes("(also ") ? "ambiguous repository or module" : !l.version || l.exactVersion !== true ? "version not verified" : !idx?.immutable || idx.sha !== l.sha || !fs3.existsSync(idx.root) || !["graph.json", "tri.bin"].every((f) => fs3.existsSync(path3.join(idx.dir, f))) ? "source index missing" : null;
+        if (reason) {
+          warnings.push(key.slice(0, 200) + " \u2014 " + reason);
+          continue;
+        }
+        pins.push(l);
+        for (const sub of l.internal || []) wanted.set(dependency(sub), sub);
       }
-      return wanted.size === seen.size && [...wanted].every((k) => seen.has(k));
+      return { pins, warnings };
     }
     async function settle(result) {
       let done = result;
@@ -68799,22 +68853,33 @@ var require_workspace_analysis = __commonJS({
         const m = W.checkId(id), start = W.reindex(id).sourceDigest;
         const deps = P.extractSource(m.path).dependencies.internal;
         let libs = m.libs || [];
-        if (!valid(deps, libs)) {
+        let graph = closure(deps, libs);
+        if (graph.warnings.length || graph.pins.length !== libs.length) {
           if (deps.length) {
             require_access().checkTool("code_index");
             if (!require_tools().enabled(require_config().getTools())({ name: "code_index", group: "code" })) throw Error("code_index disabled");
-            libs = await P.fetchLibraries(deps, git, { log });
-            if (libs.some((l) => l.error?.includes("no Bitbucket repo declares")) && !require_bbindex().load().builtAt) {
-              log("Build missing Bitbucket module index for unresolved internal dependencies");
-              await settle(await require_tools().call("catalog_sync", { what: "bitbucket" }, { source: "workspace-analysis" }));
-              libs = await P.fetchLibraries(deps, git, { log });
+            libs = await P.fetchLibraries(deps, git, { log, resolved: graph.pins });
+            const B = require_bbindex(), catalog = B.load();
+            if (libs.some((l) => l.error?.includes("no Bitbucket repo declares")) && (!catalog.builtAt || catalog.repos.some((r) => !r.error && r.schema !== B.schema))) {
+              log("Refresh missing Bitbucket module declarations for unresolved internal dependencies");
+              try {
+                await settle(await require_tools().call("catalog_sync", { what: "bitbucket" }, { source: "workspace-analysis" }));
+                libs = await P.fetchLibraries(deps, git, { log, resolved: closure(deps, libs).pins });
+              } catch (e) {
+                E.check();
+                log("Library catalog unavailable. Continuing with verified dependencies.");
+              }
             }
             E.check();
-            if (!valid(deps, libs)) throw Error("Incomplete library graph. Verify exact tags, transitive versions and repository access for " + [...deps, ...libs].map(dependency).join(", "));
           } else libs = [];
           if (W.reindex(id).sourceDigest !== start) throw Error("Checkout changed during library preparation");
+          graph = closure(deps, libs);
+          libs = graph.pins;
           W.reindex(id, libs.map(({ groupId, artifactId, version, repo, module: module3, ref, index, sha, exactVersion, internal }) => ({ groupId, artifactId, version, repo, module: module3, ref, index, sha, exactVersion, internal })));
         }
+        const warnings = graph.warnings.slice(0, 12);
+        if (graph.warnings.length > 12) warnings.push(graph.warnings.length - 12 + " more unresolved dependencies");
+        if (warnings.length) log("Partial library graph. " + warnings.join("; "));
         const snapshots = W.keys(id).map((k) => CI.load(k));
         for (const i of snapshots) if (!i?.impact_()?.preciseEdges) throw Error("Missing or obsolete source graph. Rebuild code_index.");
         const java = snapshots.filter((s) => s.list.some((f) => f.path.endsWith(".java")));
@@ -68822,7 +68887,7 @@ var require_workspace_analysis = __commonJS({
         const revisionSet = joern || configured && java.length ? await semantic(id, java) : null;
         E.check();
         if (W.reindex(id).sourceDigest !== start) throw Error("Checkout changed during graph preparation");
-        return { sourceDigest: start, libraries: libs.map((l) => l.index), revisionSet, joern: revisionSet ? "ready" : "not configured or no Java" };
+        return { sourceDigest: start, libraryGraphComplete: !warnings.length, warnings, libraries: libs.map((l) => l.index), revisionSet, joern: revisionSet ? "ready" : "not configured or no Java" };
       });
     }
     module2.exports = { prepare, settle };
@@ -71559,27 +71624,30 @@ var require_passport = __commonJS({
       const mapped = mappedRepo(dep);
       if (mapped) return mapped;
       const hits = require_bbindex().lookup(dep);
-      if (hits.length && hits[0].score >= 50) {
-        const h = hits[0];
-        const close = hits.filter((x) => x.score === h.score && (x.project !== h.project || x.repo !== h.repo));
-        return { project: h.project, repo: h.repo, module: h.module, via: `bitbucket index: ${h.why}${close.length ? ` (also ${close.slice(0, 3).map((x) => `${x.project}/${x.repo}${x.module ? "/" + x.module : ""}`).join(", ")}; map one in passports.libraryRepos)` : ""}` };
-      }
+      const pick = (hits2) => {
+        const h = hits2[0];
+        const close = hits2.slice(1).filter((x) => x.score === h.score);
+        const alternatives = close.slice(0, 3).map((x) => [x.project, x.repo, x.module].filter(Boolean).join("/"));
+        const ambiguity = alternatives.length ? " (also " + alternatives.join(", ") + "; map one in passports.libraryRepos)" : "";
+        return { project: h.project, repo: h.repo, module: h.module, via: "bitbucket index: " + h.why + ambiguity };
+      };
+      if (hits[0]?.score >= 80) return pick(hits);
       const atl = require_atlassian();
       const norm = (x) => x.toLowerCase().replace(/[-_.]/g, "");
       const tried = [];
       const seen = /* @__PURE__ */ new Map();
       for (const name of libraryRepoNames(dep)) {
-        if (!searches.has(name)) searches.set(name, await bb(() => atl.repos(name)));
+        if (!searches.has(name)) searches.set(name, bb(() => atl.repos(name)));
         tried.push(name);
-        const found = searches.get(name);
+        const found = await searches.get(name);
         for (const r of [...found.filter((x) => x.repo === name || norm(x.repo) === norm(name)), ...found]) if (!seen.has(`${r.project}/${r.repo}`)) seen.set(`${r.project}/${r.repo}`, r);
       }
       const cand = [...seen.values()].slice(0, 10);
       if (cand.length) {
         const B = require_bbindex();
-        const entries = await require_trace4().step("verify library repos", () => B.indexSome(cand), `${dep.artifactId}: ${cand.map((c) => `${c.project}/${c.repo}`).join(", ")}`);
+        const entries = await require_trace4().step("verify library repos", () => B.indexSome(cand, { shared: searches }), `${dep.artifactId}: ${cand.map((c) => `${c.project}/${c.repo}`).join(", ")}`);
         const ok = B.lookup(dep, { repos: entries }).filter((h) => h.score >= 80);
-        if (ok.length) return { project: ok[0].project, repo: ok[0].repo, module: ok[0].module, via: `checked on Bitbucket: ${ok[0].why}` };
+        if (ok.length) return pick(ok);
         const failed = entries.filter((e) => e.error);
         if (failed.length === entries.length) {
           const err2 = new Error(`no verified Bitbucket repo for ${dep.artifactId}: the candidates (${cand.map((c) => `${c.project}/${c.repo}`).join(", ")}) could not be looked at (${failed[0].error.slice(0, 160)}). Map it in config.json: passports.libraryRepos { "${dep.artifactId}": "PROJECT/repo[/module]" }`);
@@ -71612,8 +71680,7 @@ var require_passport = __commonJS({
         const gradle = ["build.gradle", "build.gradle.kts"].find((n) => names.has(n));
         if (gradle) {
           const text = fs3.readFileSync(path3.join(dir, gradle), "utf8");
-          const named = text.match(/archivesBaseName\s*=\s*["']([^"']+)["']|archivesName(?:\.set\()?\s*[=(]?\s*["']([^"']+)["']/);
-          if (named && (named[1] || named[2]) === artifactId) hits.push({ dir: rel, score: 3 });
+          if (require_bbindex().gradleIdentity(text).artifactId === artifactId) hits.push({ dir: rel, score: 3 });
           else if (rel && path3.basename(dir) === artifactId) hits.push({ dir: rel, score: 2 });
           else if (rel && short && path3.basename(dir) === short) hits.push({ dir: rel, score: 1 });
         }
@@ -71738,6 +71805,15 @@ var require_passport = __commonJS({
       } catch (e) {
         return { ...dep, error: e.message, candidates: e.candidates || [] };
       }
+      const key = "checkout:" + repo.project + "/" + repo.repo;
+      const previous = searches.get(key) || Promise.resolve();
+      const next = previous.then(() => readLibrary(dep, repo, git, searches));
+      searches.set(key, next.catch(() => {
+      }));
+      return next;
+    }
+    async function readLibrary(dep, repo, git, searches) {
+      require_execution().check();
       const v = dep.version && !/\$/.test(dep.version) ? dep.version : null;
       const names = v ? [`v${v}`, v, `${dep.artifactId}-${v}`, `${repo.repo}-${v}`, `release/${v}`, `release-${v}`] : [];
       await limit.take("bitbucket");
@@ -71802,6 +71878,7 @@ var require_passport = __commonJS({
       if (v && !resolution.exact && !notes.length) notes.push(`Version ${v} unavailable; used the latest default branch`);
       for (const note of notes) T.note(`${dep.artifactId}: ${note}`);
       const hinted = repo.module && fs3.existsSync(path3.join(info.path, repo.module)) ? repo.module : null;
+      if (repo.module && !hinted) throw Error("Module " + repo.module + " missing at " + info.ref);
       const mod = hinted || findModule(info.path, dep.artifactId, repo.repo);
       if (!mod && repo.repo !== dep.artifactId) notes.push(`no module declaring ${dep.artifactId} found in ${repo.repo}: read the whole repo`);
       if (dep.version && /\$/.test(dep.version)) notes.push(`version ${dep.version} could not be resolved: used the default branch`);
@@ -71832,26 +71909,38 @@ var require_passport = __commonJS({
       };
     }
     async function fetchLibraries(internal, git = require_git(), { log = () => {
-    } } = {}) {
+    }, resolved = [] } = {}) {
+      const coordinate = (d) => [d.groupId, d.artifactId, d.version].join(":");
+      const verified = new Map(resolved.map((l) => [coordinate(l), l]));
       const libs = [];
       const queue = [...internal];
       const seen = /* @__PURE__ */ new Set();
       const searches = /* @__PURE__ */ new Map();
-      while (queue.length && libs.length < MAX_LIBS) {
-        require_execution().check();
-        const d = queue.shift();
-        const k = `${d.groupId}:${d.artifactId}`;
-        if (seen.has(k)) continue;
-        seen.add(k);
+      const E = require_execution(), T = require_trace4();
+      const resolve2 = async (d) => {
+        E.check();
+        if (verified.has(coordinate(d))) return verified.get(coordinate(d));
         log(`Library ${d.artifactId}@${d.version || "?"}: resolving and fetching`);
         try {
-          const lib = await require_trace4().step(`library ${d.artifactId}`, () => fetchLibrary(d, git, searches), d.version || "");
-          libs.push(lib);
-          log(`Library ${d.artifactId}: ${lib.error ? lib.error : lib.exactVersion ? "resolved " + lib.ref : "latest default branch; requested version not verified"}`);
-          for (const sub of lib.internal || []) queue.push({ ...sub, via: d.artifactId });
+          return await T.step(`library ${d.artifactId}`, () => fetchLibrary(d, git, searches), d.version || "");
         } catch (e) {
-          require_execution().check();
-          libs.push({ ...d, error: e.message });
+          E.check();
+          return { ...d, error: e.message };
+        }
+      };
+      while (queue.length && libs.length < MAX_LIBS) {
+        const batch = [];
+        while (queue.length && batch.length < 4 && libs.length + batch.length < MAX_LIBS) {
+          const d = queue.shift(), key = coordinate(d);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          batch.push(d);
+        }
+        for (const lib of await Promise.all(batch.map(resolve2))) {
+          E.check();
+          libs.push(lib);
+          log(`Library ${lib.artifactId}: ${lib.error || (lib.exactVersion ? "resolved " + lib.ref : "latest default branch; requested version not verified")}`);
+          for (const sub of lib.internal || []) queue.push({ ...sub, via: lib.artifactId });
         }
       }
       return libs;
@@ -78318,6 +78407,7 @@ var require_service_boundaries = __commonJS({
         inventorySize: snapshot.rows.length,
         staticOnly: true,
         scope: "Indexed sites including possible library effects. Verify reachability with change_investigate.",
+        warnings: analysis?.warnings || [],
         gaps: snapshot.gaps,
         compare: a.compare,
         total: rows.length,
@@ -78451,10 +78541,10 @@ var require_change_investigate = __commonJS({
         throw Error("Choose a workspace or one exact indexed repository");
       const file = !sink && !workspace ? target : null;
       if (!file && ![target, sink].every((x) => /^[\w$]+$/.test(x))) throw Error("Use entry and sink method names without signatures");
-      let revisionSet, sourceDigest, revision;
+      let revisionSet, sourceDigest, revision, warnings = [];
       if (workspace) {
         if (sha) throw Error("Use an indexed repository to pin a commit, or omit sha for checkout contents");
-        ({ revisionSet, sourceDigest } = await preparation.prepare(workspace, { joern: true, log }));
+        ({ revisionSet, sourceDigest, warnings } = await preparation.prepare(workspace, { joern: true, log }));
       } else {
         if (!CI.select(key).includes(key)) throw Error("Use an exact repository index key");
         const index = CI.load(key);
@@ -78518,6 +78608,7 @@ var require_change_investigate = __commonJS({
         paths,
         staticOnly: true,
         gaps,
+        warnings,
         next: "For each path, all listed guards must have the shown truth values to reach the sink. Check equality and both sides of each boundary with tests. Static paths do not establish feasibility."
       };
     }
@@ -87261,7 +87352,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "2038d17cf375aea370ff4baabfb3a5f656e53c65296d566d41d9b74beccb529b";
+      if (true) return "85a7303b4e9ab89c9c2176c2d3955ff5bb16275625f95dfe61c4bd1bb4efa3af";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
