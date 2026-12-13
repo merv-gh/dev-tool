@@ -41,3 +41,13 @@ test('behavior proof requires all concrete observations, explicit negatives and 
   for(const cases of [contract.cases.slice(2),contract.cases.slice(0,2)])
     assert.throws(()=>check(observations(),{...contract,cases}),/positive and explicit negative/);
 });
+
+test('identical Kafka bytes do not conceal a changed registry schema under a reused ID',()=>{
+  const expected=structuredClone(contract);
+  expected.cases[2].schemas={'orders.audit-value':[{id:1,version:1,schema:'"string"'}]};
+  const actual=observations();
+  actual.cases[2].schemas=structuredClone(expected.cases[2].schemas);
+  assert.equal(check(actual,expected).ok,true);
+  actual.cases[2].schemas['orders.audit-value'][0].schema='"bytes"';
+  assert.throws(()=>check(actual,expected),/Schema registry mismatch/);
+});

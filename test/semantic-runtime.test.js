@@ -17,7 +17,7 @@ if(args.includes('--script')){
  const out=get('out');
  if(get('enrichedPath')){
   fs.copyFileSync(get('cpgPath'),get('enrichedPath'));
-  fs.writeFileSync(out,[{type:'meta',protocol:'dt.semantic.projection/v1',version:1,language:'JAVASRC',overlays:['ossdataflow'],capabilities:{calls:true,dataFlow:true}},{type:'symbol',id:'1',kind:'method',name:'create',fullName:'Orders.create:java.lang.String(java.lang.String)',signature:'java.lang.String(java.lang.String)',file:'Orders.java',line:1,endLine:5,parameters:[{id:'2',name:'id',type:'java.lang.String',index:1}],returnId:'3'},{type:'summary',counts:{symbol:1},truncated:false,gaps:[]}].map(JSON.stringify).join('\\n')+'\\n');
+  fs.writeFileSync(out,[{type:'meta',protocol:'dt.semantic.projection/v1',version:1,language:'JAVASRC',overlays:['ossdataflow'],capabilities:{calls:true,dataFlow:true}},{type:'symbol',id:'1',kind:'method',name:'create',fullName:'Orders.create:java.lang.String(java.lang.String)',signature:'java.lang.String(java.lang.String)',file:'Orders.java',line:1,endLine:5,parameters:[{id:'2',name:'id',type:'java.lang.String',index:1}],returnId:'3'},{type:'port',id:'out',portType:'kafka-produce',method:'1',file:'Orders.java',line:3,boundary:{topic:'joern.orders'}},{type:'summary',counts:{symbol:1,port:1},truncated:false,gaps:[]}].map(JSON.stringify).join('\\n')+'\\n');
  }else fs.writeFileSync(out,JSON.stringify({type:'summary',truncated:false,gaps:[]})+'\\n');
 }else{
  const out=args[args.indexOf('--output')+1],source=args.find(a=>!a.startsWith('-')&&fs.existsSync(a)&&fs.statSync(a).isDirectory());
@@ -148,6 +148,12 @@ test('workspace discovery joins a cold semantic parse and rejects a failed repla
   assert.equal(final.analysis.joern,'ready');
   assert.equal(final.analysis.sourceDigest,W.index(id).sourceDigest);
   assert.ok(final.analysis.revisionSet);
+  const boundaries={workspace:id,joern:true};
+  let result=await T.call('service_boundaries',boundaries);
+  while(result.state==='running')result=await T.call('service_boundaries',{...boundaries,job:result.job});
+  assert.equal(result.state,'done',result.error);
+  assert.equal(result.revisionSet,final.analysis.revisionSet);
+  assert.ok(result.items.some(r=>r.source==='joern'&&r.target==='joern.orders'),JSON.stringify(result));
   W.write(id,'Orders.java',{content:'// FAIL_PARSE\nclass Orders { public void create() {} }'});
   await assert.rejects(require('../lib/workspace-analysis').prepare(id,{joern:true}),/failed|parse|Joern|exit/i);
 });

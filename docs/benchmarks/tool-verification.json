@@ -1,6 +1,6 @@
 {
   "protocol": "dt.release-inventory/v1",
-  "sourceDigest": "08bb9e5115a5fd9dd2b5eb4248f0d1bd44d69932949c8db13cb42b0703a272e5",
+  "sourceDigest": "2add2ae891476877b70d8d725b445d4c93db548ac3a74f5daa0b23e4c0ca2fd0",
   "tools": [
     {
       "name": "find",
@@ -550,6 +550,7 @@
         "test/scripts.test.js",
         "test/semantic-runtime.test.js",
         "test/server.test.js",
+        "test/service-boundaries.test.js",
         "test/service-map.test.js",
         "test/units.test.js"
       ],
@@ -773,6 +774,7 @@
         "test/workflows.test.js"
       ],
       "integrationReferences": [
+        "test/automatic-reactor.live.test.js",
         "test/diagrams.live.test.js",
         "test/flows.live.test.js",
         "test/grafana.live.test.js",
@@ -838,6 +840,7 @@
         "test/workspace-publication.test.js"
       ],
       "integrationReferences": [
+        "test/boundaries-qwen.live.test.js",
         "test/reproduction.live.test.js",
         "test/template.live.test.js"
       ]
@@ -1117,6 +1120,41 @@
       "integrationReferences": []
     },
     {
+      "name": "service_boundaries",
+      "group": "code",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/boundaries-qwen.live.test.js",
+        "test/semantic-runtime.test.js",
+        "test/service-boundaries.test.js"
+      ],
+      "integrationReferences": [
+        "test/boundaries-qwen.live.test.js"
+      ]
+    },
+    {
+      "name": "change_investigate",
+      "group": "code",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/change-effects.test.js",
+        "test/developer-workflow.test.js",
+        "test/flows.test.js",
+        "test/impact-readiness.test.js",
+        "test/semantic-runtime.test.js",
+        "test/task-harness.test.js",
+        "test/webui-context.test.js",
+        "test/workspace.live.test.js"
+      ],
+      "integrationReferences": [
+        "test/workspace.live.test.js"
+      ]
+    },
+    {
       "name": "impact",
       "group": "code",
       "origin": "built-in",
@@ -1160,6 +1198,18 @@
       ]
     },
     {
+      "name": "workspace_resume",
+      "group": "code",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/developer-workflow.test.js",
+        "test/webui-context.test.js"
+      ],
+      "integrationReferences": []
+    },
+    {
       "name": "workspace_list",
       "group": "code",
       "origin": "built-in",
@@ -1179,11 +1229,13 @@
       "resultContract": false,
       "referenceTests": [
         "test/code-search-fallback.test.js",
+        "test/developer-workflow.test.js",
         "test/global-context.test.js",
         "test/person-mutations.test.js",
         "test/task-model-evaluation.test.js",
         "test/test-leases-model.test.js",
         "test/tool-output.test.js",
+        "test/webui-context.test.js",
         "test/workbench.test.js",
         "test/workflows.test.js",
         "test/workspace-retention.test.js"
@@ -1198,6 +1250,8 @@
       "resultContract": false,
       "referenceTests": [
         "test/code-search-fallback.test.js",
+        "test/developer-workflow-ui.test.js",
+        "test/developer-workflow.test.js",
         "test/evaluation-evidence.test.js",
         "test/files-delete.test.js",
         "test/flows.live.test.js",
@@ -1207,6 +1261,7 @@
         "test/task-model-evaluation.test.js",
         "test/test-leases-model.test.js",
         "test/testdata.live.test.js",
+        "test/webui-context.test.js",
         "test/workbench-explorer-ui.test.js",
         "test/workflows.test.js",
         "test/workspace-retention.test.js",
@@ -1362,7 +1417,10 @@
       "inputSchema": true,
       "resultContract": false,
       "referenceTests": [
+        "test/automatic-behavior.live.test.js",
+        "test/automatic-reactor.live.test.js",
         "test/call-outcome.test.js",
+        "test/developer-workflow.test.js",
         "test/evaluation-evidence.test.js",
         "test/fastrun.live.test.js",
         "test/fixture-runtime-bridge.test.js",
@@ -1373,25 +1431,31 @@
         "test/reproduction.live.test.js",
         "test/request-events-ui.test.js",
         "test/runner.live.test.js",
+        "test/spring-effects.live.test.js",
         "test/state-store.test.js",
         "test/target-secrets.test.js",
+        "test/task-harness.test.js",
         "test/task-model-evaluation.test.js",
         "test/task-results.test.js",
         "test/test-leases-model.test.js",
         "test/testdata.live.test.js",
         "test/tool-contracts.test.js",
         "test/tool-output.test.js",
+        "test/webui-context.test.js",
         "test/workbench-explorer-ui.test.js",
         "test/workbench-explorer.test.js",
         "test/workflows.test.js",
         "test/workspace.live.test.js"
       ],
       "integrationReferences": [
+        "test/automatic-behavior.live.test.js",
+        "test/automatic-reactor.live.test.js",
         "test/fastrun.live.test.js",
         "test/flows.live.test.js",
         "test/gradle.live.test.js",
         "test/reproduction.live.test.js",
         "test/runner.live.test.js",
+        "test/spring-effects.live.test.js",
         "test/testdata.live.test.js",
         "test/workspace.live.test.js"
       ]
@@ -2392,7 +2456,10 @@
       "origin": "built-in",
       "inputSchema": true,
       "resultContract": false,
-      "referenceTests": [],
+      "referenceTests": [
+        "test/developer-workflow-ui.test.js",
+        "test/developer-workflow.test.js"
+      ],
       "integrationReferences": []
     },
     {
@@ -2413,6 +2480,8 @@
       "inputSchema": true,
       "resultContract": false,
       "referenceTests": [
+        "test/developer-workflow-ui.test.js",
+        "test/developer-workflow.test.js",
         "test/global-context.test.js"
       ],
       "integrationReferences": []
@@ -2446,6 +2515,8 @@
       "inputSchema": true,
       "resultContract": false,
       "referenceTests": [
+        "test/developer-workflow-ui.test.js",
+        "test/developer-workflow.test.js",
         "test/global-context.test.js",
         "test/workspace-program.test.js"
       ],
@@ -3499,6 +3570,7 @@
       "resultContract": false,
       "referenceTests": [
         "test/ci-iteration.test.js",
+        "test/developer-workflow.test.js",
         "test/files-delete.test.js",
         "test/investigations.test.js",
         "test/model-discovery-eval.test.js",
@@ -3542,6 +3614,7 @@
         "test/call-outcome.test.js",
         "test/code.test.js",
         "test/context.test.js",
+        "test/developer-workflow.test.js",
         "test/fixture-runtime-bridge.test.js",
         "test/model-discovery-eval.test.js",
         "test/node-targets.test.js",
@@ -4094,10 +4167,18 @@
       "inputSchema": true,
       "resultContract": false,
       "referenceTests": [
+        "test/automatic-behavior.live.test.js",
+        "test/automatic-reactor.live.test.js",
+        "test/boundaries-qwen.live.test.js",
         "test/scenario-runtime.test.js",
-        "test/tool-contracts.test.js"
+        "test/tool-contracts.test.js",
+        "test/webui-context.test.js"
       ],
-      "integrationReferences": []
+      "integrationReferences": [
+        "test/automatic-behavior.live.test.js",
+        "test/automatic-reactor.live.test.js",
+        "test/boundaries-qwen.live.test.js"
+      ]
     },
     {
       "name": "api_instances_refresh",

@@ -35,6 +35,34 @@ public class DtBehaviorTest {
     Consumer<byte[],byte[]> reader;
     JsonNode plan;
     String loopback;
+    RestTemplate localRest;
+    org.springframework.context.ConfigurableApplicationContext application;
+    final String scope="dt-"+UUID.randomUUID();
+    final String registry="mock://"+scope;
+
+    // Confluent provides the same registry client interface for mock:// URLs.
+    // IDs can be identical in two fresh registries with different schemas.
+    void schemas(ObjectNode item) throws Exception {
+        Class<?> mock;
+        try { mock=Class.forName("io.confluent.kafka.schemaregistry.testutil.MockSchemaRegistry"); }
+        catch(ClassNotFoundException missing){return;}
+        Object client=mock.getMethod("getClientForScope",String.class).invoke(null,scope);
+        var subjects=(Collection<?>)client.getClass().getMethod("getAllSubjects").invoke(client);
+        ObjectNode inventory=item.putObject("schemas");
+        for(Object name:subjects){
+            String subject=(String)name;
+            var versions=(Collection<?>)client.getClass().getMethod("getAllVersions",String.class).invoke(client,subject);
+            ArrayNode stored=inventory.putArray(subject);
+            for(Object version:versions){
+                var schema=client.getClass().getMethod("getSchemaMetadata",String.class,int.class).invoke(client,subject,version);
+                stored.add(json.valueToTree(schema));
+            }
+        }
+        if(subjects.isEmpty()&&settings.values().stream().anyMatch(v->v.toString().startsWith("io.confluent.kafka.serializers."))&&
+           topics.stream().anyMatch(t->!item.get("effects").get("kafka "+t).isEmpty()))
+            throw new IllegalStateException("Missing registry evidence");
+    }
+
 
     @EnableAspectJAutoProxy(proxyTargetClass=true)
     static class Proxies {}
@@ -165,12 +193,13 @@ public class DtBehaviorTest {
         plan=spec.startsWith("{")?json.readTree(spec):json.readTree(Path.of(spec).toFile());
         plan.get("settings").fields().forEachRemaining(e->settings.put(e.getKey(),e.getValue().asText()));
         ObjectNode report=json.createObjectNode().put("version",1).put("nonce",System.getenv("DT_EFFECT_NONCE"));
-        ArrayNode cases=report.putArray("cases");
+        ArrayNode cases=report.putArray("cases"), timings=report.putArray("timings");
+        boolean boot=plan.hasNonNull("application");
         SingleConnectionDataSource source=null;
         EmbeddedKafkaKraftBroker broker=null;
         DefaultKafkaProducerFactory<Object,Object> factory=null;
         try {
-            if(plan.get("tables").size()>0){
+            if(!boot&&plan.get("tables").size()>0){
                 source=new SingleConnectionDataSource(System.getenv("DT_PROBE_JDBC"),System.getenv("DT_PROBE_USER"),System.getenv("DT_PROBE_PASSWORD"),true);
                 db=new JdbcTemplate(source);
                 singleton("jdbcTemplate",db);
@@ -202,6 +231,7 @@ public class DtBehaviorTest {
                         return local;
                     }
                 });
+                localRest=rest;
                 singleton("restTemplate",rest);
             }
             for(JsonNode topic:plan.get("topics"))topics.add(topic.asText());
@@ -218,6 +248,7 @@ public class DtBehaviorTest {
                     String prefix="spring.kafka.producer.properties.";
                     if(key.startsWith(prefix+"spring.json."))producer.put(key.substring(prefix.length()),value);
                 });
+                producer.put("schema.registry.url",registry);
                 producer.put("max.block.ms",5000);
                 factory=new DefaultKafkaProducerFactory<>(producer);
                 var consumer=KafkaTestUtils.consumerProps("dt-probe","false",broker);
@@ -229,14 +260,33 @@ public class DtBehaviorTest {
                 singleton("kafkaTemplate",kafka);
                 singleton("producerFactory",factory);
             }
-            configure();
+            if(!boot)configure();
             for(JsonNode target:plan.get("entries")){
                 Class<?> type=Class.forName(target.get("type").asText());
-                Object instance=context.getBean(type);
+
                 Method method=Arrays.stream(type.getDeclaredMethods()).filter(m->m.getName().equals(target.get("method").asText())&&!m.isSynthetic()).reduce((a,b)->{throw new IllegalStateException("Overload");}).orElseThrow();
                 if(!Modifier.isPublic(method.getModifiers())||Modifier.isStatic(method.getModifiers()))throw new IllegalStateException("Expected public instance method");
                 for(boolean valid:new boolean[]{true,false}){
-                    reset();
+                    ObjectNode timing=timings.addObject();
+                    long start=System.nanoTime();
+                    if(boot){
+                        var launch=Class.forName("dtprobe.DtBoot").getDeclaredMethod("start",String.class,JsonNode.class,String.class,String.class,RestTemplate.class);
+                        JsonNode database=plan.get("databases").get(cases.size());
+                        application=(org.springframework.context.ConfigurableApplicationContext)launch.invoke(null,plan.get("application").asText(),
+                            database,broker==null?"127.0.0.1:1":broker.getBrokersAsString(),registry,localRest);
+                        if(plan.get("tables").size()>0){
+                            db=application.getBean(JdbcTemplate.class);
+                            String actual=db.queryForObject("select current_database()",String.class);
+                            if(!database.get("database").asText().equals(actual))throw new IllegalStateException("Wrong scratch database");
+                            for(JsonNode sql:plan.get("capture"))db.execute(sql.asText());
+                        }
+                        if(broker!=null)kafka=application.getBean(KafkaTemplate.class);
+                        timing.put("flyway",application.containsBean("flyway"));
+                        timing.put("liquibase",application.containsBean("liquibase"));
+                    }else reset();
+                    Object instance=(boot?application:context).getBean(type);
+                    long ready=System.nanoTime();
+                    timing.put("setupMs",(ready-start)/1000000L);
                     Object[] args=new Object[method.getParameterCount()];
                     for(int i=0;i<args.length;i++)args[i]=input(method.getParameterTypes()[i],valid,0);
                     ObjectNode item=cases.addObject().put("id","probe-"+cases.size());
@@ -248,11 +298,18 @@ public class DtBehaviorTest {
                         if(!(e.getCause() instanceof IllegalArgumentException))throw e;
                         action.put("threw",e.getCause().getClass().getName());
                     }
+                    long acted=System.nanoTime();
+                    timing.put("actionUs",(acted-ready)/1000L);
                     observe(item);
+                    schemas(item);
+                    timing.put("subjects",item.path("schemas").size());
+                    timing.put("observeMs",(System.nanoTime()-acted)/1000000L);
+                    if(application!=null){application.close();application=null;}
                 }
             }
             json.writeValue(Path.of(System.getenv("DT_EFFECT_OUTPUT")).toFile(),report);
         } finally {
+            if(application!=null)application.close();
             context.close();
             if(http!=null)http.stop(0);
             if(source!=null)source.destroy();

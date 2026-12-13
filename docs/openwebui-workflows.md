@@ -18,7 +18,7 @@ for host binding and authentication.
 
 ## Production tool budget
 
-Use `DT_TOOL_PROFILE=production` and `LLM_CONTEXT_WINDOW=232000` for the 232k serving window. Reapply WebUI setup after changing profiles. The production connection exposes 17 dt tools including workspace editing, graph investigation, PostgreSQL, Kafka, Elasticsearch, logs and automatic scenarios. Use `tool_search`, `tool_describe` and `tool_execute` to access the remaining enabled operations. Tool profiles preserve permissions. Setup reports the estimated dt schema cost in `contextCompaction.toolBudget`. This estimate uses UTF-8 bytes divided by three and excludes WebUI's own tools, manifest and prompts.
+Use `DT_TOOL_PROFILE=production` and `LLM_CONTEXT_WINDOW=232000` for the 232k serving window. Reapply WebUI setup after changing profiles. The production connection exposes 18 dt tools including service boundaries, workspace editing, graph investigation, PostgreSQL, Kafka, Elasticsearch, logs and automatic scenarios. Use `tool_search`, `tool_describe` and `tool_execute` to access the remaining enabled operations. Tool profiles preserve permissions. Setup reports the estimated dt schema cost in `contextCompaction.toolBudget`. This estimate uses UTF-8 bytes divided by three and excludes WebUI's own tools, manifest and prompts.
 
 In a clean Open WebUI 0.12.4 instance, a loopback provider captured the outgoing tool definitions and system message. Counts below use o200k_base, compact JSON for the function array and plain system text. They exclude conversation, outputs, provider formatting and client-specific additions. Actual model tokenization varies.
 
@@ -28,7 +28,7 @@ In a clean Open WebUI 0.12.4 instance, a loopback provider captured the outgoing
 | direct | 19 | 3,846 | 6,301 | 4.37% |
 | assisted | 10 | 1,471 | 389 | 0.80% |
 
-The deferred tool list still contributes to the system prompt. The production profile keeps the long list out of that prompt. A separate raw registry measurement with 344 enabled tools cost about 77,300 tokens before deferral. Avoid registering both the full and production connections on the same model.
+These Open WebUI measurements predate the addition of service_boundaries. The deferred tool list still contributes to the system prompt. The production profile keeps the long list out of that prompt. A separate raw registry measurement with 344 enabled tools cost about 77,300 tokens before deferral. Avoid registering both the full and production connections on the same model.
 
 A separate Qwen 3.5 2B replay through Ollama used the captured production tool list and system prompt with an 8,192-token window. Ollama reported 5,375 input tokens including the question. The model chose `scenario_run` with the supplied checkout ID. This was a tool-selection test. The live Maven and Gradle tests exercised execution separately.
 
@@ -193,3 +193,20 @@ editable code and input values. Opening a player remains read-only until a run
 button is pressed. Execution uses the viewer's dt session or an optional in-memory
 access token when embedded cookies are blocked. Read-only `/show/<id>` snapshots
 and Grafana refreshes never execute cells.
+
+## Service inventory and change review
+
+Use `service_boundaries` for service-wide discovery. Choose a passport service, an exact indexed repository, or a checkout. For a checkout, the tool prepares missing libraries and configured Joern analysis. Poll a running job with the same arguments and its `job`. Set `joern=true` to require matching semantic evidence.
+
+```json
+{"repo":"SHOP/orders"}
+{"workspace":"orders-dev","limit":30}
+{"workspace":"orders-dev","snapshot":"<snapshot from page one>","offset":30}
+{"workspace":"orders-dev","compare":"<snapshot before editing>"}
+```
+
+The first call enumerates indexed sites, including Kafka producers and consumers, inbound and outbound HTTP, database reads and writes, schedules, library dependencies and possible advice. Results are paged by site. Follow `nextOffset` until null. A comparison reports additions and removals, including relocated call sites. `counts` always describes the current inventory. A cached scan checks revision identity before reuse. `timings` reports milliseconds spent preparing and reading the inventory.
+
+Library entries are candidates and may be unreachable. Review `gaps`, inspect `joern` for the retained analyses used, then call `change_investigate` for the exact path or method. A missing code index can leave only the passport. A source scan cannot establish all runtime destinations or prove a negative.
+
+Run the optional local model check with `DT_TEST_QWEN=qwen3.5:2b node --test test/boundaries-qwen.live.test.js`. It presents the production tool definitions to Ollama and checks the chosen tool and arguments without granting the model permission to execute arbitrary actions.
