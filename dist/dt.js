@@ -18271,7 +18271,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "85a7303b4e9ab89c9c2176c2d3955ff5bb16275625f95dfe61c4bd1bb4efa3af",
+      sourceDigest: "9031754343ebde6d2ac469ceb88ac92e99e9a7a5c28ec5d105c7b0e267af2a9c",
       machines: [
         {
           id: "IO.atomic-file",
@@ -67750,7 +67750,7 @@ var require_semantic_response = __commonJS({
         if (item.segments) p.segments = item.segments.map((s) => ({ ...pick(s, ["id", "analysisId", "status", "from", "to", "ms"]), paths: (s.paths || []).map(path3) }));
         return p;
       };
-      if (out2.analyses) out2.analyses = out2.analyses.map((a) => pick(a, ["id", "repo", "sha", "ref", "revisionKey", "sourceDigest", "workspace", "state", "language", "sources", "coverage", "reused"]));
+      if (out2.analyses) out2.analyses = out2.analyses.map((a) => pick(a, ["id", "repo", "sha", "ref", "revisionKey", "sourceDigest", "workspace", "state", "language", "sources", "coverage", "reused", "jvm", "incremental", "timings"]));
       if (out2.coverage) out2.coverage = out2.coverage.map ? out2.coverage.map((c) => ({ ...pick(c, ["analysisId", "side"]), ...c.summary ? { counts: c.summary.counts, truncated: c.summary.truncated, gaps: c.summary.gaps } : { analyses: c.analyses?.map((a) => ({ analysisId: a.analysisId, truncated: a.summary?.truncated, gaps: a.summary?.gaps })) } })) : out2.coverage;
       if (out2.results) out2.results = out2.results.map((r) => {
         if (r.nodes || r.segments) return path3(r);
@@ -68556,7 +68556,7 @@ var require_semantic_code = __commonJS({
       dependencies = dependencies.filter((d) => d.fromRepo === source.repoName && d.fromSha === source.sha);
       const sourceDigest = source.sourceDigest || P.digest(source.list.map((f) => [f.path, P.digest(fs3.readFileSync(path3.join(source.root, f.path)))]));
       const stableDependencies = [...new Map(dependencies.map(({ evidence, ...d }) => [P.digest(d), d])).entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, d]) => d);
-      const identity = { repo: source.repoName, sha: source.sha, sourceDigest, sources: source.sources?.map(({ root, ...s }) => s).sort((a, b) => a.repo.localeCompare(b.repo)), language, image: info.image, version: info.version, enrichmentDigest: info.enrichmentDigest || info.scriptsDigest, dependencies: stableDependencies, protocol: P.VERSION };
+      const identity = { repo: source.repoName, sha: source.sha, sourceDigest, sources: source.sources?.map(({ root, ...s }) => s).sort((a, b) => a.repo.localeCompare(b.repo)), language, frontendDigest: info.frontendDigest, image: info.image, version: info.version, enrichmentDigest: info.enrichmentDigest || info.scriptsDigest, dependencies: stableDependencies, protocol: P.VERSION };
       const key = P.digest(identity), alias = P.digest([source.workspace ? source.key : source.repoName, language]);
       let ticket = crypto.randomBytes(16).toString("hex"), resumed = false;
       const aliasFile = path3.join(base(), "aliases", `${alias}.json`), requestFile = path3.join(base(), "requests", `${alias}.json`);
@@ -68600,7 +68600,7 @@ var require_semantic_code = __commonJS({
       const release = E.resource(() => cancelRemote(id));
       try {
         if (!resumed) {
-          await json("/v1/jobs", { method: "POST", headers: { "content-type": "application/x-ndjson" }, body: Readable2.from(upload(source, { id, key, language, sourceDigest })), duplex: "half" });
+          await json("/v1/jobs", { method: "POST", headers: { "content-type": "application/x-ndjson" }, body: Readable2.from(upload(source, { id, key, language, sourceDigest, full: !!args.reparse })), duplex: "half" });
           attempt.accepted = true;
           attempt.state = "accepted";
           writeJson(path3.join(staging, "attempt.json"), attempt);
@@ -68644,6 +68644,9 @@ var require_semantic_code = __commonJS({
           builtAt: (/* @__PURE__ */ new Date()).toISOString(),
           engine: { version: info.version, image: info.image, scriptsDigest: info.scriptsDigest, enrichmentDigest: info.enrichmentDigest, queryDigest: info.queryDigest },
           projection: { bytes, digest: hash.digest("hex") },
+          timings: remote.timings,
+          jvm: remote.jvm,
+          incremental: remote.incremental,
           capabilities: remote.meta?.capabilities,
           coverage: { truncated: !!remote.summary?.truncated, gaps: [...remote.summary?.gaps || [], ...dependencies.filter((d) => !d.exact).map((d) => ({ kind: "library-version-unverified", repo: d.toRepo, sha: d.toSha, requestedVersion: d.version, message: "This source SHA is retained, but the requested artifact version was not verified" }))], counts: remote.summary?.counts || {} }
         };
@@ -68739,14 +68742,14 @@ var require_semantic_code = __commonJS({
         lifecycle.to("submitting");
         await json("/v1/queries", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, analysisId: analysis.id, request: query2 }) });
         lifecycle.to("waiting");
-        await waitRemote(id);
+        const remote = await waitRemote(id);
         lifecycle.to("reading");
         const response = await request(`/v1/jobs/${id}/result`), records = [];
         for await (const line of P.lines(response.body, { maxBytes: 4 * 1048576, maxLineBytes: 512 * 1024, signal: E.signal() })) {
           if (records.length >= 1e3) throw P.error("Deep query record budget exceeded", "DT_SEMANTIC_LIMIT", 413);
           records.push(JSON.parse(line));
         }
-        const result = { records: records.map((record) => ({ ...record, queryBundle: info.queryDigest || info.scriptsDigest })), ms: Date.now() - start };
+        const result = { timings: remote.timings, jvm: remote.jvm, records: records.map((record) => ({ ...record, queryBundle: info.queryDigest || info.scriptsDigest })), ms: Date.now() - start };
         lifecycle.to("saving");
         writeJson(cacheFile, { owner: A.owner(), records: result.records });
         lifecycle.to("ready");
@@ -68783,7 +68786,9 @@ var require_semantic_code = __commonJS({
       return waitJob(job, args.waitMs);
     }
     function compositeSource(snapshots) {
-      const sources = snapshots.map((s) => ({ repo: s.repoName, sha: s.sha, sourceDigest: s.sourceDigest, revisionKey: s.key, prefix: `repos/${P.digest(s.key).slice(0, 16)}`, root: s.root }));
+      const counts = /* @__PURE__ */ new Map();
+      for (const s of snapshots) counts.set(s.repoName, (counts.get(s.repoName) || 0) + 1);
+      const sources = snapshots.map((s) => ({ repo: s.repoName, sha: s.sha, sourceDigest: s.sourceDigest, revisionKey: s.key, prefix: `repos/${P.digest(counts.get(s.repoName) === 1 ? s.repoName : s.key).slice(0, 16)}`, root: s.root }));
       const list2 = snapshots.flatMap((s, i) => s.list.map((f) => ({ path: `${sources[i].prefix}/${f.path}`, sourcePath: path3.join(s.root, f.path) }))).sort((a, b) => a.path.localeCompare(b.path));
       const hash = crypto.createHash("sha256");
       for (const f of list2) hash.update(f.path).update("\0").update(fs3.readFileSync(f.sourcePath)).update("\0");
@@ -87352,7 +87357,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "85a7303b4e9ab89c9c2176c2d3955ff5bb16275625f95dfe61c4bd1bb4efa3af";
+      if (true) return "9031754343ebde6d2ac469ceb88ac92e99e9a7a5c28ec5d105c7b0e267af2a9c";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -101113,6 +101118,126 @@ var require_migrate = __commonJS({
   }
 });
 
+// lib/semantic-jvm.js
+var require_semantic_jvm = __commonJS({
+  "lib/semantic-jvm.js"(exports2, module2) {
+    var { spawn } = require("node:child_process");
+    var path3 = require("node:path");
+    var fs3 = require("node:fs");
+    var { error } = require_semantic_protocol();
+    var Session = class {
+      constructor(config, owner, heap, cwd) {
+        this.owner = owner;
+        this.calls = 0;
+        this.pending = null;
+        this.busy = true;
+        const cli = path3.dirname(config.joern);
+        const cp = [config.classes, path3.join(cli, "lib", "*"), path3.join(cli, "frontends", "javasrc2cpg", "lib", "*")].join(path3.delimiter);
+        const env = Object.fromEntries(["PATH", "JAVA_HOME"].filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
+        env.HOME = path3.join(cwd, "home");
+        env.TMPDIR = path3.join(cwd, "tmp");
+        for (const dir of [env.HOME, env.TMPDIR]) fs3.mkdirSync(dir, { recursive: true });
+        const p = this.proc = spawn("java", [`-Xmx${heap}m`, "-cp", cp, "DtSession"], {
+          cwd,
+          env: require_utf8().environment(env),
+          stdio: ["pipe", "pipe", "pipe"]
+        });
+        this.closed = new Promise((resolve2) => p.once("close", (code) => {
+          this.dead = true;
+          this.pending?.reject(error("Joern JVM exited (" + code + "): " + this.tail.slice(-2e3), "DT_SEMANTIC_EXECUTION", 500));
+          this.pending = null;
+          resolve2();
+        }));
+        p.on("error", (e) => this.fail(e));
+        p.stdin.on("error", (e) => this.fail(e));
+        p.stderr.setEncoding("utf8").on("data", (data) => {
+          this.tail = (this.tail + data).slice(-4096);
+          if ((this.bytes += Buffer.byteLength(data)) > 16 * 1048576) this.fail(Error("Joern output exceeded budget"));
+        });
+        let text = "";
+        p.stdout.setEncoding("utf8").on("data", (data) => {
+          text += data;
+          if (text.length > 4096 || !this.pending) return this.fail(Error("Unexpected JVM response"));
+          if (!text.includes("\n")) return;
+          try {
+            const result = JSON.parse(text);
+            text = "";
+            this.pending.resolve(result);
+            this.pending = null;
+          } catch (e) {
+            this.fail(e);
+          }
+        });
+      }
+      fail(e) {
+        this.pending?.reject(e);
+        this.pending = null;
+        this.stop();
+      }
+      stop() {
+        clearTimeout(this.timer);
+        if (!this.dead) {
+          this.dead = true;
+          this.proc.kill("SIGKILL");
+        }
+        return this.closed;
+      }
+      async run(command, signal) {
+        signal.throwIfAborted();
+        if (this.dead || this.pending) throw Error("Joern session unavailable");
+        this.tail = "";
+        this.bytes = 0;
+        this.calls++;
+        const abort = () => this.fail(signal.reason);
+        signal.addEventListener("abort", abort, { once: true });
+        try {
+          const data = await new Promise((resolve2, reject) => {
+            this.pending = { resolve: resolve2, reject };
+            this.proc.stdin.write(JSON.stringify(command) + "\n");
+          });
+          signal.throwIfAborted();
+          return data;
+        } finally {
+          signal.removeEventListener("abort", abort);
+        }
+      }
+    };
+    var Pool = class {
+      constructor(config) {
+        this.config = config;
+        this.slots = /* @__PURE__ */ new Map();
+        this.enabled = config.reuse && config.classes && fs3.existsSync(path3.join(config.classes, "DtSession.class")) && config.parseConcurrency * config.parseMemoryMb + config.queryConcurrency * config.queryMemoryMb <= config.totalMemoryMb;
+      }
+      async acquire(kind, owner, heap, cwd, eligible) {
+        if (!this.enabled || this.closed) return;
+        const slot = this.slots.get(kind);
+        if (slot?.busy) return;
+        if (slot) {
+          clearTimeout(slot.timer);
+          slot.busy = true;
+          if (eligible && !slot.dead && slot.owner === owner && slot.calls < 64) return slot;
+          await slot.stop();
+          this.slots.delete(kind);
+        }
+        if (!eligible || this.closed) return;
+        const fresh = new Session(this.config, owner, heap, cwd);
+        this.slots.set(kind, fresh);
+        return fresh;
+      }
+      release(slot) {
+        if (!slot) return;
+        slot.busy = false;
+        if (!slot.dead) slot.timer = setTimeout(() => slot.stop(), this.config.idleMs).unref();
+      }
+      async close() {
+        this.closed = true;
+        await Promise.all([...this.slots.values()].map((s) => s.stop()));
+      }
+    };
+    module2.exports = { Pool, Session };
+  }
+});
+
 // lib/semantic-worker.js
 var require_semantic_worker = __commonJS({
   "lib/semantic-worker.js"(exports2, module2) {
@@ -101137,6 +101262,9 @@ var require_semantic_worker = __commonJS({
         image: options.image || e.DT_SEMANTIC_IMAGE || "ghcr.io/joernio/joern@sha256:54c7f728f813c1cefd4303e7c69c5d35003f0fc9fde1459872230e5bc4e4b7b4",
         java: options.java || e.DT_SEMANTIC_JAVA || "/opt/joern/joern-cli/javasrc2cpg",
         js: options.js || e.DT_SEMANTIC_JS || "/opt/joern/joern-cli/jssrc2cpg.sh",
+        reuse: options.reuse ?? e.DT_SEMANTIC_REUSE_JVM !== "0",
+        idleMs: P.integer(options.idleMs ?? e.DT_SEMANTIC_IDLE_MS, 12e4, 1e3, 9e5),
+        classes: options.classes ?? (e.DT_SEMANTIC_PRECOMPILED === "0" ? null : e.DT_SEMANTIC_CLASSES),
         joern: options.joern || e.DT_SEMANTIC_JOERN || "/opt/joern/joern-cli/joern",
         parseMemoryMb: P.integer(options.parseMemoryMb ?? e.DT_SEMANTIC_PARSE_MEMORY_MB, 12288, 128, 1048576),
         queryMemoryMb: P.integer(options.queryMemoryMb ?? e.DT_SEMANTIC_QUERY_MEMORY_MB, 6144, 128, 1048576),
@@ -101213,10 +101341,29 @@ var require_semantic_worker = __commonJS({
         return { queued: this.queue.length, running: { ...this.running }, reservedMemoryMb: this.used, totalMemoryMb: this.config.totalMemoryMb };
       }
     };
+    var programs = {
+      "enrich-project": ["DtEnrich", "cpgPath", "enrichedPath", "out", "root"],
+      query: ["DtQuery", "cpgPath", "out", "request", "root"],
+      "flow-map": ["DtFlowMap", "cpgPath", "out", "request", "root"]
+    };
+    function program(config, name, params, heap) {
+      if (!Object.hasOwn(programs, name)) throw Error("Unknown Joern program");
+      const [entry, ...keys] = programs[name];
+      const script = path3.join(scriptDirectory(), name + ".sc");
+      if (config.classes) {
+        const hashes = readJson(path3.join(config.classes, "scripts.json"));
+        if (hashes?.[name] === crypto.createHash("sha256").update(fs3.readFileSync(script)).digest("hex") && fs3.existsSync(path3.join(config.classes, entry + ".class"))) {
+          const cp = [config.classes, path3.join(path3.dirname(config.joern), "lib", "*")].join(path3.delimiter);
+          return ["java", [`-Xmx${heap}m`, "-Dfile.encoding=UTF-8", "-cp", cp, entry, ...keys.map((k) => params[k])]];
+        }
+      }
+      return [config.joern, [`-J-Xmx${heap}m`, "--script", script, ...keys.flatMap((k) => ["--param", k + "=" + params[k]])]];
+    }
     function createWorker(options = {}) {
       const config = configuration(options);
       if (!config.token || config.token.length < 16) throw P.error("DT_SEMANTIC_TOKEN must contain at least 16 characters");
       fs3.mkdirSync(config.data, { recursive: true });
+      const pool = new (require_semantic_jvm()).Pool(config);
       const admission = new Admission(config), active = /* @__PURE__ */ new Map(), instance = crypto.randomUUID();
       const directory = (owner) => path3.join(config.data, owner.scopeKey);
       const file = (owner, id) => {
@@ -101250,6 +101397,7 @@ var require_semantic_worker = __commonJS({
         env.TMPDIR = path3.join(cwd, "tmp");
         fs3.mkdirSync(env.HOME, { recursive: true });
         fs3.mkdirSync(env.TMPDIR, { recursive: true });
+        const started = performance.now(), phase = job.state;
         const proc = spawn(executable, args, { cwd, env: require_utf8().environment(env), detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
         require_utf8().streams(proc.stdout, proc.stderr);
         const stop = () => {
@@ -101291,6 +101439,7 @@ var require_semantic_worker = __commonJS({
           if (signal.aborted) throw signal.reason;
           if (code !== 0 || killed) throw P.error(`Joern command failed (${code ?? sig}): ${tail.slice(-3e3)}`, code === 137 || /OutOfMemory|heap space|Cannot allocate memory/i.test(tail) ? "DT_SEMANTIC_RESOURCE_EXHAUSTED" : "DT_SEMANTIC_EXECUTION", 500);
         } finally {
+          (job.timings ||= {})[phase + "Ms"] = Math.round(performance.now() - started);
           signal.removeEventListener("abort", abort);
           clearTimeout(hard);
         }
@@ -101305,35 +101454,72 @@ var require_semantic_worker = __commonJS({
           controller.signal.throwIfAborted();
           const dir = file(job.owner, job.id);
           const heap = Math.floor(config[`${job.kind}MemoryMb`] * 0.67);
-          if (job.kind === "parse") {
-            job.state = "parsing";
-            persist(job);
-            const raw = path3.join(dir, "raw.cpg.bin"), source = path3.join(dir, "source");
-            const args = [`-J-Xmx${heap}m`, source, "--output", raw];
-            if (job.language === "java") args.push("--delombok-mode", "no-delombok");
-            await command(job, config[job.language], args, dir, controller.signal);
-            job.state = "enriching";
-            persist(job);
-            await command(job, config.joern, [`-J-Xmx${heap}m`, "--script", path3.join(scriptDirectory(), "enrich-project.sc"), "--param", `cpgPath=${raw}`, "--param", `enrichedPath=${path3.join(dir, "cpg.bin")}`, "--param", `out=${path3.join(dir, "projection.jsonl")}`, "--param", `root=${source}`], dir, controller.signal);
-            for (const name of ["cpg.bin", "projection.jsonl"]) if (!fs3.statSync(path3.join(dir, name)).size) throw P.error(`Missing ${name}`, "DT_SEMANTIC_ARTIFACT", 500);
-            if (fs3.statSync(path3.join(dir, "projection.jsonl")).size > config.maxProjectionBytes) throw P.error("Projection exceeds worker byte budget", "DT_SEMANTIC_LIMIT", 413);
-            let meta = null, summary = null;
-            for await (const line of P.lines(fs3.createReadStream(path3.join(dir, "projection.jsonl")), { maxBytes: config.maxProjectionBytes })) {
-              const row = JSON.parse(line);
-              if (row.type === "meta") meta = row;
-              if (row.type === "summary") summary = row;
+          const eligible = job.kind === "query" || job.language === "java" && job.incrementalAllowed;
+          const slot = await pool.acquire(job.kind, job.owner.scopeKey, heap, dir, eligible);
+          async function run(args) {
+            const start = performance.now();
+            try {
+              return await slot.run(args, controller.signal);
+            } finally {
+              (job.timings ||= {})[job.state + "Ms"] = Math.round(performance.now() - start);
             }
-            if (!meta || !summary) throw P.error("Incomplete semantic projection", "DT_SEMANTIC_ARTIFACT", 500);
-            job.meta = meta;
-            job.summary = summary;
-            fs3.rmSync(raw, { force: true });
-          } else {
-            const source = load(job.owner, job.analysisId);
-            if (source.state !== "ready" || source.kind !== "parse") throw P.error("Query analysis is not ready", "DT_SEMANTIC_NOT_READY", 409);
-            job.state = "querying";
-            persist(job);
-            await command(job, config.joern, [`-J-Xmx${heap}m`, "--script", path3.join(scriptDirectory(), job.operation === "flowmap" ? "flow-map.sc" : "query.sc"), "--param", `cpgPath=${path3.join(file(job.owner, job.analysisId), "cpg.bin")}`, "--param", `out=${path3.join(dir, "query.jsonl")}`, "--param", `request=${path3.join(dir, "request.json")}`, "--param", `root=${path3.join(file(job.owner, job.analysisId), "source")}`], dir, controller.signal);
-            if (fs3.statSync(path3.join(dir, "query.jsonl")).size > 4 * 1048576) throw P.error("Query output exceeds byte budget", "DT_SEMANTIC_LIMIT", 413);
+          }
+          async function execute([cmd, args]) {
+            if (slot && cmd === "java") return run(args.slice(-5));
+            if (slot) await slot.stop();
+            return command(job, cmd, args, dir, controller.signal);
+          }
+          try {
+            job.jvm = slot ? slot.calls ? "reused" : "cold" : "one-shot";
+            if (job.kind === "parse") {
+              job.state = "parsing";
+              persist(job);
+              const raw = path3.join(dir, "raw.cpg.bin"), source = path3.join(dir, "source");
+              const args = [`-J-Xmx${heap}m`, source, "--output", raw];
+              if (job.language === "java") args.push("--delombok-mode", "no-delombok");
+              if (slot) {
+                const result = await run(["parse", source, raw, path3.join(dir, "hashes.json")]);
+                job.incremental = result;
+              } else await command(job, config[job.language], args, dir, controller.signal);
+              job.state = "enriching";
+              persist(job);
+              await execute(program(config, "enrich-project", {
+                cpgPath: raw,
+                enrichedPath: path3.join(dir, "cpg.bin"),
+                out: path3.join(dir, "projection.jsonl"),
+                root: source
+              }, heap));
+              for (const name of ["cpg.bin", "projection.jsonl"]) if (!fs3.statSync(path3.join(dir, name)).size) throw P.error(`Missing ${name}`, "DT_SEMANTIC_ARTIFACT", 500);
+              if (fs3.statSync(path3.join(dir, "projection.jsonl")).size > config.maxProjectionBytes) throw P.error("Projection exceeds worker byte budget", "DT_SEMANTIC_LIMIT", 413);
+              let meta = null, summary = null;
+              for await (const line of P.lines(fs3.createReadStream(path3.join(dir, "projection.jsonl")), { maxBytes: config.maxProjectionBytes })) {
+                const row = JSON.parse(line);
+                if (row.type === "meta") meta = row;
+                if (row.type === "summary") summary = row;
+              }
+              if (!meta || !summary) throw P.error("Incomplete semantic projection", "DT_SEMANTIC_ARTIFACT", 500);
+              job.meta = meta;
+              job.summary = summary;
+              fs3.rmSync(raw, { force: true });
+            } else {
+              const source = load(job.owner, job.analysisId);
+              if (source.state !== "ready" || source.kind !== "parse") throw P.error("Query analysis is not ready", "DT_SEMANTIC_NOT_READY", 409);
+              job.state = "querying";
+              persist(job);
+              const retained = file(job.owner, job.analysisId);
+              await execute(program(config, job.operation === "flowmap" ? "flow-map" : "query", {
+                cpgPath: path3.join(retained, "cpg.bin"),
+                out: path3.join(dir, "query.jsonl"),
+                request: path3.join(dir, "request.json"),
+                root: path3.join(retained, "source")
+              }, heap));
+              if (fs3.statSync(path3.join(dir, "query.jsonl")).size > 4 * 1048576) throw P.error("Query output exceeds byte budget", "DT_SEMANTIC_LIMIT", 413);
+            }
+          } catch (e) {
+            if (slot) await slot.stop();
+            throw e;
+          } finally {
+            pool.release(slot);
           }
           controller.signal.throwIfAborted();
           job.state = "ready";
@@ -101352,7 +101538,7 @@ var require_semantic_worker = __commonJS({
       }
       async function submit(req, owner) {
         let job, dir, done = false, bytes = 0, count = 0;
-        const seen = /* @__PURE__ */ new Set(), hash = crypto.createHash("sha256");
+        const hashes = /* @__PURE__ */ Object.create(null), seen = /* @__PURE__ */ new Set(), hash = crypto.createHash("sha256");
         try {
           for await (const line of P.lines(req, { maxBytes: config.maxSourceBytes * 1.5 + 1048576 })) {
             const row = JSON.parse(line);
@@ -101365,7 +101551,7 @@ var require_semantic_worker = __commonJS({
                 if (e.code === "EEXIST") return load(owner, row.id);
                 throw e;
               }
-              job = { protocol: P.VERSION, id: row.id, key: row.key, kind: "parse", instance, owner, state: "uploading", language: row.language, sourceDigest: row.sourceDigest, startedAt: (/* @__PURE__ */ new Date()).toISOString(), log: [] };
+              job = { protocol: P.VERSION, id: row.id, key: row.key, kind: "parse", instance, owner, state: "uploading", language: row.language, incrementalAllowed: row.full !== true, sourceDigest: row.sourceDigest, startedAt: (/* @__PURE__ */ new Date()).toISOString(), log: [] };
               persist(job);
               continue;
             }
@@ -101382,12 +101568,15 @@ var require_semantic_worker = __commonJS({
             bytes += content.length;
             count++;
             if (content.length > 2 * 1048576 || bytes > config.maxSourceBytes || count > 1e5) throw P.error("Source upload exceeds its budget", "DT_SEMANTIC_LIMIT", 413);
+            if (pool.enabled && job.language === "java") hashes[rel] = P.digest(content);
             hash.update(rel).update("\0").update(content).update("\0");
             const target = path3.join(dir, "source", rel);
             fs3.mkdirSync(path3.dirname(target), { recursive: true });
             fs3.writeFileSync(target, content);
           }
           if (!job || !done || !count || hash.digest("hex") !== job.sourceDigest) throw P.error("Incomplete source upload or source digest mismatch");
+          if (bytes > 16 * 1048576 || count > 1e4) job.incrementalAllowed = false;
+          if (pool.enabled && job.incrementalAllowed && job.language === "java") writeJson(path3.join(dir, "hashes.json"), hashes);
           job.files = count;
           job.bytes = bytes;
           job.state = "queued";
@@ -101427,7 +101616,7 @@ var require_semantic_worker = __commonJS({
           const url = new URL(req.url, "http://semantic");
           if (req.method === "GET" && url.pathname === "/health") return json(res, 200, { ok: true });
           const owner = ownerOf(req);
-          if (req.method === "GET" && url.pathname === "/v1/info") return json(res, 200, { protocol: P.VERSION, version: config.version, image: config.image, scriptsDigest: scriptsDigest(), enrichmentDigest: P.digest(fs3.readFileSync(path3.join(scriptDirectory(), "enrich-project.sc"))), queryDigest: P.digest(["query.sc", "flow-map.sc"].map((name2) => [name2, P.digest(fs3.readFileSync(path3.join(scriptDirectory(), name2)))])), languages: ["java", "js"], limits: { parseMemoryMb: config.parseMemoryMb, queryMemoryMb: config.queryMemoryMb, totalMemoryMb: config.totalMemoryMb, parseConcurrency: config.parseConcurrency, queryConcurrency: config.queryConcurrency, timeoutMs: config.timeoutMs, maxProjectionBytes: config.maxProjectionBytes }, ...owner.role === "admin" ? { scheduler: admission.status() } : {} });
+          if (req.method === "GET" && url.pathname === "/v1/info") return json(res, 200, { reusableJvm: !!pool.enabled, frontendDigest: config.classes && readJson(path3.join(config.classes, "scripts.json"))?.frontend, protocol: P.VERSION, version: config.version, image: config.image, scriptsDigest: scriptsDigest(), enrichmentDigest: P.digest(fs3.readFileSync(path3.join(scriptDirectory(), "enrich-project.sc"))), queryDigest: P.digest(["query.sc", "flow-map.sc"].map((name2) => [name2, P.digest(fs3.readFileSync(path3.join(scriptDirectory(), name2)))])), languages: ["java", "js"], limits: { parseMemoryMb: config.parseMemoryMb, queryMemoryMb: config.queryMemoryMb, totalMemoryMb: config.totalMemoryMb, parseConcurrency: config.parseConcurrency, queryConcurrency: config.queryConcurrency, timeoutMs: config.timeoutMs, maxProjectionBytes: config.maxProjectionBytes }, ...owner.role === "admin" ? { scheduler: admission.status() } : {} });
           if (req.method === "POST" && url.pathname === "/v1/jobs") {
             const job2 = await submit(req, owner);
             return json(res, 202, job2);
@@ -101483,6 +101672,7 @@ var require_semantic_worker = __commonJS({
       server.requestTimeout = 30 * 6e4;
       return { server, config, admission, active, close: async () => {
         for (const controller of active.values()) controller.abort(P.error("Semantic worker stopped", "DT_CANCELLED"));
+        await pool.close();
         await new Promise((resolve2) => server.close(resolve2));
       } };
     }
@@ -101495,7 +101685,7 @@ var require_semantic_worker = __commonJS({
       worker.server.listen(Number(options.port || process.env.PORT || 4110), options.host || "0.0.0.0");
       return worker;
     }
-    module2.exports = { createWorker, serve, configuration, Admission, scriptsDigest, scriptDirectory };
+    module2.exports = { program, createWorker, serve, configuration, Admission, scriptsDigest, scriptDirectory };
   }
 });
 

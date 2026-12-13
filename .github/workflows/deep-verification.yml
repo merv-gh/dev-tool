@@ -172,12 +172,14 @@ jobs:
           node-version: 24
       - run: npm ci --ignore-scripts
       - run: docker build -f dev/semantic.Dockerfile -t dt-semantic-ci .
+      - run: docker run --rm --entrypoint java dt-semantic-ci -version 2>&1 | grep 'version "21\.'
       - run: |
           docker run -d --name dt-semantic-ci -p 127.0.0.1:4110:4110 -e DT_SEMANTIC_TOKEN=disposable-semantic-token-123456 -e DT_SEMANTIC_MEMORY_MB=4096 -e DT_SEMANTIC_PARSE_MEMORY_MB=2048 -e DT_SEMANTIC_QUERY_MEMORY_MB=1024 --memory=5g dt-semantic-ci
           for attempt in $(seq 1 90); do curl --fail --silent http://127.0.0.1:4110/health && break; sleep 2; done
           curl --fail http://127.0.0.1:4110/health
       - run: node dev/required-tests.js test/semantic.live.test.js test/service-architecture.live.test.js
         env:
+          DT_EXPECT_JVM_REUSE: '1'
           DT_SEMANTIC_LIVE_URL: http://127.0.0.1:4110
           DT_SEMANTIC_LIVE_TOKEN: disposable-semantic-token-123456
           DT_SERVICE_ARCHITECTURE_LIVE_URL: http://127.0.0.1:4110

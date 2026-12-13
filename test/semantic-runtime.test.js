@@ -54,6 +54,8 @@ test('source transfer rejects traversal, bad digests and truncated uploads', asy
 });
 test('ready CPG and projection survive a failed build of another generation, and are private', async () => {
   const one=upload('class Orders {}');assert.equal((await call('/v1/jobs',{method:'POST',body:one.body})).status,202);assert.equal((await ready(one.id)).state,'ready');
+  const {timings}=await ready(one.id);
+  assert.ok(timings.parsingMs>0 && timings.enrichingMs>0);
   const file=path.join(workerData,'legacy',one.id,'cpg.bin'),before=fs.readFileSync(file);
   const failure=upload('FAIL_PARSE');await call('/v1/jobs',{method:'POST',body:failure.body});assert.equal((await ready(failure.id)).state,'failed');assert.deepEqual(fs.readFileSync(file),before);
   const other=A.normalize({principalId:'other',storyId:'story',multiUser:true});assert.equal((await call(`/v1/jobs/${one.id}`,{headers:headers(other)})).status,404);
@@ -92,7 +94,7 @@ test('identical deep queries reuse their scoped saved result instead of starting
   const S=require('../lib/semantic-code'),analysis=S.load(S.list().analyses[0].id),request={operation:'slice',mode:'dataflow',fromNodeIds:['2'],toNodeIds:['3'],budgetMs:5000};
   const count=()=>fs.readdirSync(path.join(workerData,'legacy')).filter(id=>P.ID.test(id)&&JSON.parse(fs.readFileSync(path.join(workerData,'legacy',id,'job.json'))).kind==='query').length;
   const before=count(),first=await S.runQuery(analysis,request),second=await S.runQuery(analysis,request);
-  assert.equal(second.reused,true);assert.deepEqual(first.records,second.records);assert.equal(count(),before+1);
+  assert.ok(first.timings.queryingMs>0);assert.equal(second.reused,true);assert.deepEqual(first.records,second.records);assert.equal(count(),before+1);
   const other=A.normalize({principalId:'other',storyId:'cache',multiUser:true});await A.run(other,async()=>assert.equal(S.list().total,0));
 });
 test('a restarted client rejoins an accepted remote parse without reparsing or losing its generation', async () => {
@@ -156,4 +158,62 @@ test('workspace discovery joins a cold semantic parse and rejects a failed repla
   assert.ok(result.items.some(r=>r.source==='joern'&&r.target==='joern.orders'),JSON.stringify(result));
   W.write(id,'Orders.java',{content:'// FAIL_PARSE\nclass Orders { public void create() {} }'});
   await assert.rejects(require('../lib/workspace-analysis').prepare(id,{joern:true}),/failed|parse|Joern|exit/i);
+});
+
+test('precompiled Joern uses only matching named scripts and preserves argument boundaries',()=>{
+  const {program,scriptDirectory}=require('../lib/semantic-worker');
+  const classes=path.join(home,'classes'),config={classes,joern:'/opt/joern/joern-cli/joern'};
+  const params={cpgPath:'/a graph',out:'/out',request:'/request',root:'/root',enrichedPath:'/cpg'};
+  fs.mkdirSync(classes);
+  for(const [name,entry] of [['query','DtQuery'],['flow-map','DtFlowMap'],['enrich-project','DtEnrich']]){
+    fs.writeFileSync(path.join(classes,entry+'.class'),'stub');
+    const digest=crypto.createHash('sha256').update(fs.readFileSync(path.join(scriptDirectory(),name+'.sc'))).digest('hex');
+    fs.writeFileSync(path.join(classes,'scripts.json'),JSON.stringify({[name]:digest}));
+    const [cmd,args]=program(config,name,params,512);
+    assert.equal(cmd,'java');
+    assert.ok(args.includes('-Xmx512m'));
+    assert.deepEqual(args.slice(-5),[entry,'/a graph',...(name==='enrich-project'?['/cpg','/out']:['/out','/request']),'/root']);
+    fs.writeFileSync(path.join(classes,'scripts.json'),'{}');
+    assert.equal(program(config,name,params,512)[0],config.joern);
+  }
+  assert.throws(()=>program(config,'../unknown',params,512),/Unknown Joern/);
+});
+
+test('warm JVM slots bound memory, isolate owners and retire cancelled or idle processes',async t=>{
+  const {Pool}=require('../lib/semantic-jvm');
+  const folder=path.join(home,'session');
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder,'DtSession.class'),'stub');
+  const fake=path.join(folder,'java');
+  fs.writeFileSync(fake,`#!/bin/sh
+exec "${process.execPath}" -e 'require("node:readline").createInterface({input:process.stdin}).on("line",line=>{if(JSON.parse(line)[0]!=="wait")console.log(JSON.stringify({pid:process.pid}));});'
+`,{mode:0o755});
+  const old=process.env.PATH;
+  process.env.PATH=folder+path.delimiter+old;
+  const cfg={...options,classes:folder,reuse:true,idleMs:150};
+  const pool=new Pool(cfg);
+  t.after(async()=>{process.env.PATH=old;await pool.close();});
+  assert.equal(new Pool({...cfg,totalMemoryMb:128}).enabled,false);
+  const grant=owner=>pool.acquire('query',owner,128,folder,true);
+  const first=await grant('alice');
+  const controller=new AbortController();
+  const result=await first.run(['test'],controller.signal);
+  assert.equal(await grant('alice'),undefined,'a busy session cannot be reassigned');
+  pool.release(first);
+  const again=await grant('alice');
+  assert.equal((await again.run(['test'],controller.signal)).pid,result.pid);
+  pool.release(again);
+  const next=await grant('bob');
+  assert.ok(first.dead);
+  assert.notEqual((await next.run(['test'],controller.signal)).pid,result.pid);
+  const pending=next.run(['wait'],controller.signal);
+  controller.abort(Error('cancelled'));
+  await assert.rejects(pending,/cancelled/);
+  await next.closed;
+  pool.release(next);
+  const replacement=await grant('bob');
+  assert.notEqual(replacement,next);
+  pool.release(replacement);
+  await replacement.closed;
+  assert.ok(replacement.dead);
 });

@@ -5,3 +5,5 @@
 !dist/**
 !dev
 !dev/semantic.Dockerfile
+!dev/compile-joern.js
+!dev/JoernSession.scala

@@ -14,6 +14,105 @@ The image pins Joern `4.0.564` by digest. The first build downloads that image a
 
 Default worker reservations are 12 GiB per parse, 6 GiB per query and 24 GiB total, in a 26 GiB container. JVM heap uses about two thirds of the reservation. `DT_SEMANTIC_PARSE_MEMORY_MB`, `DT_SEMANTIC_QUERY_MEMORY_MB`, `DT_SEMANTIC_MEMORY_MB`, the corresponding `*_CONCURRENCY` settings, `DT_SEMANTIC_CONTAINER_MEMORY` and `DT_SEMANTIC_CPUS` tune admission and container limits. Leave headroom for native AST generation and the OS. Two independent slot pools share the memory budget and rotate between waiting owners. Deep queries have a hard deadline including a bounded startup allowance.
 
+## Joern performance
+
+The semantic image compiles the three shipped Scala programs once during its
+build. Java 21 runs the compiler and analysis jobs. The worker keeps one
+warm Java frontend and one query JVM. Each slot runs one command at a time,
+retires after 64 commands or two idle minutes and is discarded on cancellation,
+failure or a change of owner. Queries reopen the selected graph each time.
+Additional concurrent jobs use separate processes. The worker disables warm
+slots when the sum of all configured slot reservations exceeds the memory
+budget. A script digest mismatch or missing class selects the script launcher.
+
+### Incremental Java indexing
+
+A method-body edit can reuse unchanged Java files from the last successful
+frontend run. The worker compares content hashes and Java declarations, then
+replays detached syntax nodes and edges into a fresh graph. It recomputes
+type inference, linking, control and data flow, and the projection. Every
+result still has its own source digest, revision set and retained graph.
+A new file, removal, declaration change, changed non-Java input, uncertain
+syntax or more than 64 changed files forces a fresh frontend pass. A full
+snapshot is still transferred on a cache miss. The cache is in memory only.
+Uploads above 16 MiB or 10,000 files, JS/TS and explicit `reparse:true`
+use the separate frontend. Query JVM reuse applies to both languages.
+
+Check `analyses[].incremental` for file counts and `jvm` for the process mode.
+Set `DT_SEMANTIC_IDLE_MS` to adjust the idle limit. Set
+`DT_SEMANTIC_REUSE_JVM=0` to disable reuse and incremental parsing, or
+`DT_SEMANTIC_PRECOMPILED=0` for the original script launcher. Recreate
+the semantic service after changing settings.
+
+### Incremental worker benchmark
+
+Run with Java 21 on PATH and JOERN_HOME pointing to the unpacked Joern
+4.0.564 CLI directory containing lib/ and frontends/.
+
+```sh
+node dev/benchmark-joern-incremental.js --classes 1000 --runs 3 --out /tmp/service.json
+node dev/benchmark-joern-incremental.js --library --classes 1500 --runs 3 --out /tmp/starter.json
+```
+
+The harness adds linked synthetic classes across the orders service and
+three internal library modules (web starter, audit and Kafka) in the
+Bitbucket fixtures. It submits complete snapshots to the real local HTTP
+worker. The table shows median wall seconds over three guard edits on an
+Intel Mac, including upload and polling through readiness. Both modes use
+precompiled scripts. Each query pair shows fresh JVM / session time,
+including the first cold query in the sample.
+
+| Edited module | Java files | Fresh build | First session build | Session edit | Data flow | Control flow |
+|---|---:|---:|---:|---:|---:|---:|
+| [Service](benchmarks/joern-incremental.json) | 1,017 | 23.043 | 21.443 | 2.649 | 2.911 / 0.270 | 2.760 / 0.110 |
+| [Starter](benchmarks/joern-incremental-library.json) | 1,517 | 29.893 | 22.353 | 4.829 | 3.420 / 0.329 | 3.139 / 0.168 |
+
+Every edit rebuilt one file. The harness compared all projection records
+(7,177 and 10,680 respectively) and both query results against fresh builds,
+ignoring record order. It checked the original guard on the retained graph.
+A declaration edit invalidated every fragment and took 2.887 and 6.582
+seconds respectively with a warm JVM. The 8.7× and 6.2× edit improvements
+combine JVM, JDK type solver and syntax reuse. Production repository sizes,
+class complexity and host load can change those ratios.
+
+### Measuring script performance
+
+New analysis manifests expose `timings.parsingMs` and `timings.enrichingMs`.
+These describe the original build even on reused analyses. Worker query jobs
+record `timings.queryingMs`. Each interval covers the child process including
+JVM startup. Queue time, HTTP transfer and client polling are outside it.
+
+On an Intel i9 Mac with Java 21 and a 3 GiB heap, three paired runs on
+103 Java files gave these median child-process times.
+
+| Phase | Script launcher | Precompiled | Speedup |
+| --- | ---: | ---: | ---: |
+| Enrich graph and emit projection | 19.77 s | 4.28 s | 4.6× |
+| Cross-library data flow | 18.34 s | 2.74 s | 6.7× |
+| Local control flow | 16.81 s | 3.28 s | 5.1× |
+| Method flow map | 19.38 s | 2.99 s | 6.5× |
+
+Compilation took 17.18 s once. The shared Java parse took 17.46 s once.
+Neither is part of the medians. These measurements cover process startup
+and analysis on a small synthetic project. They do not predict end-to-end
+latency on a production service.
+
+To reproduce the [paired benchmark](benchmarks/joern-performance.json), set
+`JOERN_HOME` to an extracted Joern 4.0.564 `joern-cli` directory and put Java
+21 on `PATH`. Joern's macOS scripts also require `greadlink`.
+
+```sh
+node dev/benchmark-joern.js --runs 3 --classes 100 --out /tmp/joern-performance.json
+```
+
+The benchmark parses the orders, ledger and storage Java fixture plus 100
+generated classes once. Both launchers enrich copies of the same raw graph.
+Queries use one shared retained graph with a fresh JVM for each invocation.
+The benchmark alternates launcher order and checks all JSON records, ignoring
+only record order. It also checks the transitive data flow and the false
+branch of `id <= 0`. Run with `--classes 0` for the minimal case. Timings
+depend on hardware, graph size and host load. Cached queries skip both launchers.
+
 ## Tools and revisions
 
 For before/after feature work, see [branch data-flow comparison and verification](joern-branch-comparison.md). Comparisons can select a method parameter and a particular sink argument. Model JSON is compact by default; full evidence stays in the inline view.
@@ -27,7 +126,7 @@ Indexing and expensive queries return an owned job quickly. Observe with the sam
 
 Use the returned `revisionSet` or `analysis` ID in subsequent queries. The cache key includes source content, commit, dependency bindings, language, engine image/version and script digest. Composite keys include all origins. Each generation retains its binary CPG on the worker and its streamed projection/manifest in dt. Compact SQLite navigation is built from that projection outside the request thread. A failed or cancelled build leaves previous generations and aliases intact. There is no automatic deletion of pinned semantic history.
 
-Changed commits currently receive a full Joern parse. Unchanged inputs reuse their saved generation. This is not a per-file incremental linker. Published aliases are distinct from exact retained IDs; use exact IDs for reproducible investigations. A missing pinned source never silently selects a newer library version.
+Unchanged inputs reuse their saved generation. Changed inputs always receive a freshly linked graph. Published aliases are distinct from exact retained IDs; use exact IDs for reproducible investigations. A missing pinned source never silently selects a newer library version.
 
 ## Correct missed or incorrect detections
 

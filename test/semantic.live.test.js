@@ -35,6 +35,27 @@ test('real Joern service/library/TS flows, editable evidence, retained commits a
     const guards=await settle('semantic_query',{revisionSet:java.revisionSet,operation:'assertions',target:{kind:'method',name:'onOrder'},waitMs:30000});assert.ok(guards.results.some(g=>g.expression?.includes('id <= 0')));assert.ok(guards.results.every(g=>g.status!=='must_hold'));
     const control=await settle('semantic_query',{revisionSet:java.revisionSet,operation:'paths',mode:'controlflow',from:{kind:'method',name:'onOrder'},to:{kind:'call',name:'persist'},waitMs:30000});assert.ok(control.results.some(p=>p.kind==='control-flow'),JSON.stringify(control));assert.ok(control.results.some(p=>p.conditions?.some(c=>c.expression?.includes('id <= 0')&&c.polarity==='false'&&c.status==='path_condition')),JSON.stringify(control));
   });
+  await t.test('editing one Java body updates the guard and retains the original cross-library CPG',async()=>{
+    const file=path.join(orders.dir,'src/main/java/example/Orders.java');
+    const before=fs.readFileSync(file,'utf8');
+    fs.writeFileSync(file,before.replace('id <= 0','id <= 17'));
+    git(orders.dir,['add','.']);
+    git(orders.dir,['-c','user.name=Semantic Test','-c','user.email=semantic@example.invalid','commit','--quiet','-m','change guard']);
+    const revised=CI.build(orders.dir,'P/orders',{project:'P',repo:'orders',sha:git(orders.dir,['rev-parse','HEAD']),libs:[{index:middle.revisionKey,artifactId:'ledger',version:'1.0.0',exactVersion:true}]});
+    const next=await settle('semantic_index',{revisionKey:revised.revisionKey,composite:true,waitMs:30000});
+    assert.notEqual(next.revisionSet,java.revisionSet);
+    if(process.env.DT_EXPECT_JVM_REUSE==='1'){
+      assert.equal(next.analyses[0].jvm,'reused');
+      assert.deepEqual(next.analyses[0].incremental,{files:3,rebuilt:1,reused:2});
+    }
+    const guard=async revisionSet=>settle('semantic_query',{revisionSet,operation:'paths',mode:'controlflow',from:{kind:'method',name:'onOrder'},to:{kind:'call',name:'persist'},waitMs:30000});
+    for(const [revisionSet,limit] of [[next.revisionSet,17],[java.revisionSet,0]]){
+      const result=await guard(revisionSet);
+      assert.ok(result.results.some(p=>p.conditions?.some(c=>c.expression?.includes('id <= '+limit)&&c.polarity==='false')));
+    }
+    const flow=await settle('semantic_query',{revisionSet:next.revisionSet,operation:'slice',mode:'dataflow',from:{kind:'method',name:'onOrder'},to:{kind:'call',name:'write'},waitMs:30000});
+    assert.ok(flow.results.some(p=>p.kind==='data-flow'&&p.nodes.some(n=>n.repo==='P/ledger')));
+  });
   await t.test('TypeScript gets actual value-flow evidence despite unresolved dynamic call targets',async()=>{
     typescript=await settle('semantic_index',{revisionKey:js.revisionKey,waitMs:30000});assert.equal(typescript.ready,true,JSON.stringify(typescript));
     const flow=await settle('semantic_query',{revisionSet:typescript.revisionSet,operation:'slice',mode:'dataflow',from:{kind:'method',name:'submit'},to:{kind:'call',name:'fetch'},waitMs:30000});assert.ok(flow.results.some(p=>p.kind==='data-flow'&&p.nodes.length>=2),JSON.stringify(flow));

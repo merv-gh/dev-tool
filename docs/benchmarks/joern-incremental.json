@@ -1,0 +1,180 @@
+{
+  "java": "openjdk 21.0.11 2026-04-21 LTS",
+  "os": "darwin",
+  "cpu": "Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz",
+  "joern": "4.0.564",
+  "modules": [
+    "SHOP/orders-service",
+    "LIB/commons/acme-web-starter",
+    "LIB/commons/audit",
+    "LIB/commons/kafka"
+  ],
+  "generated": 1000,
+  "javaFiles": 1017,
+  "runs": 3,
+  "edits": [
+    {
+      "full": {
+        "wallMs": 22773,
+        "parsingMs": 16524,
+        "enrichingMs": 5693,
+        "jvm": "one-shot",
+        "records": 7177
+      },
+      "incremental": {
+        "wallMs": 4667,
+        "parsingMs": 2380,
+        "enrichingMs": 1514,
+        "jvm": "reused",
+        "files": 1017,
+        "reused": 1016,
+        "rebuilt": 1,
+        "records": 7177
+      },
+      "freshQueries": [
+        {
+          "mode": "dataflow",
+          "wallMs": 2911,
+          "jvm": "one-shot",
+          "queryingMs": 2871
+        },
+        {
+          "mode": "controlflow",
+          "wallMs": 2556,
+          "jvm": "one-shot",
+          "queryingMs": 2501
+        }
+      ],
+      "sessionQueries": [
+        {
+          "mode": "dataflow",
+          "wallMs": 3298,
+          "jvm": "cold",
+          "queryingMs": 3278
+        },
+        {
+          "mode": "controlflow",
+          "wallMs": 218,
+          "jvm": "reused",
+          "queryingMs": 194
+        }
+      ]
+    },
+    {
+      "full": {
+        "wallMs": 28997,
+        "parsingMs": 20776,
+        "enrichingMs": 7778,
+        "jvm": "one-shot",
+        "records": 7177
+      },
+      "incremental": {
+        "wallMs": 2649,
+        "parsingMs": 1281,
+        "enrichingMs": 749,
+        "jvm": "reused",
+        "files": 1017,
+        "reused": 1016,
+        "rebuilt": 1,
+        "records": 7177
+      },
+      "freshQueries": [
+        {
+          "mode": "dataflow",
+          "wallMs": 3120,
+          "jvm": "one-shot",
+          "queryingMs": 3098
+        },
+        {
+          "mode": "controlflow",
+          "wallMs": 2760,
+          "jvm": "one-shot",
+          "queryingMs": 2723
+        }
+      ],
+      "sessionQueries": [
+        {
+          "mode": "dataflow",
+          "wallMs": 270,
+          "jvm": "reused",
+          "queryingMs": 213
+        },
+        {
+          "mode": "controlflow",
+          "wallMs": 110,
+          "jvm": "reused",
+          "queryingMs": 74
+        }
+      ]
+    },
+    {
+      "full": {
+        "wallMs": 23043,
+        "parsingMs": 16885,
+        "enrichingMs": 5732,
+        "jvm": "one-shot",
+        "records": 7177
+      },
+      "incremental": {
+        "wallMs": 2342,
+        "parsingMs": 1126,
+        "enrichingMs": 694,
+        "jvm": "reused",
+        "files": 1017,
+        "reused": 1016,
+        "rebuilt": 1,
+        "records": 7177
+      },
+      "freshQueries": [
+        {
+          "mode": "dataflow",
+          "wallMs": 2859,
+          "jvm": "one-shot",
+          "queryingMs": 2830
+        },
+        {
+          "mode": "controlflow",
+          "wallMs": 2921,
+          "jvm": "one-shot",
+          "queryingMs": 2906
+        }
+      ],
+      "sessionQueries": [
+        {
+          "mode": "dataflow",
+          "wallMs": 166,
+          "jvm": "reused",
+          "queryingMs": 149
+        },
+        {
+          "mode": "controlflow",
+          "wallMs": 110,
+          "jvm": "reused",
+          "queryingMs": 69
+        }
+      ]
+    }
+  ],
+  "cold": {
+    "wallMs": 21443,
+    "parsingMs": 17298,
+    "enrichingMs": 3430,
+    "jvm": "cold",
+    "files": 1017,
+    "reused": 0,
+    "rebuilt": 1017,
+    "records": 7177
+  },
+  "signatureChange": {
+    "wallMs": 2887,
+    "parsingMs": 1656,
+    "enrichingMs": 631,
+    "jvm": "reused",
+    "files": 1017,
+    "reused": 0,
+    "rebuilt": 1017,
+    "records": 7177
+  },
+  "equivalent": true,
+  "editModule": "SHOP/orders-service"
+}

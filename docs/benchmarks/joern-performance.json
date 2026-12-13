@@ -1,0 +1,76 @@
+{
+  "joern": "4.0.564",
+  "runs": 3,
+  "javaFiles": 103,
+  "os": "darwin",
+  "cpu": "Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz",
+  "heapMb": 3072,
+  "java": "openjdk 21.0.11 2026-04-21 LTS",
+  "records": {
+    "enrich": 1119,
+    "dataflow": 2,
+    "controlflow": 2,
+    "flowmap": 38
+  },
+  "equivalent": true,
+  "medianMs": {
+    "compileOnce": 17176,
+    "parse": 17461,
+    "script.enrich": 19769,
+    "script.dataflow": 18344,
+    "script.controlflow": 16812,
+    "script.flowmap": 19379,
+    "compiled.enrich": 4277,
+    "compiled.dataflow": 2735,
+    "compiled.controlflow": 3275,
+    "compiled.flowmap": 2994
+  },
+  "samplesMs": {
+    "compileOnce": [
+      17176
+    ],
+    "parse": [
+      17461
+    ],
+    "script.enrich": [
+      24083,
+      16450,
+      19769
+    ],
+    "script.dataflow": [
+      21081,
+      15390,
+      18344
+    ],
+    "script.controlflow": [
+      13847,
+      17694,
+      16812
+    ],
+    "script.flowmap": [
+      15822,
+      20697,
+      19379
+    ],
+    "compiled.enrich": [
+      4277,
+      3594,
+      4713
+    ],
+    "compiled.dataflow": [
+      2735,
+      2643,
+      3988
+    ],
+    "compiled.controlflow": [
+      2379,
+      3275,
+      3438
+    ],
+    "compiled.flowmap": [
+      2683,
+      2994,
+      4122
+    ]
+  }
+}
