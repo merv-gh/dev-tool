@@ -127,10 +127,71 @@ def fingerprint(messages):
     return hashlib.sha256(data).digest()
 
 
+def _invalid_constant(value):
+    raise ValueError("Non-JSON numeric constant")
+
+
+def provider_history(messages):
+    """Repair only historical assistant calls on the way to inference.
+
+    WebUI returns a parse error as a tool result but retains the broken arguments.
+    Strict providers validate even those failed calls. Keep the result and ID,
+    never dispatch a fabricated argument object to a tool or persist it in chat.
+    """
+    repaired = None
+    for i, msg in enumerate(messages):
+        if not isinstance(msg, dict) or msg.get("role") != "assistant":
+            continue
+        calls = msg.get("tool_calls")
+        if not isinstance(calls, list) or not calls:
+            continue
+        paired = set()
+        for j in range(i + 1, len(messages)):
+            result = messages[j]
+            if not isinstance(result, dict) or result.get("role") != "tool":
+                break
+            if isinstance(result.get("tool_call_id"), str):
+                paired.add(result["tool_call_id"])
+        kept, omitted, changed = [], False, False
+        for call in calls:
+            fn = call.get("function") if isinstance(call, dict) else None
+            if not isinstance(fn, dict):
+                kept.append(call)
+                continue
+            raw = fn.get("arguments")
+            try:
+                if isinstance(raw, str) and isinstance(json.loads(raw, parse_constant=_invalid_constant), dict):
+                    kept.append(call)
+                    continue
+                encoded = json.dumps(raw, allow_nan=False) if isinstance(raw, dict) else None
+            except (ValueError, TypeError, RecursionError):
+                encoded = None
+            changed = True
+            if not isinstance(call.get("id"), str) or not call["id"] or call["id"] not in paired:
+                omitted = True
+                continue
+            kept.append({**call, "function": {**fn, "arguments": encoded or "{}"}})
+        if changed:
+            if repaired is None:
+                repaired = list(messages)
+            updated = dict(msg)
+            if kept:
+                updated["tool_calls"] = kept
+            else:
+                updated.pop("tool_calls", None)
+            if omitted and not updated.get("content"):
+                updated["content"] = "An incomplete tool call had no recorded result. Verify state before retrying."
+            repaired[i] = updated
+    return repaired
+
+
 async def recover(send, request, form_data, user):
     meta = form_data.get("metadata") or {}
     chat_id, uid = meta.get("chat_id"), meta.get("user_message_id")
     async def dispatch(form):
+        repaired = provider_history(form.get("messages") or [])
+        if repaired is not None:
+            form = {**form, "messages": repaired}
         return await send(request=request, form_data=form, user=user)
 
     if not chat_id or not uid or meta.get("task") or meta.get("user_id") != user.id:

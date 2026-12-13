@@ -69,7 +69,33 @@ async def scenario(error=overflow, *, chat="mine", task=None, after=False, fail=
     result=await recover(send,NS(state=NS()),form,user)
     return result,len(calls),len(saved)
 
+async def malformed_history():
+    from copy import deepcopy
+    valid = dict(id="valid", function=dict(name="read", arguments=' { "x" : 42 } '))
+    for raw in ('{"path":', '', 'null', '[]', '"quoted"', '{"x":NaN}', None, {"x":1}):
+        broken = dict(id="bad", function=dict(name="workspace_patch", arguments=raw))
+        messages = [dict(role="assistant", tool_calls=[broken, valid]),
+                    dict(role="tool", tool_call_id="valid", content="ok"),
+                    dict(role="tool", tool_call_id="bad", content="Error: incomplete JSON")]
+        before = deepcopy(messages)
+        sent = []
+        async def send(request, form_data, user):
+            sent.append(form_data["messages"])
+            return NS(status_code=200)
+        await recover(send,NS(state=NS()),{"messages":messages},user)
+        assert len(sent)==1 and messages==before and sent[0][1:]==messages[1:]
+        first, second = sent[0][0]["tool_calls"]
+        assert first["id"]=="bad" and second==valid
+        assert json.loads(first["function"]["arguments"])==(raw if isinstance(raw,dict) else {})
+    from dt_recovery import provider_history
+    assert provider_history([dict(role="assistant",tool_calls=[valid])]) is None
+    orphan = dict(role="assistant",tool_calls=[dict(id="bad",function=dict(arguments='{'))])
+    reduced = provider_history([orphan,dict(role="user",content="continue")])
+    assert "tool_calls" not in reduced[0] and "no recorded result" in reduced[0]["content"]
+
+
 async def main():
+    await malformed_history()
     for err in (NS(status_code=401,body=overflow.body),NS(status_code=200,body=overflow.body),
                 NS(status_code=400,body=b'{"error":{"message":"invalid tools"}}'),NS(status_code=429,body=overflow.body)):
         assert await scenario(err)==(err,1,0)

@@ -178,6 +178,23 @@ inspect the readable summary. The regression report distinguishes exact current
 intent pinning from the summary model's retention of task IDs and prohibitions;
 `CONTEXT_REQUIRE_SUMMARY_CONSTRAINTS=1` makes that model-quality check strict.
 
+### Invalid tool argument history
+
+A provider error mentioning `tool_calls[0].function.arguments` and `EOF while
+parsing` indicates a broken JSON argument string. Open WebUI can retain this
+string alongside its parse error and send it again on subsequent turns.
+The bundled recovery connector checks outgoing assistant history before
+inference, including on reopened chats. It serializes object arguments, keeps
+valid JSON object strings verbatim, and uses `{}` as a history placeholder
+for invalid strings with paired results. The model still sees the original
+tool result or parse error. An incomplete call without a result is omitted.
+This process leaves the saved history intact and never executes a tool.
+
+With an affected chat, send a continuation asking the model to inspect the
+workspace before retrying an edit. A truncated edit may need smaller patches.
+The `CONTEXT_TEST_RECOVERY=malformed` integration case injects truncated JSON
+mid-turn and checks the paired failure, tool count and absence of compaction.
+
 ### Automatic recovery after a rejection
 
 Bundled Compose enables `DT_WEBUI_RECOVERY=true` by default. Update the checkout
