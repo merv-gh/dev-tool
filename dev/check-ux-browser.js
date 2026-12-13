@@ -113,7 +113,13 @@ async function run(manifestFile = 'work/ux-pass/demo.json', out = 'work/ux-pass/
     }, page);
     await attempt('joern-retained-symbol-pickers', async () => {
       assert.ok(semanticIdentity); await page.locator('[data-semantic-task=calls]').click(); await page.locator('#smSymbol-from').fill('create'); await page.locator('#smSymbols-from button').first().waitFor(); await page.locator('#smSymbols-from button').first().click(); await page.locator('#smSymbol-to').fill('save'); await page.locator('#smSymbols-to button').first().waitFor(); await page.locator('#smSymbols-to button').first().click(); const args = JSON.parse(await page.locator('#smArgs').inputValue()); assert.ok(args.from?.id && args.to?.id); await page.locator('#smRun').click(); await page.locator('#smRun:not([disabled])').waitFor(); assert.equal((await page.locator('#smAdminMessage').innerText()).includes('unknown'), false);
-      await page.locator('#smAdminView').waitFor(); await page.frameLocator('#smAdminView').locator('.sm-path').first().waitFor(); for (const width of [1440, 390]) { await page.setViewportSize({ width, height: 1000 }); await capture(page, 'joern-symbols-' + width, '#smSymbolPickers'); } return { from: args.from, to: args.to };
+      await page.locator('#smAdminView').waitFor();
+      const result = page.frameLocator('#smAdminView');
+      await result.locator('#sm-flow .sf-group').first().waitFor();
+      const evidence = result.locator('details:has(> #sm-layout)');
+      await evidence.locator(':scope > summary').click();
+      await result.locator('.sm-path').first().waitFor();
+      for (const width of [1440, 390]) { await page.setViewportSize({ width, height: 1000 }); await capture(page, 'joern-symbols-' + width, '#smSymbolPickers'); } return { from: args.from, to: args.to };
     }, page);
 
     // Port changes are revisioned declarations in the disposable fixture, with no service/network mutation.
