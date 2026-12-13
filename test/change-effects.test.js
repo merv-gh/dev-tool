@@ -135,3 +135,18 @@ test('reactor plans start at the application and include the read dependency of 
  assert.deepEqual(input.tables,['orders','approvals']);
  assert.equal(fixtures[0].where,'order_id');
 });
+test('Jackson tree reads preserve proof while an unindexed internal path call still blocks it',()=>{
+ const id='event-parser';
+ build('work/'+id,{'Parser.java':`package example;
+import com.fasterxml.jackson.databind.JsonNode;
+public class Parser {
+ public void parse(JsonNode envelope){ envelope.path("value"); }
+}`, 'Router.java':`package example;
+import internal.gateway.Client;
+public class Router {
+ public void route(Client client){ client.path("value"); }
+}`});
+ const {discover}=require('../lib/behavior-proof');
+ assert.deepEqual(discover(id,['src/main/java/Parser.java']).gaps,[]);
+ assert.deepEqual(discover(id,['src/main/java/Router.java']).gaps,['unindexed-call']);
+});

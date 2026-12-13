@@ -18265,7 +18265,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "f8911c95c42a49c1bf0a3cd58eb7e887fb43e6ea75905fe89326d29fed9b3d89",
+      sourceDigest: "ca426be6fad8c245f60dd1a89cf801b3c94064cc4923d3e5134c1545a48da210",
       machines: [
         {
           id: "IO.atomic-file",
@@ -64230,6 +64230,7 @@ var require_change_effects = __commonJS({
           if (e.to.startsWith("ext:")) {
             const [type, method] = e.to.slice(4).split("#");
             const kind = types.find(([re2]) => re2.test(type))?.[1];
+            if (type === "com.fasterxml.jackson.databind.JsonNode" && method === "path") continue;
             if (!kind) {
               if (!/^(java|javax|kotlin|org\.springframework|org\.aspectj)\./.test(type)) gap("unindexed-call", e.to.slice(4));
               continue;
@@ -86990,7 +86991,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "f8911c95c42a49c1bf0a3cd58eb7e887fb43e6ea75905fe89326d29fed9b3d89";
+      if (true) return "ca426be6fad8c245f60dd1a89cf801b3c94064cc4923d3e5134c1545a48da210";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
