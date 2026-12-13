@@ -1,0 +1,96 @@
+"""Simulate the provider boundary. The separate Compose test runs real WebUI."""
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
+from dt_recovery import recover, rejection
+
+os.environ["DT_RECOVERY_WINDOW"] = "8192"
+overflow = NS(status_code=400, body=b'{"error":{"code":"context_length_exceeded","message":"Invalid request"}}')
+generic = NS(status_code=400, body=b'{"error":{"message":"Invalid request"}}')
+user = NS(id="u")
+uid = "question"
+history = {uid:dict(role="user",content="Keep my changes. Do not push.",parentId="p"),
+           "p":dict(role="assistant",model="model",usage={"prompt_tokens":7600})}
+saved = []
+class Chats:
+    @staticmethod
+    async def get_chat_by_id_and_user_id(chat_id, user_id):
+        return chat_id=="mine" and user_id=="u"
+
+    @staticmethod
+    async def get_messages_map_by_chat_id(chat_id):
+        return history
+
+    @staticmethod
+    async def get_message_by_id_and_message_id(chat_id, message_id):
+        return history[message_id]
+
+    @staticmethod
+    async def upsert_message_to_chat_by_id_and_message_id(chat_id, message_id, patch, touch):
+        saved.append((chat_id,message_id,patch,touch))
+
+class Config:
+    @staticmethod
+    async def get(key):
+        return True
+
+sys.modules["open_webui.models.chats"]=NS(Chats=Chats)
+sys.modules["open_webui.models.config"]=NS(Config=Config)
+sys.modules["open_webui.utils.chat_id"]=NS(is_saved_chat_id=lambda x:x!="temp")
+system=dict(role="system",content="Do not publish.")
+def tool(n):
+    return [dict(role="assistant",tool_calls=[{"id":str(n)}]),dict(role="tool",tool_call_id=str(n),content="x"*5000)]
+
+async def scenario(error=overflow, *, chat="mine", task=None, after=False, fail=False, again=False, short=False):
+    saved.clear()
+    messages=[system,dict(role="user",content="old"*3500),dict(role="assistant",content="done"),history[uid]]
+    if short: messages=[system,history[uid]]
+    if after: messages+=tool(1)+tool(2)
+    form={"messages":messages,"model":"model","tools":[{"function":"write"}],"stream":True,
+          "metadata":{"user_id":"u","chat_id":chat,"user_message_id":uid,"task":task}}
+    calls=[]
+    async def send(request,form_data,user):
+        calls.append(form_data)
+        if len(calls)==1:return error
+        if form_data["stream"]:
+            assert form_data["tools"]==form["tools"]
+            assert form_data["messages"][0]==system and history[uid] in form_data["messages"]
+            assert "checkpoint" in str(form_data["messages"])
+            if after:assert form_data["messages"][-2:]==tool(2) and tool(1)[1] not in form_data["messages"]
+            return overflow if again else NS(status_code=200)
+        assert "tools" not in form_data and form_data["model"]=="model"
+        if fail:return overflow
+        return {"choices":[{"finish_reason":"stop","message":{"content":"checkpoint"}}]}
+    result=await recover(send,NS(state=NS()),form,user)
+    return result,len(calls),len(saved)
+
+async def main():
+    for err in (NS(status_code=401,body=overflow.body),NS(status_code=200,body=overflow.body),
+                NS(status_code=400,body=b'{"error":{"message":"invalid tools"}}'),NS(status_code=429,body=overflow.body)):
+        assert await scenario(err)==(err,1,0)
+    invalid = NS(status_code=400,body=b'{"error":{"param":"tools","message":"Invalid request"}}')
+    assert await scenario(invalid)==(invalid,1,0)
+    assert await scenario(task="context_compaction")==(overflow,1,0)
+    assert await scenario(chat="other")==(overflow,1,0)
+    assert await scenario(chat="temp")==(overflow,1,0)
+    assert await scenario(short=True)==(overflow,1,0)
+    assert await scenario(fail=True)==(overflow,2,0)
+    result,calls,writes=await scenario(again=True)
+    assert result==overflow and calls==4 and not writes
+    result,calls,writes=await scenario()
+    assert result.status_code==200 and calls==4 and writes==1
+    assert saved==[("mine",uid,{"contextSummary":"checkpoint"},False)]
+    result,calls,writes=await scenario(after=True)
+    assert result.status_code==200 and not writes
+    assert (await scenario(generic))[2]==1
+    history["p"]["usage"]["prompt_tokens"]=20
+    assert await scenario(generic)==(generic,1,0)
+    assert rejection(NS(status_code=400,body=b"This model's maximum context length is 8192 tokens"))=="overflow"
+    print("verified")
+
+asyncio.run(main())

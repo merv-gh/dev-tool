@@ -31,7 +31,10 @@ services:
     ports: ['127.0.0.1:${CONTEXT_MODEL_PORT:-44401}:5000']
   webui:
     image: ghcr.io/open-webui/open-webui:${OPEN_WEBUI_VERSION:-v0.12.4}
+    command: ["bash", "/dt-webui/start-webui.sh"]
     environment:
+      DT_WEBUI_RECOVERY: ${DT_WEBUI_RECOVERY:-true}
+      DT_RECOVERY_WINDOW: ${CONTEXT_TEST_WINDOW:-32768}
       WEBUI_AUTH: 'false'
       ENABLE_PERSISTENT_CONFIG: 'false'
       ENABLE_OLLAMA_API: 'false'
@@ -49,7 +52,7 @@ services:
       ENABLE_FOLLOW_UP_GENERATION: 'false'
       ENABLE_FORWARD_USER_INFO_HEADERS: 'true'
       OFFLINE_MODE: 'true'
-    volumes: ['webui-data:/app/backend/data']
+    volumes: ['webui-data:/app/backend/data', '../../dist/webui:/dt-webui:ro']
     ports: ['127.0.0.1:${CONTEXT_WEBUI_PORT:-44402}:8080']
 volumes:
   dt-data:

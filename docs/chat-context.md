@@ -1,7 +1,8 @@
 # Long-running chat context
 
 `./run.sh up -d` keeps Open WebUI's native **Compact** action available. Compaction
-is **manual by default**: chats and tool rounds run without automatic summaries.
+is **manual by default**: successful chats and tool rounds run without rolling summaries.
+The bundled WebUI can also recover a rejected request as described below.
 Enter `/compact` in the chat input and choose **Compact** after the current reply
 finishes when you want a continuation checkpoint. If the chat was already compacted
 and has no older active messages, WebUI reports “Chat is too short to compact”.
@@ -112,8 +113,7 @@ after updating; check the model preset and any chat-level
 `compact_token_threshold` override. A chat override still takes precedence.
 Explicit `LLM_COMPACT_AT` values remain supported in auto mode, including
 conservative ones. Large attachments and parallel result batches can still require
-frequent compaction in that mode. Manual mode does not recover an overflowing
-request automatically: use Compact before continuing. The regression fixture checks
+frequent compaction in that mode. Emergency recovery runs only after a provider rejection. The regression fixture checks
 zero automatic summaries plus a successful explicit Compact action, forced rolling
 compaction, and auto mode's default frequency ceiling.
 
@@ -177,6 +177,36 @@ Older constraints depend on checkpoint quality: keep them in progress.md and
 inspect the readable summary. The regression report distinguishes exact current
 intent pinning from the summary model's retention of task IDs and prohibitions;
 `CONTEXT_REQUIRE_SUMMARY_CONSTRAINTS=1` makes that model-quality check strict.
+
+### Automatic recovery after a rejection
+
+Bundled Compose enables `DT_WEBUI_RECOVERY=true` by default. Update the checkout
+and recreate WebUI with `./run.sh up -d --force-recreate webui`. Set it to
+`false` to use the stock launcher. This adapter targets Open WebUI v0.12.4's
+OpenAI-compatible connector. Standalone WebUI installs do not load it.
+Keep native context compaction enabled and set `LLM_CONTEXT_WINDOW` to the actual
+serving limit. Manual mode still leaves proactive rolling summaries off.
+
+A pre-stream 400, 413 or 422 reporting context overflow can trigger one retry
+for a saved chat owned by the caller. A bare “Invalid request” also requires
+the previous assistant turn on the same branch and model to report at least
+90% prompt usage and the current messages to occupy at least one byte per
+configured token. This is a heuristic. Missing usage leaves ambiguous errors alone.
+
+The same model summarizes older text in up to 16 bounded requests without tools.
+The latest user instruction, system and developer prompts and the last tool batch
+stay intact. The adapter retries only inference. It reuses the shortened prefix
+on matching follow-ups without rerunning the tool pipeline. After acceptance,
+a checkpoint covering prior turns can be saved on the current user message.
+A reduction covering tools run during this turn stays local to the request.
+The checkpoint is a model summary and can omit details. Verify the workspace
+diff and proof before acting. Partial streams, unhandled attachments, failed
+summaries and oversized retained prompts can still require manual intervention.
+
+The disposable fixture injects provider failures with `CONTEXT_TEST_RECOVERY=0`
+(before tools), `5` (after five results) or `generic` (bare rejection with high
+reported usage) in the manual 262K case. Each must finish all twelve calls once
+and retain the checkpoint across subsequent tool rounds.
 
 For a failing long chat, open Open WebUI's context status (`/status` where supported)
 and its manual Compact action. A generic “invalid request” does not establish

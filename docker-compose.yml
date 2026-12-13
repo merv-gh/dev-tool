@@ -254,7 +254,10 @@ services:
   webui:
     profiles: [webui]
     image: ghcr.io/open-webui/open-webui:${OPEN_WEBUI_VERSION:-v0.12.4}
+    command: ["bash", "/dt-webui/start-webui.sh"]
     environment:
+      DT_WEBUI_RECOVERY: ${DT_WEBUI_RECOVERY:-true}
+      DT_RECOVERY_WINDOW: ${LLM_CONTEXT_WINDOW:-232000}
       OPENAI_API_BASE_URL: ${LLM_BASE_URL:-}                # set LLM_BASE_URL in .env.personal
       OPENAI_API_KEY: ${LLM_API_KEY:-none}
       DEFAULT_MODELS: ${LLM_MODEL:-}
@@ -285,6 +288,7 @@ services:
           "info":{"id":"graph","name":"code graph","description":"code-review-graph over fetched repos (/repos/<PROJECT>/<repo>): callers, impact, review context"}}]
     volumes:
       - webui-data:/app/backend/data
+      - ./dist/webui:/dt-webui:ro
     ports:
       - "127.0.0.1:${WEBUI_PORT:-3000}:8080"
     depends_on:
