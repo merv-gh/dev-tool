@@ -126,7 +126,7 @@
   iframe.vw-prev { width: 100%; height: 520px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
   details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin: 8px 0; }
 </style>
-<link rel="stylesheet" href="/static/admin-ux.css"><link rel="stylesheet" href="/static/handbook.css"><link rel="stylesheet" href="/static/port-editor.css"><link rel="stylesheet" href="/static/workbench.css"><link rel="stylesheet" href="/static/workbench-explorer.css">
+<link rel="stylesheet" href="/static/admin-ux.css"><link rel="stylesheet" href="/static/admin-overview.css"><link rel="stylesheet" href="/static/handbook.css"><link rel="stylesheet" href="/static/port-editor.css"><link rel="stylesheet" href="/static/workbench.css"><link rel="stylesheet" href="/static/workbench-explorer.css">
 </head>
 <body>
 <div class="wrap">
@@ -149,6 +149,7 @@
   <div class="running-bar" id="running" hidden></div>
   <nav class="tabs" id="tabs">
     <button data-tab="workbench" class="on">Workbench</button>
+    <button data-tab="overview">Overview</button>
     <button data-tab="capabilities">Tool map</button>
     <button data-tab="index">Index</button>
     <button data-tab="explore">Explore</button>
@@ -170,6 +171,15 @@
     <button data-tab="config">Config</button>
   </nav>
 
+  <section id="tab-overview" hidden>
+    <div class="ov-bar">
+      <input id="ovSearch" type="search" aria-label="Filter services and boundaries" placeholder="Find a repository, topic, table or route">
+      <select id="ovFilter" aria-label="Filter inventory"><option value="">All services</option><option>REST</option><option>Kafka</option><option>Postgres</option><option>Libraries</option><option>Health issues</option><option>Index gaps</option><option>Workspaces</option></select>
+      <button id="ovReload">Refresh</button>
+    </div>
+    <div id="ovStatus" role="status"></div>
+    <div class="ov-layout"><div id="ovList"></div><div id="ovDetail"></div></div>
+  </section>
   <section id="tab-workbench"><div id="wbRoot"></div></section>
   <section id="tab-capabilities" hidden><div id="capabilityRoot"></div></section>
   <section id="tab-studio" hidden><iframe id="adminStudio" title="Developer studio" style="width:100%;height:1200px;border:0" loading="lazy"></iframe></section>
@@ -452,6 +462,7 @@
 <script src="/static/admin-map.js"></script>
 <script src="/static/admin-runtime.js"></script>
 <script src="/static/admin-environments.js"></script>
+<script src="/static/overview-links.js"></script><script src="/static/admin-overview.js"></script>
 <script src="/static/admin-workbench.js"></script><script src="/static/workbench-explorer.js"></script>
 <link rel="stylesheet" href="/static/capability-map.css"><script src="/static/capability-layout.js"></script><script src="/static/capability-map.js"></script><script src="/static/admin-capabilities.js"></script>
 <script src="/static/trace-format.js"></script><script src="/static/diagnostics.js"></script><script src="/static/request-events.js"></script><script src="/static/admin-observability.js"></script>
@@ -599,6 +610,7 @@ async function refresh() {
     $('authInfo').textContent = S.auth.apiKey ? 'API key' : S.auth.trustNetwork ? 'trusted network' : 'local only';
     $('nScripts').textContent = S.config.scripts || ''; $('nSites').textContent = S.config.browserSites.length || '';
     renderSources(); renderPassports(); renderJobs(); renderConfig();
+    if(tab==='overview')serviceOverview.ensure();
     if(typeof adminHandbookScope!=='undefined'&&tab==='handbook'&&adminHandbookScope!==adminRequestScope()+'|'+env())loadHandbook().catch(e=>toast(e.message));
   } catch (e) { toast(e.message); }
   clearTimeout(timer);
@@ -717,6 +729,7 @@ function show(t) {
   history.replaceState(null, '', `#${['semantic','handbook','context','scripts','runtime','workbench','capabilities','environments'].includes(t) ? requested : t}`);
   if (t === 'environments') loadServiceEnvironments().catch(e => toast(e.message));
   if (t === 'capabilities') loadCapabilities().catch(e => toast(e.message));
+  if (t === 'overview') serviceOverview.load();
   if (t === 'workbench') loadWorkbench().catch(e => wbMessage(e.message, true));
   if(t==='reflection')loadRuntime().then(()=>{if(tab!=='reflection')return;const frame=$('adminReflection'),src='/self-reflection?'+new URLSearchParams({embed:'true',story:runtimeStory||'default',...(runtimePrincipal?{principal:runtimePrincipal}:{})});if(frame.getAttribute('src')!==src)frame.src=src;}).catch(e=>toast(e.message));
   if(t==='studio')loadRuntime().then(()=>{if(tab!=='studio')return;const frame=$('adminStudio'),src='/studio?'+new URLSearchParams({embed:'true',story:runtimeStory||'default',...(runtimePrincipal?{principal:runtimePrincipal}:{})});if(frame.getAttribute('src')!==src)frame.src=src;}).catch(e=>toast(e.message));
@@ -751,7 +764,7 @@ document.addEventListener('click', (ev) => {
   }
 });
 $('q').addEventListener('input', () => { clearTimeout(qTimer); qTimer = setTimeout(search, 250); });
-$('env').addEventListener('change', () => { try { localStorage.setItem('dt-admin-env', env()); } catch {} renderSources(); if ($('q').value) search(); if(tab==='api')loadRoutes().catch(e=>toast(e.message)); });
+$('env').addEventListener('change', () => { try { localStorage.setItem('dt-admin-env', env()); } catch {} renderSources(); if ($('q').value) search(); if(tab==='overview')serviceOverview.load(); if(tab==='api')loadRoutes().catch(e=>toast(e.message)); });
 $('ppBuild').onclick = async () => {
   const service = $('ppService').value.trim(), repo = $('ppRepo').value.trim();
   if (!service) return toast('Service name first');

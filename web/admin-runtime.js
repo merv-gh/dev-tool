@@ -245,6 +245,7 @@ async function runtimeChangeScope(event) {
   if (!identifier.test(story) || principal && !identifier.test(principal)) { $('rtScopeStatus').textContent = 'Use up to 160 letters, digits, dots, colons, underscores or hyphens, starting with a letter or digit.'; return; }
   runtimeStory = story; runtimePrincipal = principal; runtimeStore.set('story', story); runtimeStore.set('principal', principal);
   runtimeScopeVersion.value++; if(typeof diagnosticsScopeChanged==='function')diagnosticsScopeChanged(); runtimeMetadataVersion.value++; runtimeSelected = null; runtimeMetadataSelected = null; runtimeMetadataDirty.value = false; runtimeMetadata = []; runtimeMetadataCursor = null;
+  if(typeof serviceOverview!=='undefined')serviceOverview.reset();
   if(typeof clearHandbook==='function')clearHandbook();
   if(typeof clearCapabilities==='function')clearCapabilities();
   if(typeof clearServiceEnvironments==='function')clearServiceEnvironments();

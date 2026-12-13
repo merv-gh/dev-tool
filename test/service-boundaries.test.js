@@ -71,3 +71,17 @@ test('passport without code returns declared sites and a visible source gap',asy
   assert.equal(result.items[0].target,'GET /pay');
   assert.deepEqual(result.gaps,['missing-code-index']);
 });
+test('a later index repairs a passport code gap only for the matching commit',async()=>{
+  const dir=path.join(home,'late'),key='SHOP/late',sha='a'.repeat(40);
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir,'Late.java'),'public class Late {}');
+  CI.build(dir,key,{project:'SHOP',repo:'late',sha});
+  const file=path.join(home,'passports','late','passport.json');
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  const save=sha=>fs.writeFileSync(file,JSON.stringify({service:'late',env:'dev',repo:{project:'SHOP',repo:'late',sha},codeIndex:{error:'fetch failed'},effective:{}}));
+  const scan=()=>T.call('service_boundaries',{service:'late',env:'dev'});
+  save('b'.repeat(40));
+  assert.deepEqual((await scan()).gaps,['missing-code-index']);
+  save(sha);
+  assert.equal((await scan()).revisions[0].sha,sha);
+});

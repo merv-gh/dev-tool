@@ -1,6 +1,6 @@
 {
   "protocol": "dt.release-inventory/v1",
-  "sourceDigest": "ca426be6fad8c245f60dd1a89cf801b3c94064cc4923d3e5134c1545a48da210",
+  "sourceDigest": "72f7d6f5b5534ef3dad4fdd8613b4c3656b6124d8e8510a82bea85ce65b01803",
   "tools": [
     {
       "name": "find",
@@ -522,6 +522,7 @@
         "test/scenario-runtime.test.js",
         "test/server.test.js",
         "test/service-architecture.test.js",
+        "test/service-overview.test.js",
         "test/showcase.test.js",
         "test/workbench.test.js"
       ],
@@ -1131,7 +1132,8 @@
         "test/boundaries-qwen.live.test.js",
         "test/semantic-runtime.test.js",
         "test/server.test.js",
-        "test/service-boundaries.test.js"
+        "test/service-boundaries.test.js",
+        "test/service-overview.test.js"
       ],
       "integrationReferences": [
         "test/boundaries-qwen.live.test.js"
@@ -1150,6 +1152,7 @@
         "test/impact-readiness.test.js",
         "test/semantic-runtime.test.js",
         "test/server.test.js",
+        "test/service-overview.test.js",
         "test/task-harness.test.js",
         "test/webui-context.test.js",
         "test/workspace.live.test.js"
@@ -3008,6 +3011,7 @@
         "test/semantic-path-trace.live.test.js",
         "test/semantic-ui.test.js",
         "test/semantic.live.test.js",
+        "test/service-overview.test.js",
         "test/trace-discovery.test.js"
       ],
       "integrationReferences": [
@@ -3065,6 +3069,7 @@
         "test/semantic-runtime.test.js",
         "test/semantic-ui.test.js",
         "test/semantic.live.test.js",
+        "test/service-overview.test.js",
         "test/task-results.test.js",
         "test/trace-discovery.test.js",
         "test/workbench.test.js"
