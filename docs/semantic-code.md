@@ -44,6 +44,36 @@ Set `DT_SEMANTIC_IDLE_MS` to adjust the idle limit. Set
 `DT_SEMANTIC_PRECOMPILED=0` for the original script launcher. Recreate
 the semantic service after changing settings.
 
+### Tracing callbacks in a Java starter
+
+Rebuild the semantic worker after upgrading. Run `semantic_index` for the
+service to obtain a new analysis ID. The service architecture collector
+automatically refreshes split or legacy Java graphs. Explicit analysis IDs
+remain pinned to their original graph and enrichment version.
+
+For example, the live orders fixture includes a library injecting
+`ProcessHandler<String>` and a list of handlers. A service implements the
+abstract hook of a library base class. Start the trace at the library entry
+to see the callback into the service, including its argument value.
+
+```json
+{
+  "analysis": "<combined Java analysis ID>",
+  "from": {"kind":"method","repo":"P/ledger","name":"receive","parameter":"payload"},
+  "to": {"kind":"call","repo":"P/orders","name":"saveOrder","argument":1}
+}
+```
+
+Pass this to `semantic_trace`. Use `semantic_query` with
+`operation:"callers"` and `target:{"kind":"method","repo":"P/orders","name":"doProcess"}`
+to find the calling template. The worker matches retained receiver types,
+inheritance and Java binding signatures before computing data flow. Erased
+generic bridges require a compatible argument type. Dynamic candidates
+carry a runtime caveat. Profiles, qualifiers, proxies, reflection and
+conditional bean selection can still change which handler actually runs.
+Control-flow queries stay within one method. A missing path does not prove
+that a callback never runs.
+
 ### Incremental worker benchmark
 
 Run with Java 21 on PATH and JOERN_HOME pointing to the unpacked Joern
@@ -118,7 +148,7 @@ depend on hardware, graph size and host load. Cached queries skip both launchers
 For before/after feature work, see [branch data-flow comparison and verification](joern-branch-comparison.md). Comparisons can select a method parameter and a particular sink argument. Model JSON is compact by default; full evidence stays in the inline view.
 
 - `semantic_capabilities`: configured engine, supported operations and last observed worker limits.
-- `semantic_index`: build from an existing `revisionKey`, repository index or pinned service passport. A service includes its pinned libraries. `composite:true` parses their Java sources together and preserves each source's repository, SHA and location. Without a target, list analyses; `versions:true` includes retained generations. `reparse:true` creates a new generation.
+- `semantic_index`: build from an existing `revisionKey`, repository index or pinned service passport. Java sources in one dependency closure share a graph by default, preserving each repository, SHA and location. Use `composite:false` for separate graphs. Only use `composite:true` across independent roots when they belong to the same application. Without a target, list analyses; `versions:true` includes retained generations. `reparse:true` creates a new generation.
 - `semantic_search`: symbols or ports, with exact analysis/revision-set selectors and paginated compact results.
 - `semantic_query`: callers, callees, neighborhoods, paths, slices, guard evidence, revision comparisons and entry-to-exit state maps (`operation:"flowmap"`). Choose `reachability`, `controlflow` or `dataflow`; inspect the returned proof status and gaps.
 

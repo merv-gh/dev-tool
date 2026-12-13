@@ -204,21 +204,25 @@ var require_semantic_path_context = __commonJS({
           if (target?.kind !== "method") continue;
           let targets = [target];
           if (target.abstract) {
-            const h = receiver ? hierarchy(a, receiver) : null, symbols = cache(a).symbols || (cache(a).symbols = records(a, "symbol", void 0, 10001));
-            truncated ||= symbols.length > 1e4;
-            targets = [];
-            for (const row of symbols) {
-              if (row.name !== target.name || row.abstract || row.signature !== target.methodSignature) continue;
-              const chain = hierarchy(a, row.owner);
-              if (!chain.levels.some((l) => l.name === target.owner)) continue;
-              if (h && !h.levels.some((l) => l.name === row.owner)) {
-                excludedMethods.add(String(row.id));
-                continue;
+            const siblings = (graph.adjacency.get(m.id) || []).filter((e) => e.kind === "virtual-dispatch" && e.evidence?.nodeId === edge.evidence?.nodeId);
+            targets = siblings.map((e) => graph.nodes.get(e.to)).filter(Boolean);
+            if (!targets.length && !a.capabilities?.callbackBindings) {
+              const chain = receiver ? hierarchy(a, receiver) : null;
+              const h = chain?.levels.some((l) => l.name === target.owner) ? chain : null;
+              const symbols = cache(a).symbols || (cache(a).symbols = records(a, "symbol", void 0, 10001));
+              truncated ||= symbols.length > 1e4;
+              for (const row of symbols) {
+                if (row.name !== target.name || row.abstract || row.signature !== target.methodSignature) continue;
+                if (!hierarchy(a, row.owner).levels.some((l) => l.name === target.owner)) continue;
+                if (h && !h.levels.some((l) => l.name === row.owner)) {
+                  excludedMethods.add(String(row.id));
+                  continue;
+                }
+                targets.push(graph.symbol(a, row));
               }
-              targets.push(graph.symbol(a, row));
             }
             append({ id: String(edge.evidence?.nodeId || edge.id), type: "fact", kind: "dispatch", expression: target.signature, repo: edge.evidence?.repo, sha: edge.evidence?.sha, receiver: receiver || null, candidates: targets.map((n) => ({ signature: n.signature, repo: n.repo, file: n.file, line: n.line })), status: "candidate-dispatch", file: edge.evidence?.file, line: edge.evidence?.line });
-            gaps.push({ kind: "dispatch-runtime-unknown", detail: receiver ? "Receiver class was explicitly selected; Spring bean choice, proxies and runtime dispatch remain unverified" : "Multiple runtime implementations can apply; select a receiver to narrow retained candidates" });
+            gaps.push({ kind: "dispatch-runtime-unknown", detail: "Spring bean selection, proxies and runtime dispatch remain unverified" });
           }
           for (const n of targets) if (depth < 12) push(graph.byAnalysis.get(n.analysisId), n, depth + 1, target.abstract ? "candidate virtual dispatch" : edge.kind);
           else {
@@ -420,7 +424,7 @@ var require_semantic_query_engine = __commonJS({
         if (nodes.size >= 2e4) throw Object.assign(Error("Semantic navigation reached its 20000-node budget; narrow the selected symbols or revisions"), { code: "DT_SEMANTIC_QUERY_BUDGET" });
         const key = (r.fullName || `${r.file}:${r.line}:${r.name}:${r.signature}`) + (/<unresolved|<unknown/.test(r.fullName || "") ? "#dt-source=" + JSON.stringify([source.file, r.line, r.signature]) : ""), id = identity(source, key);
         if (nodes.has(id)) return nodes.get(id);
-        const n = { id, kind: "method", name: r.name, signature: r.fullName || r.signature, methodSignature: r.signature, file: source.file, projectionFile: r.file, line: r.line, endLine: r.endLine, repo: source.repo, sha: source.sha, analysisId: a.id, locator: { analysisId: a.id, generation: a.manifest?.generation || a.id, nodeId: String(r.id) }, parameters: r.parameters || [], returnId: r.returnId, returnType: r.returnType, owner: r.owner && r.owner !== "<empty>" ? r.owner : (r.fullName || "").split(":")[0].split(".").slice(0, -1).join("."), abstract: r.abstract, bodyDigest: r.bodyDigest, coverage: "static-cpg" };
+        const n = { id, kind: "method", name: r.name, signature: r.fullName || r.signature, methodSignature: r.signature, bridgeSignatures: r.bridgeSignatures, file: source.file, projectionFile: r.file, line: r.line, endLine: r.endLine, repo: source.repo, sha: source.sha, analysisId: a.id, locator: { analysisId: a.id, generation: a.manifest?.generation || a.id, nodeId: String(r.id) }, parameters: r.parameters || [], returnId: r.returnId, returnType: r.returnType, owner: r.owner && r.owner !== "<empty>" ? r.owner : (r.fullName || "").split(":")[0].split(".").slice(0, -1).join("."), abstract: r.abstract, bodyDigest: r.bodyDigest, coverage: "static-cpg" };
         nodes.set(id, n);
         return n;
       }
@@ -585,6 +589,17 @@ var require_semantic_query_engine = __commonJS({
             }
           }
           targets = [...new Map(targets.map((target) => [target.id, target])).values()];
+          const callbacks = new Set(call.callbackTargets || []);
+          if (callbacks.size) {
+            gaps.push({
+              kind: "dispatch-runtime-unknown",
+              analysisId: a.id,
+              name: call.name,
+              file: origin(a, call.file).file,
+              line: call.line,
+              detail: "Retained subtype dispatch is a static candidate. Spring bean selection, profiles and proxies are unverified."
+            });
+          }
           if (options.receiver && call.dispatch === "DYNAMIC_DISPATCH") {
             const h = require_semantic_path_context().hierarchy(a, options.receiver), levels = new Map(h.levels.filter((l) => l.type).map((l) => [l.name, l.depth])), isThis = call.arguments?.some((arg) => arg.index === 0 && ["this", "super"].includes(arg.code));
             if (isThis && levels.has(node.owner) && targets.some((t) => levels.has(t.owner))) {
@@ -595,9 +610,15 @@ var require_semantic_query_engine = __commonJS({
             } else for (const t of targets) explicitMethods.add(t.locator.nodeId);
           }
           const callSource = origin(a, call.file);
-          if (targets.length > 1) ambiguities.push({ call: { analysisId: a.id, nodeId: call.id, repo: callSource.repo, sha: callSource.sha, file: callSource.file, line: call.line }, candidates: targets.map((t) => t.id) });
+          const executable = targets.filter((t) => !t.abstract);
+          const alternatives = executable.length ? executable : targets;
+          if (alternatives.length > 1) ambiguities.push({ call: { analysisId: a.id, nodeId: call.id, repo: callSource.repo, sha: callSource.sha, file: callSource.file, line: call.line }, candidates: alternatives.map((t) => t.id) });
+          if (targets.length && !executable.length && call.dispatch === "DYNAMIC_DISPATCH") gaps.push({ kind: "unresolved-dispatch", analysisId: a.id, repo: callSource.repo, file: callSource.file, line: call.line, name: call.name, detail: "Only an abstract target was retained. Check the concrete handler and exact service/library revisions." });
           if (!targets.length && !call.name.startsWith("<operator>")) gaps.push({ kind: "unresolved-call", analysisId: a.id, repo: callSource.repo, sha: callSource.sha, file: callSource.file, line: call.line, name: call.name, methodFullName: call.methodFullName });
-          for (const target of targets.slice(0, 20)) link(node.id, target.id, binding ? "exact-library-call" : resolution === "native-call-edge" ? "call" : "signature-call", { origin: "joern", resolution, analysisId: a.id, nodeId: call.id, repo: callSource.repo, sha: callSource.sha, file: callSource.file, line: call.line, code: call.code, ...binding ? { dependency: binding } : {} }, { certainty: targets.length > 1 ? "ambiguous" : resolution === "native-call-edge" ? "static" : "candidate", proof: "call-reachability", arguments: call.arguments });
+          for (const target of targets.slice(0, 20)) {
+            const callback = callbacks.has(target.locator.nodeId);
+            link(node.id, target.id, callback ? "virtual-dispatch" : binding ? "exact-library-call" : resolution === "native-call-edge" ? "call" : "signature-call", { origin: "joern", resolution: callback ? "retained-subtype" : resolution, analysisId: a.id, nodeId: call.id, repo: callSource.repo, sha: callSource.sha, file: callSource.file, line: call.line, code: call.code, ...binding ? { dependency: binding } : {} }, { certainty: alternatives.length > 1 ? "ambiguous" : callback ? "candidate" : resolution === "native-call-edge" ? "static" : "candidate", proof: "call-reachability", arguments: call.arguments });
+          }
         }
       }
       function incoming(node) {
@@ -791,7 +812,16 @@ var require_semantic_query_engine = __commonJS({
         const coverage = databases.map((db, i) => ({ analysisId: analyses[i].id, ...JSON.parse(db.prepare("select value from metadata where key=?").get("coverage").value) }));
         const base = { protocol: "dt.semantic/v1", operation, mode, analyses: analyses.map(({ id, repo, sha, sourceDigest, revisionKey, language, workspace }) => ({ id, repo, sha, sourceDigest, revisionKey, language, workspace })), results: [], truncated: coverage.some((c) => c.summary.truncated), gaps: graph.gaps, ambiguity: graph.ambiguities, coverage, proof: { kind: mode === "reachability" ? "call-reachability" : mode, status: "static-candidate", feasibility: "unknown" }, dependencies: graph.bindings };
         const choose = (s) => {
-          const out = graph.select(s || {});
+          if (s?.argument !== void 0 && !s.kind) s = { ...s, kind: "call" };
+          let out = graph.select(s || {});
+          if (mode === "dataflow" && out.length > 1 && out.length <= 200 && out.every((n) => n.kind === "method")) {
+            const concrete = out.filter((n) => !n.abstract);
+            if (concrete.length === 1) {
+              const m = concrete[0], a = graph.byAnalysis.get(m.analysisId);
+              const chain = require_semantic_path_context().hierarchy(a, m.owner);
+              if (!chain.incomplete && out.every((n) => n.analysisId === m.analysisId && (n.methodSignature === m.methodSignature || m.bridgeSignatures?.includes(n.methodSignature)) && n.name === m.name && chain.levels.some((l) => l.type && l.name === n.owner))) out = concrete;
+            }
+          }
           if (out.length > 1) graph.ambiguities.push({ selector: s, candidates: out.slice(0, 200).map((n) => n.id), truncated: out.length > 200 });
           return out.slice(0, 200);
         };
@@ -839,19 +869,23 @@ var require_semantic_query_engine = __commonJS({
         } else if (["paths", "slice"].includes(operation)) {
           const fromLine = args.from?.kind === "line", toLine = (args.to || args.target)?.kind === "line";
           const from = fromLine ? [] : choose(args.from), to = toLine ? [] : choose(args.to || args.target), targets = new Set(to.map((n) => n.id));
-          const selectedValue = (node, selector = {}) => ({ kind: node.kind, name: node.name, file: node.file, line: node.line, ...node.code ? { call: node.code } : {}, ...selector.argument !== void 0 ? { argument: selector.argument, value: node.arguments?.find((p) => p.index === selector.argument)?.code ?? null } : {}, ...selector.parameter !== void 0 ? { parameter: selector.parameter } : {} });
+          const selectedValue = (node, selector = {}) => ({ kind: node.kind, name: node.name, repo: node.repo, signature: node.signature, file: node.file, line: node.line, ...node.code ? { call: node.code } : {}, ...selector.argument !== void 0 ? { argument: selector.argument, value: node.arguments?.find((p) => p.index === selector.argument)?.code ?? null } : {}, ...selector.parameter !== void 0 ? { parameter: selector.parameter } : {} });
           if (args.includeContext) base.pathContext = require_semantic_path_context().collect(graph, args, from, to);
           base.selectedValues = { from: from.slice(0, 8).map((n) => selectedValue(n, args.from)), to: to.slice(0, 8).map((n) => selectedValue(n, args.to || args.target)), omitted: Math.max(0, from.length - 8) + Math.max(0, to.length - 8), meaning: "Source expressions at selected values; these are not observed runtime amounts" };
-          if (!fromLine && !from.length || !toLine && !to.length) base.gaps.push({ kind: "endpoint-not-found", detail: "No exact " + (!from.length ? "source" : "target") + " matched in this retained analysis; inspect semantic_search with the same analysis" });
+          if (!fromLine && !from.length || !toLine && !to.length) base.gaps.push({ kind: "endpoint-not-found", detail: "No exact " + (!fromLine && !from.length ? "source" : "target") + " matched in this retained analysis; inspect semantic_search with the same analysis" });
           if (mode !== "reachability") {
             base.deepRequests = [];
+            const ambiguous = from.length > 1 || to.length > 1;
+            if (ambiguous) base.gaps.push({ kind: "endpoint-ambiguous", detail: "Several symbols match. Use repo, signature or file and line from selectedValues to select one endpoint." });
+            let shared = false;
             for (const a of graph.byAnalysis.values()) {
               const starts = from.filter((n) => n.analysisId === a.id), ends = to.filter((n) => n.analysisId === a.id);
               if (!fromLine && !starts.length || !toLine && !ends.length) continue;
+              if (ambiguous) continue;
               const nodeIds = (ns, source) => ns.flatMap((n) => {
                 const selector = source ? args.from : args.to || args.target, parameter = selector?.parameter, argument = selector?.argument;
                 if (n.kind === "method") return mode === "controlflow" ? source ? [n.locator.nodeId] : n.returnId ? [String(n.returnId)] : [] : source || parameter !== void 0 ? n.parameters.filter((p) => p.index > 0 && (parameter === void 0 || p.name === parameter || p.index === parameter)).map((p) => String(p.id)) : n.returnId ? [String(n.returnId)] : [];
-                if (n.kind === "call") return mode === "controlflow" || source ? [n.locator.nodeId] : n.arguments.filter((p) => p.index > 0 && (argument === void 0 || p.index === argument)).map((p) => String(p.id));
+                if (n.kind === "call") return mode === "controlflow" || source && argument === void 0 ? [n.locator.nodeId] : n.arguments.filter((p) => p.index > 0 && (argument === void 0 || p.index === argument)).map((p) => String(p.id));
                 if (n.kind === "port") {
                   if (n.callId) {
                     const record = parse(a.db.prepare("select raw from records where type='call' and id=?").get(String(n.callId)));
@@ -871,7 +905,11 @@ var require_semantic_query_engine = __commonJS({
                 const relative = require_semantic_protocol().relative(selector.file);
                 if (!Number.isInteger(selector.line) || selector.line < 1) throw Error("A line endpoint requires a positive line and relative file");
                 if (selector.analysisId && selector.analysisId !== a.id) return null;
-                const matches = sources(a).filter((s) => (!selector.repo || s.repo === selector.repo) && (!selector.sha || s.sha === selector.sha));
+                let matches = sources(a).filter((s) => (!selector.repo || s.repo === selector.repo) && (!selector.sha || s.sha === selector.sha));
+                if (matches.length > 1) {
+                  const present = a.db.prepare("select 1 from records where type='symbol' and file=? limit 1");
+                  matches = matches.filter((s) => present.get(s.prefix ? s.prefix + "/" + relative : relative));
+                }
                 if (matches.length !== 1) {
                   base.gaps.push({ kind: "line-source-ambiguous", detail: "Select an exact repo for a line endpoint in a composite CPG" });
                   return null;
@@ -879,11 +917,17 @@ var require_semantic_query_engine = __commonJS({
                 return { file: matches[0].prefix ? matches[0].prefix + "/" + relative : relative, line: selector.line, ...Object.fromEntries(["column", "code", "nodeLabel", "nodeId"].filter((k) => selector[k] !== void 0).map((k) => [k, selector[k]])) };
               };
               const fromLocation = location(args.from), toLocation = location(args.to || args.target);
+              if (fromLine && !fromLocation || toLine && !toLocation) continue;
+              shared = true;
               const fromNodeIds = nodeIds(starts, true), toNodeIds = nodeIds(ends, false);
-              if ((fromLine ? fromLocation : fromNodeIds.length) && (toLine ? toLocation : toNodeIds.length) && from.length <= 1 && to.length <= 1) base.deepRequests.push({ analysisId: a.id, request: { operation, mode, fromNodeIds, toNodeIds, ...base.pathContext?.receiverConstraints ? { receiverConstraints: { receiver: base.pathContext.receiverConstraints.receiver, excludedMethodIds: base.pathContext.receiverConstraints.excludedMethodIds, unsafe: base.pathContext.receiverConstraints.unsafe } } : {}, ...fromLocation ? { fromLocation } : {}, ...toLocation ? { toLocation } : {}, maxPaths, maxHops, budgetMs: bounded(args.budgetMs, 5e3, 100, 3e4) } });
-              else base.gaps.push({ kind: "endpoint-value-unavailable", analysisId: a.id, detail: "Resolved symbols have no matching value endpoint; check parameter name/index and one-based call argument index" });
+              if ((fromLine ? fromLocation : fromNodeIds.length) && (toLine ? toLocation : toNodeIds.length)) base.deepRequests.push({ analysisId: a.id, request: { operation, mode, fromNodeIds, toNodeIds, ...base.pathContext?.receiverConstraints ? { receiverConstraints: { receiver: base.pathContext.receiverConstraints.receiver, excludedMethodIds: base.pathContext.receiverConstraints.excludedMethodIds, unsafe: base.pathContext.receiverConstraints.unsafe } } : {}, ...fromLocation ? { fromLocation } : {}, ...toLocation ? { toLocation } : {}, maxPaths, maxHops, budgetMs: bounded(args.budgetMs, 5e3, 100, 3e4) } });
+              else {
+                const source = !fromLine && !fromNodeIds.length, n = source ? starts[0] : ends[0];
+                const values = (n.parameters || n.arguments || []).filter((p) => p.index > 0).map((p) => p.name || p.index);
+                base.gaps.push({ kind: "endpoint-value-unavailable", analysisId: a.id, detail: (source ? "Source " : "Target ") + n.name + " has no matching value. " + (values.length ? "Available " + (n.parameters ? "parameters" : "arguments") + " (one-based): " + values.join(", ") : "Select a concrete expression or use reachability for a call without values.") });
+              }
             }
-            if (!base.deepRequests.length) base.gaps.push({ kind: "dataflow-boundary", detail: "No single CPG contains both resolved value endpoints; call/transport reachability cannot prove distributed value flow" });
+            if (!shared && !ambiguous && !fromLine && !toLine && from.length && to.length) base.gaps.push({ kind: "dataflow-boundary", detail: "Endpoints belong to separate graphs. Reindex the pinned service and its libraries with composite:true. Transport reachability alone cannot prove value flow." });
             base.proof = { kind: mode, status: "requires-deep-query", feasibility: "unknown" };
           }
           {

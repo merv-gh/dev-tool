@@ -25,7 +25,7 @@ test('real Joern service/library/TS flows, editable evidence, retained commits a
   const settle=async(tool,args)=>{let value=await T.call(tool,args);for(let i=0;i<40&&value.state==='running';i++)value=await T.call(tool,{...(tool==='semantic_query'?{operation:args.operation}:{}),job:value.job,waitMs:30000});assert.notEqual(value.state,'failed',JSON.stringify(value));assert.notEqual(value.state,'running','job failed to settle');return value;};
   let java,typescript,javaSymbols;
   await t.test('service and two pinned internal libraries parse as one origin-preserving Java CPG',async()=>{
-    const start=Date.now(),pending=await T.call('semantic_index',{service:'orders',env:'dev',composite:true,waitMs:0});assert.equal(pending.state,'running');assert.ok(Date.now()-start<1500);
+    const start=Date.now(),pending=await T.call('semantic_index',{service:'orders',env:'dev',waitMs:0});assert.equal(pending.state,'running');assert.ok(Date.now()-start<1500);
     java=await settle('semantic_index',{job:pending.job,waitMs:30000});assert.equal(java.ready,true,JSON.stringify(java));assert.equal(java.analyses.length,1);assert.equal(java.analyses[0].sources.length,3);
     javaSymbols=await T.call('semantic_search',{revisionSet:java.revisionSet,limit:100});for(const repo of ['P/orders','P/ledger','P/storage'])assert.ok(javaSymbols.results.some(n=>n.repo===repo),JSON.stringify(javaSymbols));
     const chain=await settle('semantic_query',{revisionSet:java.revisionSet,operation:'paths',from:{name:'onOrder',kind:'method'},to:{name:'write',kind:'method'},mode:'reachability',maxHops:12,waitMs:30000});assert.ok(chain.results.some(p=>p.nodes?.some(n=>n.repo==='P/ledger')&&p.nodes?.some(n=>n.repo==='P/storage')),JSON.stringify(chain));
@@ -34,6 +34,27 @@ test('real Joern service/library/TS flows, editable evidence, retained commits a
     const flow=await settle('semantic_query',{revisionSet:java.revisionSet,operation:'slice',mode:'dataflow',from:{kind:'method',name:'onOrder'},to:{kind:'call',name:'write'},waitMs:30000});assert.ok(flow.results.some(p=>p.kind==='data-flow'&&p.nodes.length>=2),JSON.stringify(flow));assert.equal(flow.proof.feasibility,'unknown');
     const guards=await settle('semantic_query',{revisionSet:java.revisionSet,operation:'assertions',target:{kind:'method',name:'onOrder'},waitMs:30000});assert.ok(guards.results.some(g=>g.expression?.includes('id <= 0')));assert.ok(guards.results.every(g=>g.status!=='must_hold'));
     const control=await settle('semantic_query',{revisionSet:java.revisionSet,operation:'paths',mode:'controlflow',from:{kind:'method',name:'onOrder'},to:{kind:'call',name:'persist'},waitMs:30000});assert.ok(control.results.some(p=>p.kind==='control-flow'),JSON.stringify(control));assert.ok(control.results.some(p=>p.conditions?.some(c=>c.expression?.includes('id <= 0')&&c.polarity==='false'&&c.status==='path_condition')),JSON.stringify(control));
+  });
+  await t.test('Spring starter dispatches a generic handler through an inherited template into the service',async()=>{
+    const query=(mode,to,entry='receive')=>settle('semantic_query',{revisionSet:java.revisionSet,operation:'paths',mode,
+      from:{kind:'method',repo:'P/ledger',name:entry,parameter:'payload'},to,maxHops:30,waitMs:30000});
+    const chain=await query('reachability',{kind:'method',name:'saveOrder'});
+    assert.ok(chain.results.some(p=>p.nodes.map(n=>n.name).join('/')==='receive/process/doProcess/saveOrder'),JSON.stringify(chain));
+    const callers=await settle('semantic_query',{revisionSet:java.revisionSet,operation:'callers',target:{kind:'method',name:'doProcess',repo:'P/orders'},waitMs:30000});
+    assert.ok(callers.results.some(r=>r.node.repo==='P/ledger'&&r.node.name==='process'),JSON.stringify(callers));
+    const flow=await query('dataflow',{kind:'call',name:'saveOrder',argument:1});
+    assert.ok(flow.results.some(p=>p.kind==='data-flow'&&['P/ledger','P/orders'].every(repo=>p.nodes.some(n=>n.repo===repo))),JSON.stringify(flow));
+    const broadcast=await query('dataflow',{kind:'call',name:'saveOrder',argument:1},'broadcast');
+    assert.ok(broadcast.results.some(p=>p.kind==='data-flow'&&p.nodes.some(n=>n.repo==='P/orders')),JSON.stringify(broadcast));
+    const trace=await settle('semantic_trace',{analysis:java.analyses[0].id,from:{kind:'method',name:'receive',parameter:'payload'},
+      to:{kind:'call',name:'saveOrder',argument:1},includeControl:false,all:true,waitMs:30000});
+    assert.equal(trace.sides[0].data.status,'static-candidates',JSON.stringify(trace.sides[0].gaps));
+    assert.ok(trace.sides[0].context.methods.some(n=>n.name==='doProcess'&&n.repo==='P/orders'));
+    for(const sink of ['unrelatedSink','saveNumber'])for(const mode of ['reachability','dataflow']){
+      const wrong=await query(mode,mode==='dataflow'?{kind:'call',name:sink,argument:1}:{kind:'method',name:sink});
+      assert.equal(wrong.results.length,0,JSON.stringify(wrong));
+      assert.ok(!wrong.gaps.some(g=>g.kind==='deep-query-failed'||g.kind.startsWith('endpoint-')));
+    }
   });
   await t.test('editing one Java body updates the guard and retains the original cross-library CPG',async()=>{
     const file=path.join(orders.dir,'src/main/java/example/Orders.java');
@@ -46,7 +67,7 @@ test('real Joern service/library/TS flows, editable evidence, retained commits a
     assert.notEqual(next.revisionSet,java.revisionSet);
     if(process.env.DT_EXPECT_JVM_REUSE==='1'){
       assert.equal(next.analyses[0].jvm,'reused');
-      assert.deepEqual(next.analyses[0].incremental,{files:3,rebuilt:1,reused:2});
+      assert.deepEqual(next.analyses[0].incremental,{files:9,rebuilt:1,reused:8});
     }
     const guard=async revisionSet=>settle('semantic_query',{revisionSet,operation:'paths',mode:'controlflow',from:{kind:'method',name:'onOrder'},to:{kind:'call',name:'persist'},waitMs:30000});
     for(const [revisionSet,limit] of [[next.revisionSet,17],[java.revisionSet,0]]){

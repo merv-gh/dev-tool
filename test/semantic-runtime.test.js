@@ -217,3 +217,22 @@ exec "${process.execPath}" -e 'require("node:readline").createInterface({input:p
   await replacement.closed;
   assert.ok(replacement.dead);
 });
+
+test('service queries prefer the composite over duplicate standalone library generations',t=>{
+  const S=require('../lib/semantic-code'),passport=require('../lib/passport');
+  const app={repo:'P/shop',revisionKey:'shop-pin',sha:'a'.repeat(40)};
+  const lib={repo:'P/starter',revisionKey:'starter-pin',sha:'b'.repeat(40)};
+  t.mock.method(passport,'load',()=>({codeIndex:app.revisionKey,libraries:[{index:lib.revisionKey}]}));
+  const publish=(source,stamp)=>{
+    const id=crypto.randomBytes(32).toString('hex')+'-'+crypto.randomBytes(16).toString('hex');
+    const dir=path.join(S.base(),'analyses',id);
+    fs.mkdirSync(dir,{recursive:true});
+    fs.writeFileSync(path.join(dir,'manifest.json'),JSON.stringify({...source,owner:A.owner(),id,language:'java',builtAt:stamp}));
+    t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+    return id;
+  };
+  const id=publish({...app,sources:[app,lib]},'2026-01-01');
+  const standalone=publish(lib,'2026-01-02');
+  assert.deepEqual(S.resolve({service:'shop'}).map(m=>m.id),[id]);
+  assert.equal(S.resolve({analysis:standalone})[0].id,standalone);
+});

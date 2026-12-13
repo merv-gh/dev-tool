@@ -157,3 +157,28 @@ test('qualified signature candidates are distinguished from native CPG CALL edge
  const a=analysis('P/service',sha('a'),[symbol(1,'entry','App.entry'),symbol(2,'save','Store.save:void(int)'),call(10,1,null,'Store.save:void(int)')]);
  const result=await Q.query({operation:'callees',target:{name:'entry'}},[a]);assert.equal(result.results[0].edge.kind,'signature-call');assert.equal(result.results[0].edge.certainty,'candidate');assert.equal(result.results[0].edge.evidence.resolution,'exact-signature-candidate');
 });
+
+test('abstract handler declarations, conflicting beans, and invalid values have distinct resolutions',async()=>{
+ const type=(id,name,parents=[])=>({type:'type',id:String(id),file:'src/App.java',name,fullName:name,inherits:parents});
+ const records=[type(10,'Handler'),type(11,'Orders',['Handler']),symbol(1,'process','Handler.process:void(int)',{owner:'Handler',abstract:true}),
+   symbol(2,'process','Orders.process:void(int)',{owner:'Orders'}),{...call(20,2,null,'Db.save:void(int)'),name:'save'}];
+ const a=analysis('P/orders',sha('a'),records);
+ const query={operation:'slice',mode:'dataflow',from:{kind:'method',name:'process',parameter:'amount'},to:{kind:'call',name:'save',argument:1}};
+ let sent;
+ const runQuery=async(a,request)=>{sent=request;return{records:[{type:'summary',truncated:false,gaps:[]}]};};
+ await Q.query(query,[a],{runQuery});
+ assert.deepEqual(sent.fromNodeIds,['1002']);
+ assert.deepEqual(sent.toNodeIds,['999']);
+ sent=null;
+ const invalid=await Q.query({...query,to:{...query.to,argument:3}},[a],{runQuery});
+ assert.equal(sent,null);
+ assert.ok(invalid.gaps.some(g=>g.kind==='endpoint-value-unavailable'&&g.detail.includes('save')));
+ assert.ok(!invalid.gaps.some(g=>g.kind==='dataflow-boundary'));
+ const b=analysis('P/orders',sha('b'),[...records,type(12,'Refunds',['Handler']),symbol(3,'process','Refunds.process:void(int)',{owner:'Refunds'})]);
+ const ambiguous=await Q.query(query,[b],{runQuery});
+ assert.equal(sent,null);
+ assert.ok(ambiguous.gaps.some(g=>g.kind==='endpoint-ambiguous'));
+ assert.ok(!ambiguous.gaps.some(g=>['dataflow-boundary','endpoint-value-unavailable'].includes(g.kind)));
+ await Q.query({...query,from:{...query.from,signature:'Refunds.process:void(int)'}},[b],{runQuery});
+ assert.deepEqual(sent.fromNodeIds,['1003']);
+});

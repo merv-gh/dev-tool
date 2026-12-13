@@ -18271,7 +18271,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "9031754343ebde6d2ac469ceb88ac92e99e9a7a5c28ec5d105c7b0e267af2a9c",
+      sourceDigest: "abb57cfe205a63275075dd496f347fa25a985d6c83d7214cb9c33db22acfa710",
       machines: [
         {
           id: "IO.atomic-file",
@@ -21589,7 +21589,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/semantic-code.js",
-              line: 162,
+              line: 176,
               snippet: "const lifecycle = require('./state-machine').create(require('./lifecycles').semanticPublication);"
             }
           ],
@@ -21677,7 +21677,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/semantic-code.js",
-              line: 249,
+              line: 277,
               snippet: "const lifecycle = require('./state-machine').create(require('./lifecycles').deepQuery);"
             }
           ],
@@ -67661,21 +67661,25 @@ var require_semantic_path_context = __commonJS({
           if (target?.kind !== "method") continue;
           let targets = [target];
           if (target.abstract) {
-            const h = receiver ? hierarchy(a, receiver) : null, symbols = cache(a).symbols || (cache(a).symbols = records(a, "symbol", void 0, 10001));
-            truncated ||= symbols.length > 1e4;
-            targets = [];
-            for (const row of symbols) {
-              if (row.name !== target.name || row.abstract || row.signature !== target.methodSignature) continue;
-              const chain = hierarchy(a, row.owner);
-              if (!chain.levels.some((l) => l.name === target.owner)) continue;
-              if (h && !h.levels.some((l) => l.name === row.owner)) {
-                excludedMethods.add(String(row.id));
-                continue;
+            const siblings = (graph.adjacency.get(m.id) || []).filter((e) => e.kind === "virtual-dispatch" && e.evidence?.nodeId === edge.evidence?.nodeId);
+            targets = siblings.map((e) => graph.nodes.get(e.to)).filter(Boolean);
+            if (!targets.length && !a.capabilities?.callbackBindings) {
+              const chain = receiver ? hierarchy(a, receiver) : null;
+              const h = chain?.levels.some((l) => l.name === target.owner) ? chain : null;
+              const symbols = cache(a).symbols || (cache(a).symbols = records(a, "symbol", void 0, 10001));
+              truncated ||= symbols.length > 1e4;
+              for (const row of symbols) {
+                if (row.name !== target.name || row.abstract || row.signature !== target.methodSignature) continue;
+                if (!hierarchy(a, row.owner).levels.some((l) => l.name === target.owner)) continue;
+                if (h && !h.levels.some((l) => l.name === row.owner)) {
+                  excludedMethods.add(String(row.id));
+                  continue;
+                }
+                targets.push(graph.symbol(a, row));
               }
-              targets.push(graph.symbol(a, row));
             }
             append({ id: String(edge.evidence?.nodeId || edge.id), type: "fact", kind: "dispatch", expression: target.signature, repo: edge.evidence?.repo, sha: edge.evidence?.sha, receiver: receiver || null, candidates: targets.map((n) => ({ signature: n.signature, repo: n.repo, file: n.file, line: n.line })), status: "candidate-dispatch", file: edge.evidence?.file, line: edge.evidence?.line });
-            gaps.push({ kind: "dispatch-runtime-unknown", detail: receiver ? "Receiver class was explicitly selected; Spring bean choice, proxies and runtime dispatch remain unverified" : "Multiple runtime implementations can apply; select a receiver to narrow retained candidates" });
+            gaps.push({ kind: "dispatch-runtime-unknown", detail: "Spring bean selection, proxies and runtime dispatch remain unverified" });
           }
           for (const n of targets) if (depth < 12) push(graph.byAnalysis.get(n.analysisId), n, depth + 1, target.abstract ? "candidate virtual dispatch" : edge.kind);
           else {
@@ -68379,8 +68383,9 @@ var require_semantic_code = __commonJS({
       const selectors = String(args.repos || args.revisionKey || args.repo || "").split(",").filter(Boolean);
       let selected = all.filter((m) => (!selectors.length || selectors.some((s) => m.repo === s || m.revisionKey === s || m.id === s || m.repo.split("/").pop() === s)) && (!args.env || !m.env || m.env === args.env));
       selected = selected.filter((m) => !m.workspace || selectors.some((s) => s === m.revisionKey || s === m.id || s === `work/${m.workspace}`));
-      if (args.service) {
-        const passport = require_passport().load(args.service), keys = new Set([passport?.codeIndex, ...(passport?.libraries || []).map((l) => l.index)].filter(Boolean));
+      const passport = args.service && require_passport().load(args.service);
+      if (passport) {
+        const keys = new Set([passport.codeIndex, ...(passport.libraries || []).map((l) => l.index)].filter(Boolean));
         if (keys.size) selected = selected.filter((m) => keys.has(m.revisionKey));
       }
       const latest = /* @__PURE__ */ new Map();
@@ -68389,6 +68394,11 @@ var require_semantic_code = __commonJS({
         if (!old || current.has(m.id) && !current.has(old.id) || current.has(m.id) === current.has(old.id) && m.builtAt > old.builtAt) latest.set(k, m);
       }
       selected = [...latest.values()];
+      if (passport?.codeIndex) {
+        const root = passport.codeIndex;
+        const composite = selected.find((m) => m.language === "java" && m.revisionKey === root && m.sources?.length);
+        if (composite) selected = selected.filter((m) => m === composite || m.language !== "java" || !(m.sources?.length ? m.sources : [m]).every((item) => composite.sources.some((s) => s.repo === item.repo && s.sha === item.sha && s.revisionKey === item.revisionKey)));
+      }
       return selected.map((m) => ({ ...load(m.id), ...args.service ? { service: args.service } : {} }));
     }
     function headers() {
@@ -68701,7 +68711,19 @@ var require_semantic_code = __commonJS({
         if (info.protocol !== P.VERSION || !info.scriptsDigest) throw P.error("Semantic worker protocol mismatch", "DT_SEMANTIC_CONTRACT", 502);
         writeJson(path3.join(base(), "worker.json"), info);
         const javaSources = snapshots.filter((s) => s.list.some((f) => /\.java$/i.test(f.path)));
-        const composite = args.composite && javaSources.length > 1 ? compositeSource(javaSources) : null;
+        const root = javaSources[0], connected = new Set(root ? [root.repoName] : []);
+        if (args.composite == null && javaSources.length > 1) {
+          const byRepo = new Map(javaSources.map((s) => [s.repoName, s.sha]));
+          const edges = /* @__PURE__ */ new Map();
+          for (const d of dependencies) {
+            if (byRepo.get(d.fromRepo) !== d.fromSha || byRepo.get(d.toRepo) !== d.toSha) continue;
+            if (!edges.has(d.fromRepo)) edges.set(d.fromRepo, []);
+            edges.get(d.fromRepo).push(d.toRepo);
+          }
+          for (const name of connected) for (const child of edges.get(name) || []) connected.add(child);
+        }
+        const combine = args.composite ?? connected.size === javaSources.length;
+        const composite = combine && javaSources.length > 1 ? compositeSource(javaSources) : null;
         const tasks = snapshots.flatMap((source) => {
           const languages = [...new Set(source.list.flatMap((f) => /\.java$/i.test(f.path) ? ["java"] : /\.(?:[cm]?js|jsx|ts|tsx)$/i.test(f.path) ? ["js"] : []))];
           if (!languages.length) log(`No supported Java/JS/TS source in ${source.repoName}`);
@@ -77589,7 +77611,10 @@ var require_service_architecture = __commonJS({
         const languages = new Set(arr(idx?.list).flatMap((f) => /\.java$/i.test(f.path) ? ["java"] : /\.(?:[cm]?js|jsx|ts|tsx)$/i.test(f.path) ? ["js"] : []));
         return [...languages.size ? languages : [null]].map((language) => ({ ...pin, language }));
       });
-      const missing = () => required.filter((pin) => !matches.some((a) => (!pin.language || a.language === pin.language) && sources(a).some((s) => s.repo === pin.repo && s.sha === pin.sha)));
+      const java = required.filter((pin) => pin.language === "java");
+      const covers = (a, pin) => sources(a).some((s) => s.repo === pin.repo && s.sha === pin.sha);
+      const combined = (a) => a.language === "java" && java.every((pin) => covers(a, pin)) && a.capabilities?.callbackBindings;
+      const missing = () => required.filter((pin) => pin.language === "java" ? !matches.some(combined) : !matches.some((a) => (!pin.language || a.language === pin.language) && covers(a, pin)));
       let indexing = { state: args.analyses?.length ? "selected" : args.joern === false ? "disabled" : "reused" };
       if (args.joern !== false && !args.analyses?.length && missing().length) {
         if (!S.capabilities().configured) {
@@ -77615,6 +77640,7 @@ var require_service_architecture = __commonJS({
       }
       if (!args.analyses?.length) {
         const covered = /* @__PURE__ */ new Set();
+        matches.sort((a, b) => Number(!!combined(b)) - Number(!!combined(a)) || sources(b).length - sources(a).length);
         selected = matches.filter((a) => {
           const keys = sources(a).map((s) => [s.repo, s.sha, a.language].join(":"));
           if (keys.every((k) => covered.has(k))) return false;
@@ -87357,7 +87383,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "9031754343ebde6d2ac469ceb88ac92e99e9a7a5c28ec5d105c7b0e267af2a9c";
+      if (true) return "abb57cfe205a63275075dd496f347fa25a985d6c83d7214cb9c33db22acfa710";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -93845,7 +93871,7 @@ var require_tools_semantic = __commonJS({
       const bounds = { limit: { ...int("Result page size", 30), minimum: 1, maximum: 200 }, cursor: str("Opaque cursor from the same retained result"), budgetMs: { ...int("Query time budget", 5e3), minimum: 100, maximum: 3e4 }, ...response };
       return [
         { name: "semantic_capabilities", description: "Read semantic engine readiness, versions, supported operations and resource limits. Missing semantic coverage never changes native code search.", input: {}, run: () => present(S().capabilities(), { title: "Semantic capabilities" }) },
-        { name: "semantic_index", description: "Index an exact repository/service revision as an owned job; use job to inspect it. No target lists retained analyses. Reparse preserves the last good generation. Cancel through job_cancel.", input: { ...scope, versions: { type: "boolean", default: false }, composite: { type: "boolean", default: false, description: "Parse the exact service Java dependency closure together" }, reparse: { type: "boolean", default: false }, job: str("Existing semantic job id; observes the same job"), waitMs: { ...int("Observation wait, max 30000 ms", 0), minimum: 0, maximum: 3e4 } }, run: async (a) => present(await S().index(a.slug && !a.repo ? { ...a, repo: a.slug } : a), { title: "Semantic index" }) },
+        { name: "semantic_index", description: "Index an exact repository/service revision as an owned job; use job to inspect it. No target lists retained analyses. Reparse preserves the last good generation. Cancel through job_cancel.", input: { ...scope, versions: { type: "boolean", default: false }, composite: { type: "boolean", description: "Java dependencies share one graph by default. False separates them, true also combines unrelated roots." }, reparse: { type: "boolean", default: false }, job: str("Existing semantic job id; observes the same job"), waitMs: { ...int("Observation wait, max 30000 ms", 0), minimum: 0, maximum: 3e4 } }, run: async (a) => present(await S().index(a.slug && !a.repo ? { ...a, repo: a.slug } : a), { title: "Semantic index" }) },
         { name: "semantic_search", description: "Search retained symbols or typed ports, with source locations and exact revisions. Missing analysis reports a build suggestion; it never starts an implicit parse.", input: { ...selection, query: str("Symbol, signature, file or port words"), kind: str("Optional symbol or typed port kind"), ports: { type: "boolean", default: false, description: "Search typed boundary ports instead of symbols" }, ...bounds }, run: async (a) => present(await S().query({ ...a, operation: a.ports ? "ports" : "symbols" }), { title: "Semantic search" }) },
         { name: "semantic_trace", inputRules: traceRules, description: "Explain a change path: analysis=<id> or analyses=[beforeId,afterId], from and to required. Method input: from.name + parameter; sink: to.name + argument. Collects conditions, loops, stream filters/maps and inherited-library logic; from.receiver selects a concrete subclass. Graph/readable evidence, not runtime proof. List missing analyses: semantic_index; whole-entry map: semantic_query flowmap.", input: { env, analysis: selection.analysis, analyses: { ...selection.analyses, maxItems: 2 }, from: { ...traceSelector, description: "Start method parameter, ingress port or exact code line; receiver selects an inherited concrete class" }, to: { ...traceSelector, description: "Target call argument, return, exit port or exact code line" }, after_from: { ...traceSelector, description: "Complete source selector for the after revision when lines/expressions moved" }, after_to: { ...traceSelector, description: "Complete target selector for the after revision when lines/expressions moved" }, assumptions: { type: "array", maxItems: 20, items: { type: "object", properties: { expression: { type: "string", minLength: 1, maxLength: 1e3 }, holds: { type: "boolean" } }, required: ["expression", "holds"], additionalProperties: false } }, includeControl: { type: "boolean", default: true }, includeContext: { type: "boolean", default: true, description: "Collect bounded reachable source changes, loops, stream callbacks and library dispatch assumptions separately from selected paths" }, maxPaths: { ...int("Paths per layer per revision", 8), minimum: 1, maximum: 20 }, maxHops: { ...int("Nodes per path", 60), minimum: 1, maximum: 100 }, budgetMs: bounds.budgetMs, job: str("Observe this owned trace job without repeating it"), waitMs: { ...int("Observation wait", 0), minimum: 0, maximum: 3e4 } }, run: async (a) => {
           const value = await S().query({ ...a, operation: "trace" });

@@ -1,6 +1,6 @@
 {
   "protocol": "dt.release-inventory/v1",
-  "sourceDigest": "9031754343ebde6d2ac469ceb88ac92e99e9a7a5c28ec5d105c7b0e267af2a9c",
+  "sourceDigest": "abb57cfe205a63275075dd496f347fa25a985d6c83d7214cb9c33db22acfa710",
   "tools": [
     {
       "name": "find",
@@ -3056,11 +3056,13 @@
         "test/semantic-path-trace.live.test.js",
         "test/semantic-path-trace.test.js",
         "test/semantic-ui.test.js",
+        "test/semantic.live.test.js",
         "test/trace-discovery-eval.test.js",
         "test/trace-discovery.test.js"
       ],
       "integrationReferences": [
-        "test/semantic-path-trace.live.test.js"
+        "test/semantic-path-trace.live.test.js",
+        "test/semantic.live.test.js"
       ]
     },
     {
