@@ -1,7 +1,7 @@
 {
   "protocol": "dt.repo-source/v1",
   "repo": "dev-tool",
-  "sourceDigest": "72f7d6f5b5534ef3dad4fdd8613b4c3656b6124d8e8510a82bea85ce65b01803",
+  "sourceDigest": "2038d17cf375aea370ff4baabfb3a5f656e53c65296d566d41d9b74beccb529b",
   "machines": [
     {
       "id": "IO.atomic-file",
@@ -1526,7 +1526,7 @@
       "consumers": [
         {
           "file": "lib/access.js",
-          "line": 37,
+          "line": 38,
           "snippet": "const lifecycle = require('./state-machine').create(require('./lifecycles').identity);"
         }
       ],
@@ -2675,7 +2675,7 @@
       "consumers": [
         {
           "file": "lib/workspace.js",
-          "line": 282,
+          "line": 349,
           "snippet": "const lifecycle = require('./state-machine').create(require('./lifecycles').workspacePush);"
         }
       ],
@@ -2965,7 +2965,7 @@
         },
         {
           "file": "lib/workspace.js",
-          "line": 421,
+          "line": 488,
           "snippet": "function preparations(){return opening ||= new(require('./keyed-work').KeyedWork)(require('./lifecycles').preparation,{retainTick:false});}"
         }
       ],

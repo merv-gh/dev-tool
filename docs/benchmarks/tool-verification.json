@@ -1,6 +1,6 @@
 {
   "protocol": "dt.release-inventory/v1",
-  "sourceDigest": "72f7d6f5b5534ef3dad4fdd8613b4c3656b6124d8e8510a82bea85ce65b01803",
+  "sourceDigest": "2038d17cf375aea370ff4baabfb3a5f656e53c65296d566d41d9b74beccb529b",
   "tools": [
     {
       "name": "find",
@@ -1091,6 +1091,7 @@
         "test/test-leases-model.test.js",
         "test/tool-contracts.test.js",
         "test/trace-discovery-eval.test.js",
+        "test/webui-handoff.test.js",
         "test/workflows.test.js"
       ],
       "integrationReferences": []
@@ -1117,6 +1118,7 @@
       "referenceTests": [
         "test/trace-discovery-eval.test.js",
         "test/trace-discovery.test.js",
+        "test/webui-handoff.test.js",
         "test/workbench-links.test.js",
         "test/workbench.test.js"
       ],
@@ -1213,7 +1215,8 @@
       "referenceTests": [
         "test/developer-workflow.test.js",
         "test/server.test.js",
-        "test/webui-context.test.js"
+        "test/webui-context.test.js",
+        "test/webui-handoff.test.js"
       ],
       "integrationReferences": []
     },
@@ -1224,6 +1227,7 @@
       "inputSchema": true,
       "resultContract": false,
       "referenceTests": [
+        "test/webui-handoff.test.js",
         "test/workbench-discovery.test.js",
         "test/workbench-model-eval.test.js"
       ],
@@ -1244,6 +1248,7 @@
         "test/test-leases-model.test.js",
         "test/tool-output.test.js",
         "test/webui-context.test.js",
+        "test/webui-handoff.test.js",
         "test/workbench.test.js",
         "test/workflows.test.js",
         "test/workspace-retention.test.js"
@@ -1270,6 +1275,7 @@
         "test/test-leases-model.test.js",
         "test/testdata.live.test.js",
         "test/webui-context.test.js",
+        "test/webui-handoff.test.js",
         "test/workbench-explorer-ui.test.js",
         "test/workflows.test.js",
         "test/workspace-retention.test.js",
@@ -1303,6 +1309,7 @@
         "test/fastrun.live.test.js",
         "test/gradle.live.test.js",
         "test/runner.live.test.js",
+        "test/webui-handoff.test.js",
         "test/workspace.live.test.js"
       ],
       "integrationReferences": [
@@ -2466,7 +2473,8 @@
       "resultContract": false,
       "referenceTests": [
         "test/developer-workflow-ui.test.js",
-        "test/developer-workflow.test.js"
+        "test/developer-workflow.test.js",
+        "test/webui-handoff.test.js"
       ],
       "integrationReferences": []
     },
@@ -3638,6 +3646,7 @@
         "test/tool-output.test.js",
         "test/trace-discovery-eval.test.js",
         "test/webui-context.test.js",
+        "test/webui-handoff.test.js",
         "test/workbench-model-eval.test.js",
         "test/workflows.test.js"
       ],

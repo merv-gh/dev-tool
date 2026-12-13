@@ -47,7 +47,15 @@ DT_TOOL_PROFILE=assisted LLM_CONTEXT_WINDOW=8192 node cli.js webui-setup \
 
 Setup updates the shared dt connection and model settings. Substitute the actual window, model and reachable server URLs. Follow the authentication instructions below on shared installations. Enable forwarded user and chat headers. A missing chat ID cannot identify a previous chat. Check the story returned by `workspace_resume` before relying on continuity.
 
-**Choose where code lives.** Open Workbench in the same story as the chat. The task picker records evidence. **Working checkout** controls source edits. A checkout created in one chat stays local to that chat. For cross-chat work, create a private project with `global_context_open` and call `workspace_open` or `workspace_create` through `global_context_call` in that project. In each new chat select the project, choose its checkout and click **Use checkout**. Disconnect releases the selection without deleting files. Attaching task notes alone never moves files or expands access.
+**If a chat stops responding**, start a new one and ask “Resume my checkout, show the current patch and read the changed files before continuing.” The original chat can stay closed. The default Qwen profile can run the following sequence.
+
+1. Call `workspace_resume({})`. A fresh chat selects a sole checkout. With several checkouts inspect `choices` by repository, ref and last use. For more results pass `nextOffset` as `offset`.
+2. If needed, call `workspace_resume({"workspace":"<id>"})`. The selection is private to this chat. The changed-file preview comes from Git and includes untracked files. The last save receipt belongs to this chat and can be older than the current file.
+3. Call `tool_execute({"name":"workspace_patch","arguments":{"workspace":"<id>"}})`. This generates a current diff and download. A previous download is a snapshot. Read the files again for their current revisions before editing. A new checkout with `fresh=true` will not contain these edits.
+
+Open WebUI forwards the chat and user IDs with `ENABLE_FORWARD_USER_INFO_HEADERS=true`. Shared checkouts require the same dt principal and matching forwarded user identity. Use separate authenticated credentials for different users on team servers. Forwarded headers alone cannot authenticate a user. Personal installations also find older checkouts with a chat UUID or matching saved session. Older team checkouts without recorded user information remain isolated. Explicit task headers, story-bound tokens and MCP sessions keep their own scopes.
+
+**Private projects** still use `global_context_open` and `global_context_call`. Select the project and checkout in each chat. Disconnect clears the selection without deleting files. Chat messages and private task notes stay separate. Save a handoff in task memory when the next chat also needs the reasoning behind an edit.
 
 | Intent | Tool call |
 | --- | --- |

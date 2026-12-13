@@ -262,7 +262,7 @@ services:
       WEBUI_AUTH: "false"                                  # single local user (admin)
       ENABLE_PERSISTENT_CONFIG: "false"                    # this file stays the source of truth on every start
       ENABLE_TOOL_SERVERS: "true"
-      ENABLE_FORWARD_USER_INFO_HEADERS: "true"           # tool calls say which chat they come from: dt reuses that chat's workspace
+      ENABLE_FORWARD_USER_INFO_HEADERS: "true"           # Forward user and chat IDs for workspace recovery
       # Keep the native Compact action. Setup enables automatic summaries only in auto mode.
       ENABLE_CONTEXT_COMPACTION: ${ENABLE_CONTEXT_COMPACTION:-true}
       CONTEXT_COMPACTION_TOKEN_THRESHOLD: "2147483647"       # manual until setup applies the selected policy

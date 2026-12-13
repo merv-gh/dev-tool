@@ -958,7 +958,7 @@ dt runs it once at start and prints the problems to the log.
 
 **Workspaces and builds:**
 - `workspace_open` first reuses the matching repo/ref in the authenticated task, preserving edits and prepared builds across reconnects and process restarts. Reuse does not pull, reset or contact Bitbucket. `fresh=true` creates a separate checkout; existing work stays intact. A new checkout can copy an already-fetched commit locally.
-- Different principals and chat/task scopes remain isolated. To continue one task across chats or MCP reconnects, send a stable `X-DT-Story` (for example a ticket ID) or use a story-bound token. Without it, Open WebUI chat IDs and MCP session IDs select separate scopes. Start with `workspace_list` in the intended scope; an empty list in a different chat does not mean the old checkout was deleted.
+- In a fresh Open WebUI chat call `workspace_resume({})` to [recover the current checkout and patch](docs/openwebui-workflows.md#resume-a-change-across-chats). The same user can continue editing the original Git tree. Each chat keeps its own selection. Explicit `X-DT-Story`, story-bound credentials and MCP sessions remain separate. Use a stable story ID to continue an explicit task across reconnects.
 - It runs as a job, so a big repo answers "running" instead of hitting the chat client's timeout.
 - Builds run with a clean environment: PATH, HOME, locale, proxies and JAVA_HOME, plus `tests.passEnv`, `tests.env` and the repository settings. Build scripts and tests can't read dt's API key or tokens.
 - Gradle uses its build cache (`--build-cache`), shared by all workspaces through the Gradle home.
