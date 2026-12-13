@@ -1,7 +1,7 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 
-test('Qwen chooses production tools for a service inventory, a boundary diff and timed checks',{skip:!process.env.DT_TEST_QWEN,timeout:960000},async t=>{
+test('Qwen selects tools from the compact profile for a service inventory, a boundary diff and timed checks',{skip:!process.env.DT_TEST_QWEN,timeout:960000},async t=>{
   const model=process.env.DT_TEST_QWEN;
   for(const key of Object.keys(process.env))if(key.startsWith('DT_'))delete process.env[key];
   const home=fs.mkdtempSync(path.join(os.tmpdir(),'dt-model-ports-'));
@@ -9,9 +9,9 @@ test('Qwen chooses production tools for a service inventory, a boundary diff and
   fs.writeFileSync(path.join(home,'config.json'),JSON.stringify({envs:{dev:{}},scripts:{starters:false}}));
   const T=require('../lib/tools'),M=require('../lib/model-tools');
   try{
-    const schemas=await T.schemas({profile:'production'});
+    const schemas=await T.schemas({profile:'qwen'});
     t.diagnostic(JSON.stringify(M.pressure(schemas,232000)));
-    const system=require('../lib/tool-profiles').instructions('production');
+    const system=require('../lib/tool-profiles').instructions('qwen');
     for(const [question,expected,args] of [
       ['List all inbound and outbound REST, Kafka and database boundaries of repo SHOP/orders.','service_boundaries',{repo:'SHOP/orders'}],
       ['Show changes to the service inventory in workspace orders-dev compared with snapshot abc123.','service_boundaries',{workspace:'orders-dev',compare:'abc123'}],
@@ -25,7 +25,7 @@ test('Qwen chooses production tools for a service inventory, a boundary diff and
       const result=await response.json(),call=result.message.tool_calls?.[0]?.function;
       t.diagnostic(JSON.stringify({model,call,ms:Math.round(performance.now()-start),promptTokens:result.prompt_eval_count}));
       assert.equal(call?.name,expected);
-      // Every production schema includes the global all flag for full output.
+      // Every tool schema includes the global all flag for full output.
       const {all,...selection}=call.arguments;
       if(all!==undefined){
         assert.equal(schemas.find(s=>s.name===expected).inputSchema.properties.all.type,'boolean');

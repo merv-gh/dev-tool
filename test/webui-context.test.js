@@ -100,3 +100,14 @@ test('232k production profile retains discovery, validation and a bounded initia
  assert.equal(setup.contextCompaction.toolBudget.initial.count,slim.length);
  assert.ok(setup.contextCompaction.alwaysLoaded.includes('scenario_run'));
 });
+
+test('Qwen profile keeps seven tools loaded and discovers the rest',async()=>{
+ const tools=require('../lib/tools'),M=require('../lib/model-tools');
+ const slim=await tools.schemas({profile:'qwen'});
+ assert.equal(slim.length,7);
+ assert.deepEqual(slim.map(s=>s.name).sort(),[...M.qwen].sort());
+ assert.ok(M.pressure(slim,232000).windowPercent<1.2);
+ const setup=await W.setup({base,key:'fixture-admin',model:'small',profile:'qwen',log:()=>{}});
+ for(const name of M.qwen)assert.ok(setup.contextCompaction.alwaysLoaded.includes(name),name);
+ assert.match(require('../lib/tool-profiles').instructions('qwen'),/service_boundaries/);
+});
