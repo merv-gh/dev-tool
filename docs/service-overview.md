@@ -39,9 +39,23 @@ Use Java 21, a disposable loopback semantic worker and a disposable loopback Ope
 DT_SEMANTIC_LIVE_URL=http://127.0.0.1:4110 \
 DT_SEMANTIC_LIVE_TOKEN="$DT_SEMANTIC_TOKEN" \
 DT_WEBUI_URL=http://127.0.0.1:24888 \
-DT_EVAL_MODEL=qwen2.5-coder:3b node dev/check-qwen-joern.cjs > proof.json
+DT_EVAL_MODEL=qwen3.5:9b node dev/check-qwen-joern.cjs > proof.json
 ```
 
 The harness indexes only the Java application. Qwen receives a symptom and a directory of indexed calls, then selects a file. The harness calls `change_investigate`, polls for both traversals, checks the Git revision and source digest, and sends the source, value paths and reachability conditions through Open WebUI's chat completions API. The model must cite the arithmetic node from the graph and supply one original line and its replacement. The response schema contains free strings. There are no candidate edits, operator lists, failing examples, test feedback or repair retries.
 
 The harness compiles the baseline and the exact proposed edit separately in disposable directories. Hidden Java probes check 520 reservations, 320 ordered payment sequences and 112 shipping combinations, including cases with no effect. Any missing evidence, malformed edit, incorrect citation or failed check makes the command exit nonzero. The benchmark tests model selection of a file and generation of a patch under automatic graph retrieval. It does not establish autonomous tool selection, browser interaction, or that the model needed the graph to solve the issue.
+
+To compare another model on a trusted local trace, add `--reuse-graph proof.json`. This still sends both requests through Open WebUI and runs the probes. It checks revision and digest equality but trusts the supplied paths. The report marks this with `reusedGraph`. Use a fresh run for independent verification.
+
+The repair and citation verdicts are separate. A green Java probe means the edit passed the behavioral matrix. The benchmark still exits with a failure if the model cited a sink argument instead of the upstream arithmetic node. CI recompiles the recorded edits and checks their reported verdicts against the saved messages and graph. It does not rerun inference.
+
+## Observed results
+
+The local Open WebUI 0.12.4 runs used Ollama on CPU, Joern 4.0.564 and Java 21. The tickets never named methods, sinks, lines or operators. The harness specified a control-flow task and a one-line response format. Qwen selected the file and generated the replacement. The harness performed the retrieval and grading.
+
+- [Qwen 3.5 9B](benchmarks/qwen-joern-fix.json) generated all three passing repairs on its first edit for each ticket. It corrected the equality boundary, continued past a nonpayable item and blocked shipments when either disqualifier was present. All 952 checks passed. Each cited ID occurs on a real Joern value path. It cited `units`, `net` and `ordered` instead of the arithmetic operations, so all three strict citation checks failed.
+- [Qwen Coder 3B](benchmarks/qwen-joern-3b.json) changed the batch early return to a loop continuation and cited node `30064771083` for `gross - fee`. It passed all 320 ordered sequence checks. Its stock edit returned success without debiting the order and failed the probe. The dispatch request lost its connection before the first response. The isolated dispatch run supplied a multiline block as a single original line. The source matcher rejected it.
+- [Other trials](benchmarks/qwen-joern-comparison.json) include earlier prompts asking for a diagnosis, the shorter edit-first prompt on 2B, and the isolated 3B dispatch run after the connection failure. The 2B model selected the right files but produced no verified repair. In a separate initial routing experiment 2B also mixed up caller and callee names on all three tickets. This motivated file-based lookup.
+
+For the comparison runs the harness reused the original 2B graph capture and omitted the earlier model responses. To run one case, append `--case Dispatch` (or `Batch` or `Stock`). Keep transport failures separate from model results.

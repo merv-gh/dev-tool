@@ -63,6 +63,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --ignore-scripts
+      - name: Recompile recorded Qwen repairs against hidden probes
+        run: DT_VERIFY_FLOW_JAVA=1 node --test test/flow-repair.test.js
       - run: node dev/required-tests.js test/pg.live.test.js test/runtime-isolation.live.test.js
         env:
           DT_TEST_PG_URL: postgres://postgres:disposable-test-password@127.0.0.1:55432/postgres

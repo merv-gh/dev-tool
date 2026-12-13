@@ -1,0 +1,314 @@
+[
+  {
+    "model": "qwen3.5:2b",
+    "variant": "diagnosis first, method pair looked up from selected file",
+    "sourceDigest": "177204eb121be590b1df5a853af04469ac20b70b895cb2d4ea21c20bece3c743",
+    "sha": "5b4a3ca75901e65037eaffcfff941d356c508081",
+    "cases": [
+      {
+        "ticket": "Customers report that exact-fit orders are rejected even with sufficient inventory. Fix the reservation bug.",
+        "turns": [
+          {
+            "system": "Which Java file contains the reported defect? Return its exact filename with extension. Indexed calls:\nBatch.java importPayments -> post\nDispatch.java release -> ship\nStock.java reserve -> debit",
+            "fields": [
+              "file"
+            ],
+            "content": "{\n  \"file\": \"Stock.java\"\n}",
+            "elapsedMs": 3776,
+            "tokens": 85
+          },
+          {
+            "system": "Fix the issue in this Java source. Explain the defect, cite the Joern node ID for the arithmetic expression computing the outgoing argument, then supply one complete original line and its complete replacement. Preserve unrelated behavior.\npublic class Stock {\n    static long total;\n    static void debit(long quantity) { total += quantity; }\n\n    static boolean reserve(long packs, long available) {\n        if (packs <= 0) return false;\n        long units = packs * 6L;\n        if (units >= available) return false;\n        debit(units);\n        return true;\n    }\n}\n\nJoern data paths (node IDs in brackets)\nlong available [111669149710] -> available [68719476765] -> units [68719476764] -> units [68719476766]\nlong packs [111669149709] -> packs [68719476761] -> packs [68719476763] -> packs * 6L [30064771101] -> units [68719476762] -> units [68719476764] -> units [68719476766]\nJoern conditions to reach debit (static paths)\npacks <= 0 is false, units >= available is false",
+            "fields": [
+              "diagnosis",
+              "nodeId",
+              "before",
+              "after"
+            ],
+            "content": "{\n  \"diagnosis\": \"The defect lies in the `reserve` method's logic for calculating the number of units to debit. The condition `if (units >= available) return false;` is incorrect because it returns `false` when there *is* sufficient inventory, causing the order to be rejected. The correct behavior should be to proceed with the transaction if there is enough stock.\",\n  \"nodeId\": \"30064771101\",\n  \"before\": \"long units = packs * 6L;\\n        if (units >= available) return false;\\n        debit(units);\",\n  \"after\": \"long units = packs * 6L;\\n        if (units < available) return false;\\n        debit(units);\"}",
+            "elapsedMs": 85502,
+            "tokens": 537
+          }
+        ],
+        "analysis": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-60e33a2d0b1f14014c6be2cc6c4bc93f",
+        "failure": "Expected one complete line"
+      },
+      {
+        "ticket": "The payments import sometimes loses later valid payments when a small payment appears in the middle of a batch. Fix the data loss.",
+        "turns": [
+          {
+            "system": "Which Java file contains the reported defect? Return its exact filename with extension. Indexed calls:\nBatch.java importPayments -> post\nDispatch.java release -> ship\nStock.java reserve -> debit",
+            "fields": [
+              "file"
+            ],
+            "content": "{ \"file\": \"Batch.java\" }",
+            "elapsedMs": 12667,
+            "tokens": 89
+          },
+          {
+            "system": "Fix the issue in this Java source. Explain the defect, cite the Joern node ID for the arithmetic expression computing the outgoing argument, then supply one complete original line and its complete replacement. Preserve unrelated behavior.\npublic class Batch {\n    static String receipts = \"\";\n    static void post(int amount) { receipts += amount + \",\"; }\n\n    static void importPayments(int[] payments, int fee) {\n        for (int gross : payments) {\n            if (gross <= 0) continue;\n            int net = gross - fee;\n            if (net <= 0) return;\n            post(net);\n        }\n    }\n}\n\nJoern data paths (node IDs in brackets)\nint[] payments [111669149697] -> <empty> [30064771080] -> gross [68719476741] -> gross [68719476744] -> gross [68719476746] -> gross - fee [30064771083] -> net [68719476745] -> net [68719476748] -> net [68719476749]\nint fee [111669149698] -> fee [68719476747] -> gross [68719476746] -> gross - fee [30064771083] -> net [68719476745] -> net [68719476748] -> net [68719476749]\nJoern conditions to reach post (static paths)\n$idx0 < payments.length is unknown, gross <= 0 is false, net <= 0 is false",
+            "fields": [
+              "diagnosis",
+              "nodeId",
+              "before",
+              "after"
+            ],
+            "content": "{\n  \"diagnosis\": \"The defect is caused by an incorrect calculation of `net` inside the loop. The original code calculates `int net = gross - fee;` and then passes this local variable to `post(net)`. However, the Joern analysis reveals that the expression `gross - fee` is computed using a specific node ID (`30064771083`) which appears multiple times in different branches of the dependency graph. This indicates that the subtraction operation is being performed on values from different iterations or contexts within the loop, rather than accumulating the running total of valid payments. Consequently, when a small payment occurs later in the batch, it might be subtracted against an incorrect base value (or the calculation logic fails to properly accumulate `net` across the loop), causing subsequent valid payments to be skipped if they fall below zero due to this flawed arithmetic state.\",\n  \"nodeId\": \"30064771083\",\n  \"before\": \"int net = gross - fee; // This line is executed inside the loop, but the variable 'net' is not being accumulated across iterations. It seems to be a local calculation that doesn't persist or update correctly for the next iteration's context.\",\n  \"after\": \"int runningTotal = 0; int currentNet = 0; for (int gross : payments) { if (gross <= 0) continue; currentNet = gross - fee; if (currentNet <= 0) return; runningTotal += currentNet; } post",
+            "elapsedMs": 109048,
+            "tokens": 796
+          }
+        ],
+        "analysis": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-60e33a2d0b1f14014c6be2cc6c4bc93f",
+        "failure": "Unterminated string in JSON at position 1379 (line 5 column 199)"
+      },
+      {
+        "ticket": "We received complaints about shipments of cancelled orders. Expired orders also occasionally ship. Fix the dispatch bug without disrupting normal shipments.",
+        "turns": [
+          {
+            "system": "Which Java file contains the reported defect? Return its exact filename with extension. Indexed calls:\nBatch.java importPayments -> post\nDispatch.java release -> ship\nStock.java reserve -> debit",
+            "fields": [
+              "file"
+            ],
+            "content": "{ \"file\": \"Dispatch.java\" }",
+            "elapsedMs": 11039,
+            "tokens": 89
+          },
+          {
+            "system": "Fix the issue in this Java source. Explain the defect, cite the Joern node ID for the arithmetic expression computing the outgoing argument, then supply one complete original line and its complete replacement. Preserve unrelated behavior.\npublic class Dispatch {\n    static int sent;\n    static void ship(int quantity) { sent += quantity; }\n\n    static boolean release(int ordered, int returned, boolean cancelled, boolean expired, boolean prepaid, boolean approved) {\n        int remaining = ordered - returned;\n        if (remaining <= 0) return false;\n        if (cancelled && expired) return false;\n        if (!prepaid) {\n            if (!approved) return false;\n        }\n        ship(remaining);\n        return true;\n    }\n}\n\nJoern data paths (node IDs in brackets)\nint returned [111669149702] -> returned [68719476753] -> ordered [68719476752] -> ordered - returned [30064771091] -> remaining [68719476751] -> remaining [68719476754] -> remaining [68719476759]\nint ordered [111669149701] -> ordered [68719476752] -> ordered - returned [30064771091] -> remaining [68719476751] -> remaining [68719476754] -> remaining [68719476759]\nJoern conditions to reach ship (static paths)\nremaining <= 0 is false, cancelled && expired is false, !prepaid is false\nremaining <= 0 is false, cancelled && expired is false, !prepaid is false\nremaining <= 0 is false, cancelled && expired is false, !prepaid is true, !approved is false",
+            "fields": [
+              "diagnosis",
+              "nodeId",
+              "before",
+              "after"
+            ],
+            "content": "{\n  \"diagnosis\": \"The defect lies in the `release` method's logic for handling expired and cancelled orders. The condition `if (cancelled && expired) return false;` is flawed because it returns `false` immediately upon encountering *either* a cancelled order OR an expired order, regardless of whether the other flag is true. This causes valid shipments to be rejected when only one of these flags is set. Additionally, the logic for `prepaid` orders is inverted: if an order is not prepaid (`!prepaid`), it requires approval (`!approved`). The complaint states that cancelled orders are being shipped (incorrectly) and expired orders are also shipping (incorrectly).\",\n  \"nodeId\": \"remaining <= 0 is false, cancelled && expired is false, !prepaid is false\",\n  \"before\": \"    static boolean release(int ordered, int returned, boolean cancelled, boolean expired, boolean prepaid, boolean approved) {\\n        int remaining = ordered - returned;\\n        if (remaining <= 0) return false;\\n        if (cancelled && expired) return false;\\n        if (!prepaid) {\\n            if (!approved) return false;\\n        }\\n        ship(remaining);\\n        return true;\\n    }\",\n  \"after\": \"    static boolean release(int ordered, int returned, boolean cancelled, boolean expired, boolean prepaid, boolean approved) {\\n        int remaining = ordered - returned;\\n        if (remaining <= 0) return false;\\n        if (!cancelled ||",
+            "elapsedMs": 167293,
+            "tokens": 808
+          }
+        ],
+        "analysis": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-60e33a2d0b1f14014c6be2cc6c4bc93f",
+        "failure": "Unterminated string in JSON at position 1424 (line 5 column 254)"
+      }
+    ]
+  },
+  {
+    "model": "qwen2.5-coder:3b",
+    "variant": "citation first, file tool",
+    "sourceDigest": "177204eb121be590b1df5a853af04469ac20b70b895cb2d4ea21c20bece3c743",
+    "sha": "5b4a3ca75901e65037eaffcfff941d356c508081",
+    "cases": [
+      {
+        "ticket": "Customers report that exact-fit orders are rejected even with sufficient inventory. Fix the reservation bug.",
+        "turns": [
+          {
+            "system": "Which Java file contains the reported defect? Return its exact filename with extension. Indexed calls:\nBatch.java importPayments -> post\nDispatch.java release -> ship\nStock.java reserve -> debit",
+            "fields": [
+              "file"
+            ],
+            "content": "{ \"file\": \"Stock.java\" }",
+            "elapsedMs": 29112,
+            "tokens": 77
+          },
+          {
+            "system": "Fix the issue in this Java source. Cite the Joern node ID for the arithmetic expression computing the outgoing argument, then supply one complete original line and its complete replacement. Preserve unrelated behavior. Explain in one short sentence.\npublic class Stock {\n    static long total;\n    static void debit(long quantity) { total += quantity; }\n\n    static boolean reserve(long packs, long available) {\n        if (packs <= 0) return false;\n        long units = packs * 6L;\n        if (units >= available) return false;\n        debit(units);\n        return true;\n    }\n}\n\nJoern data paths (node IDs in brackets)\nlong available [111669149710] -> available [68719476765] -> units [68719476764] -> units [68719476766]\nlong packs [111669149709] -> packs [68719476761] -> packs [68719476763] -> packs * 6L [30064771101] -> units [68719476762] -> units [68719476764] -> units [68719476766]\nJoern conditions to reach debit (static paths)\npacks <= 0 is false, units >= available is false",
+            "fields": [
+              "nodeId",
+              "before",
+              "after",
+              "diagnosis"
+            ],
+            "content": "{ \"nodeId\": \"68719476761\", \"before\": \"long units = packs * 6L;\", \"after\": \"long units = packs * 12L;\", \"diagnosis\": \"The bug was caused by the incorrect calculation of units. The correct calculation should be units = packs * 12L to ensure that the exact-fit order is not rejected.\" }",
+            "elapsedMs": 51092,
+            "tokens": 444
+          }
+        ],
+        "analysis": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-bd85b52cf975c1ad4adf73cc678d5fd4",
+        "baseline": "red",
+        "result": "red",
+        "failure": "Expected values to be strictly equal:\n\n'red' !== 'green'\n"
+      },
+      {
+        "ticket": "The payments import sometimes loses later valid payments when a small payment appears in the middle of a batch. Fix the data loss.",
+        "turns": [
+          {
+            "system": "Which Java file contains the reported defect? Return its exact filename with extension. Indexed calls:\nBatch.java importPayments -> post\nDispatch.java release -> ship\nStock.java reserve -> debit",
+            "fields": [
+              "file"
+            ],
+            "content": "{ \"file\": \"Batch.java\" }",
+            "elapsedMs": 10413,
+            "tokens": 84
+          },
+          {
+            "system": "Fix the issue in this Java source. Cite the Joern node ID for the arithmetic expression computing the outgoing argument, then supply one complete original line and its complete replacement. Preserve unrelated behavior. Explain in one short sentence.\npublic class Batch {\n    static String receipts = \"\";\n    static void post(int amount) { receipts += amount + \",\"; }\n\n    static void importPayments(int[] payments, int fee) {\n        for (int gross : payments) {\n            if (gross <= 0) continue;\n            int net = gross - fee;\n            if (net <= 0) return;\n            post(net);\n        }\n    }\n}\n\nJoern data paths (node IDs in brackets)\nint[] payments [111669149697] -> <empty> [30064771080] -> gross [68719476741] -> gross [68719476744] -> gross [68719476746] -> gross - fee [30064771083] -> net [68719476745] -> net [68719476748] -> net [68719476749]\nint fee [111669149698] -> fee [68719476747] -> gross [68719476746] -> gross - fee [30064771083] -> net [68719476745] -> net [68719476748] -> net [68719476749]\nJoern conditions to reach post (static paths)\n$idx0 < payments.length is unknown, gross <= 0 is false, net <= 0 is false",
+            "fields": [
+              "nodeId",
+              "before",
+              "after",
+              "diagnosis"
+            ],
+            "content": "{ \"nodeId\": \"68719476746\", \"before\": \"int net = gross - fee;\", \"after\": \"int net = Math.max(gross - fee, 0);\", \"diagnosis\": \"Replace the subtraction with a max function to ensure net is never negative.\" }",
+            "elapsedMs": 72416,
+            "tokens": 526
+          }
+        ],
+        "analysis": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-bd85b52cf975c1ad4adf73cc678d5fd4",
+        "failure": "The input did not match the regular expression /^[\\w ()!<>=&|+*;-]+$/. Input:\n\n'int net = Math.max(gross - fee, 0);'\n"
+      },
+      {
+        "ticket": "We received complaints about shipments of cancelled orders. Expired orders also occasionally ship. Fix the dispatch bug without disrupting normal shipments.",
+        "turns": [
+          {
+            "system": "Which Java file contains the reported defect? Return its exact filename with extension. Indexed calls:\nBatch.java importPayments -> post\nDispatch.java release -> ship\nStock.java reserve -> debit",
+            "fields": [
+              "file"
+            ],
+            "content": "{ \"file\": \"Dispatch.java\" }",
+            "elapsedMs": 7622,
+            "tokens": 84
+          },
+          {
+            "system": "Fix the issue in this Java source. Cite the Joern node ID for the arithmetic expression computing the outgoing argument, then supply one complete original line and its complete replacement. Preserve unrelated behavior. Explain in one short sentence.\npublic class Dispatch {\n    static int sent;\n    static void ship(int quantity) { sent += quantity; }\n\n    static boolean release(int ordered, int returned, boolean cancelled, boolean expired, boolean prepaid, boolean approved) {\n        int remaining = ordered - returned;\n        if (remaining <= 0) return false;\n        if (cancelled && expired) return false;\n        if (!prepaid) {\n            if (!approved) return false;\n        }\n        ship(remaining);\n        return true;\n    }\n}\n\nJoern data paths (node IDs in brackets)\nint returned [111669149702] -> returned [68719476753] -> ordered [68719476752] -> ordered - returned [30064771091] -> remaining [68719476751] -> remaining [68719476754] -> remaining [68719476759]\nint ordered [111669149701] -> ordered [68719476752] -> ordered - returned [30064771091] -> remaining [68719476751] -> remaining [68719476754] -> remaining [68719476759]\nJoern conditions to reach ship (static paths)\nremaining <= 0 is false, cancelled && expired is false, !prepaid is false\nremaining <= 0 is false, cancelled && expired is false, !prepaid is false\nremaining <= 0 is false, cancelled && expired is false, !prepaid is true, !approved is false",
+            "fields": [
+              "nodeId",
+              "before",
+              "after",
+              "diagnosis"
+            ],
+            "content": "{ \"nodeId\": \"68719476751\", \"before\": \"int remaining = ordered - returned;\", \"after\": \"int remaining = ordered - returned - 1;\", \"diagnosis\": \"To fix the bug, subtract 1 from the remaining quantity before shipping. This ensures that cancelled and expired orders are not shipped.\" }",
+            "elapsedMs": 88085,
+            "tokens": 545
+          }
+        ],
+        "analysis": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-bd85b52cf975c1ad4adf73cc678d5fd4",
+        "baseline": "red",
+        "result": "red",
+        "failure": "Expected values to be strictly equal:\n\n'red' !== 'green'\n"
+      }
+    ]
+  },
+  {
+    "model": "qwen3.5:2b",
+    "variant": "edit first, reused graph",
+    "sourceDigest": "177204eb121be590b1df5a853af04469ac20b70b895cb2d4ea21c20bece3c743",
+    "sha": "5b4a3ca75901e65037eaffcfff941d356c508081",
+    "cases": [
+      {
+        "ticket": "Customers report that exact-fit orders are rejected even with sufficient inventory. Fix the reservation bug.",
+        "turns": [
+          {
+            "system": "Which Java file contains the reported defect? Return its exact filename with extension. Indexed calls:\nBatch.java importPayments -> post\nDispatch.java release -> ship\nStock.java reserve -> debit",
+            "fields": [
+              "file"
+            ],
+            "content": "{\n  \"file\": \"Stock.java\"\n}",
+            "elapsedMs": 14667,
+            "tokens": 85
+          },
+          {
+            "system": "Fix the reported control flow defect. Return exactly one original Java line in before and its corrected line in after. Preserve unrelated behavior. For provenance also copy the Joern nodeId for the calculation of the outgoing argument.\npublic class Stock {\n    static long total;\n    static void debit(long quantity) { total += quantity; }\n\n    static boolean reserve(long packs, long available) {\n        if (packs <= 0) return false;\n        long units = packs * 6L;\n        if (units >= available) return false;\n        debit(units);\n        return true;\n    }\n}\n\nJoern data paths (node IDs in brackets)\nlong available [111669149710] -> available [68719476765] -> units [68719476764] -> units [68719476766]\nlong packs [111669149709] -> packs [68719476761] -> packs [68719476763] -> packs * 6L [30064771101] -> units [68719476762] -> units [68719476764] -> units [68719476766]\nJoern conditions to reach debit (static paths)\npacks <= 0 is false, units >= available is false",
+            "fields": [
+              "before",
+              "after",
+              "nodeId"
+            ],
+            "content": "{\n    \"before\": \"public class Stock {\\n    static long total;\\n    static void debit(long quantity) { total += quantity; }\\n\\n    static boolean reserve(long packs, long available) {\\n        if (packs <= 0) return false;\\n        long units = packs * 6L;\\n        if (units >= available) return false;\\n        debit(units);\\n        return true;\\n    }\\n}\",\n    \"after\": \"public class Stock {\\n    static long total;\\n    static void debit(long quantity) { total += quantity; }\\n\\n    static boolean reserve(long packs, long available) {\\n        if (packs <= 0) return false;\\n        long units = packs * 6L;\\n        if (units >= available) return true;\\n        debit(units);\\n        return true;\\n    }\\n}\",\n    \"nodeId\": \"111669149710\"\n}",
+            "elapsedMs": 98776,
+            "tokens": 584
+          }
+        ],
+        "analysis": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-60e33a2d0b1f14014c6be2cc6c4bc93f",
+        "failure": "Expected one complete line"
+      },
+      {
+        "ticket": "The payments import sometimes loses later valid payments when a small payment appears in the middle of a batch. Fix the data loss.",
+        "turns": [
+          {
+            "system": "Which Java file contains the reported defect? Return its exact filename with extension. Indexed calls:\nBatch.java importPayments -> post\nDispatch.java release -> ship\nStock.java reserve -> debit",
+            "fields": [
+              "file"
+            ],
+            "content": "{ \"file\": \"Batch.java\" }",
+            "elapsedMs": 8731,
+            "tokens": 89
+          },
+          {
+            "system": "Fix the reported control flow defect. Return exactly one original Java line in before and its corrected line in after. Preserve unrelated behavior. For provenance also copy the Joern nodeId for the calculation of the outgoing argument.\npublic class Batch {\n    static String receipts = \"\";\n    static void post(int amount) { receipts += amount + \",\"; }\n\n    static void importPayments(int[] payments, int fee) {\n        for (int gross : payments) {\n            if (gross <= 0) continue;\n            int net = gross - fee;\n            if (net <= 0) return;\n            post(net);\n        }\n    }\n}\n\nJoern data paths (node IDs in brackets)\nint[] payments [111669149697] -> <empty> [30064771080] -> gross [68719476741] -> gross [68719476744] -> gross [68719476746] -> gross - fee [30064771083] -> net [68719476745] -> net [68719476748] -> net [68719476749]\nint fee [111669149698] -> fee [68719476747] -> gross [68719476746] -> gross - fee [30064771083] -> net [68719476745] -> net [68719476748] -> net [68719476749]\nJoern conditions to reach post (static paths)\n$idx0 < payments.length is unknown, gross <= 0 is false, net <= 0 is false",
+            "fields": [
+              "before",
+              "after",
+              "nodeId"
+            ],
+            "content": "{\n    \"before\": \"public class Batch {\\n    static String receipts = \\\"\\\";\\n    static void post(int amount) { receipts += amount + \\\",\\\"; }\\n\\n    static void importPayments(int[] payments, int fee) {\\n        for (int gross : payments) {\\n            if (gross <= 0) continue;\\n            int net = gross - fee;\\n            if (net <= 0) return;\\n            post(net);\\n        }\\n    }\\n}\",\n    \"after\": \"public class Batch {\\n    static String receipts = \\\"\\\";\\n    static void post(int amount) { receipts += amount + \\\",\\\"; }\\n\\n    static void importPayments(int[] payments, int fee) {\\n        for (int i = 0; i < payments.length; i++) {\\n            int gross = payments[i];\\n            if (gross <= 0) continue;\\n            int net = gross - fee;\\n            if (net <= 0) return;\\n            post(net);\\n        }\\n    }\\n}\",\n    \"nodeId\": \"30064771080\"\n}",
+            "elapsedMs": 89228,
+            "tokens": 729
+          }
+        ],
+        "analysis": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-60e33a2d0b1f14014c6be2cc6c4bc93f",
+        "failure": "Expected one complete line"
+      },
+      {
+        "ticket": "We received complaints about shipments of cancelled orders. Expired orders also occasionally ship. Fix the dispatch bug without disrupting normal shipments.",
+        "turns": [
+          {
+            "system": "Which Java file contains the reported defect? Return its exact filename with extension. Indexed calls:\nBatch.java importPayments -> post\nDispatch.java release -> ship\nStock.java reserve -> debit",
+            "fields": [
+              "file"
+            ],
+            "content": "{ \"file\": \"Dispatch.java\" }",
+            "elapsedMs": 8105,
+            "tokens": 89
+          },
+          {
+            "system": "Fix the reported control flow defect. Return exactly one original Java line in before and its corrected line in after. Preserve unrelated behavior. For provenance also copy the Joern nodeId for the calculation of the outgoing argument.\npublic class Dispatch {\n    static int sent;\n    static void ship(int quantity) { sent += quantity; }\n\n    static boolean release(int ordered, int returned, boolean cancelled, boolean expired, boolean prepaid, boolean approved) {\n        int remaining = ordered - returned;\n        if (remaining <= 0) return false;\n        if (cancelled && expired) return false;\n        if (!prepaid) {\n            if (!approved) return false;\n        }\n        ship(remaining);\n        return true;\n    }\n}\n\nJoern data paths (node IDs in brackets)\nint returned [111669149702] -> returned [68719476753] -> ordered [68719476752] -> ordered - returned [30064771091] -> remaining [68719476751] -> remaining [68719476754] -> remaining [68719476759]\nint ordered [111669149701] -> ordered [68719476752] -> ordered - returned [30064771091] -> remaining [68719476751] -> remaining [68719476754] -> remaining [68719476759]\nJoern conditions to reach ship (static paths)\nremaining <= 0 is false, cancelled && expired is false, !prepaid is false\nremaining <= 0 is false, cancelled && expired is false, !prepaid is false\nremaining <= 0 is false, cancelled && expired is false, !prepaid is true, !approved is false",
+            "fields": [
+              "before",
+              "after",
+              "nodeId"
+            ],
+            "content": "{\n  \"before\": \"public class Dispatch {\\n    static int sent;\\n    static void ship(int quantity) { sent += quantity; }\\n\\n    static boolean release(int ordered, int returned, boolean cancelled, boolean expired, boolean prepaid, boolean approved) {\\n        int remaining = ordered - returned;\\n        if (remaining <= 0) return false;\\n        if (cancelled && expired) return false;\\n        if (!prepaid) {\\n            if (!approved) return false;\\n        }\\n        ship(remaining);\\n        return true;\\n    }\\n}\",\n  \"after\": \"public class Dispatch {\\n    static int sent;\\n    static void ship(int quantity) { sent += quantity; }\\n\\n    static boolean release(int ordered, int returned, boolean cancelled, boolean expired, boolean prepaid, boolean approved) {\\n        int remaining = ordered - returned;\\n        if (remaining <= 0) return false;\\n        if (cancelled && expired) return false;\\n        if (!prepaid) {\\n            if (!approved) return false;\\n        }\\n        ship(remaining);\\n        return true;\\n    }\\n}\",\"nodeId\":\"1234567890\"}",
+            "elapsedMs": 91879,
+            "tokens": 752
+          }
+        ],
+        "analysis": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-60e33a2d0b1f14014c6be2cc6c4bc93f",
+        "failure": "Expected one complete line"
+      }
+    ]
+  },
+  {
+    "model": "qwen2.5-coder:3b",
+    "variant": "edit first, isolated dispatch after transport failure",
+    "sourceDigest": "177204eb121be590b1df5a853af04469ac20b70b895cb2d4ea21c20bece3c743",
+    "sha": "5b4a3ca75901e65037eaffcfff941d356c508081",
+    "cases": [
+      {
+        "ticket": "We received complaints about shipments of cancelled orders. Expired orders also occasionally ship. Fix the dispatch bug without disrupting normal shipments.",
+        "turns": [
+          {
+            "system": "Which Java file contains the reported defect? Return its exact filename with extension. Indexed calls:\nBatch.java importPayments -> post\nDispatch.java release -> ship\nStock.java reserve -> debit",
+            "fields": [
+              "file"
+            ],
+            "content": "{ \"file\": \"Dispatch.java\" }",
+            "elapsedMs": 8058,
+            "tokens": 84
+          },
+          {
+            "system": "Fix the reported control flow defect. Return exactly one original Java line in before and its corrected line in after. Preserve unrelated behavior. For provenance also copy the Joern nodeId for the calculation of the outgoing argument.\npublic class Dispatch {\n    static int sent;\n    static void ship(int quantity) { sent += quantity; }\n\n    static boolean release(int ordered, int returned, boolean cancelled, boolean expired, boolean prepaid, boolean approved) {\n        int remaining = ordered - returned;\n        if (remaining <= 0) return false;\n        if (cancelled && expired) return false;\n        if (!prepaid) {\n            if (!approved) return false;\n        }\n        ship(remaining);\n        return true;\n    }\n}\n\nJoern data paths (node IDs in brackets)\nint returned [111669149702] -> returned [68719476753] -> ordered [68719476752] -> ordered - returned [30064771091] -> remaining [68719476751] -> remaining [68719476754] -> remaining [68719476759]\nint ordered [111669149701] -> ordered [68719476752] -> ordered - returned [30064771091] -> remaining [68719476751] -> remaining [68719476754] -> remaining [68719476759]\nJoern conditions to reach ship (static paths)\nremaining <= 0 is false, cancelled && expired is false, !prepaid is false\nremaining <= 0 is false, cancelled && expired is false, !prepaid is false\nremaining <= 0 is false, cancelled && expired is false, !prepaid is true, !approved is false",
+            "fields": [
+              "before",
+              "after",
+              "nodeId"
+            ],
+            "content": "{ \"before\": \"if (!prepaid) { if (!approved) return false; }\", \"after\": \"if (!prepaid) { if (!approved) return false; } else { ship(remaining); }\", \"nodeId\": \"111669149702\" }",
+            "elapsedMs": 127839,
+            "tokens": 533
+          }
+        ],
+        "analysis": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-60e33a2d0b1f14014c6be2cc6c4bc93f",
+        "failure": "Edit must match one original line\n\n0 !== 1\n"
+      }
+    ]
+  }
+]

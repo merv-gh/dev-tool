@@ -1,0 +1,679 @@
+{
+  "protocol": "dt.qwen-joern-fix/v2",
+  "model": "qwen2.5-coder:3b",
+  "transport": "Open WebUI /api/chat/completions",
+  "cases": [
+    {
+      "ticket": "Customers report that exact-fit orders are rejected even with sufficient inventory. Fix the reservation bug.",
+      "turns": [
+        {
+          "system": "Which Java file contains the reported defect? Return its exact filename with extension. Indexed calls:\nBatch.java importPayments -> post\nDispatch.java release -> ship\nStock.java reserve -> debit",
+          "fields": [
+            "file"
+          ],
+          "content": "{ \"file\": \"Stock.java\" }",
+          "elapsedMs": 4270,
+          "tokens": 77
+        },
+        {
+          "system": "Fix the reported control flow defect. Return exactly one original Java line in before and its corrected line in after. Preserve unrelated behavior. For provenance also copy the Joern nodeId for the calculation of the outgoing argument.\npublic class Stock {\n    static long total;\n    static void debit(long quantity) { total += quantity; }\n\n    static boolean reserve(long packs, long available) {\n        if (packs <= 0) return false;\n        long units = packs * 6L;\n        if (units >= available) return false;\n        debit(units);\n        return true;\n    }\n}\n\nJoern data paths (node IDs in brackets)\nlong available [111669149710] -> available [68719476765] -> units [68719476764] -> units [68719476766]\nlong packs [111669149709] -> packs [68719476761] -> packs [68719476763] -> packs * 6L [30064771101] -> units [68719476762] -> units [68719476764] -> units [68719476766]\nJoern conditions to reach debit (static paths)\npacks <= 0 is false, units >= available is false",
+          "fields": [
+            "before",
+            "after",
+            "nodeId"
+          ],
+          "content": "{ \"before\": \"if (units >= available) return false;\", \"after\": \"if (units >= available) return true;\", \"nodeId\": \"68719476765\" }",
+          "elapsedMs": 37516,
+          "tokens": 401
+        }
+      ],
+      "args": {
+        "repos": "DEMO/flow",
+        "target": "Stock.java",
+        "joern": true
+      },
+      "queryMs": 0,
+      "evidence": {
+        "job": "mxm21f7o04f712",
+        "state": "done",
+        "target": "reserve",
+        "sink": "debit",
+        "revisionSet": "44489ba76d75b8b0b715f9e828bcacd6cbc99b7f02b49a29fe1540c04b1f2a14",
+        "sourceDigest": "177204eb121be590b1df5a853af04469ac20b70b895cb2d4ea21c20bece3c743",
+        "sha": "5b4a3ca75901e65037eaffcfff941d356c508081",
+        "guards": [
+          [
+            {
+              "line": 6,
+              "expression": "packs <= 0",
+              "mustBe": "false"
+            },
+            {
+              "line": 8,
+              "expression": "units >= available",
+              "mustBe": "false"
+            }
+          ]
+        ],
+        "paths": {
+          "dataflow": [
+            {
+              "analysis": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-60e33a2d0b1f14014c6be2cc6c4bc93f",
+              "kind": "data-flow",
+              "nodes": [
+                {
+                  "file": "Stock.java",
+                  "line": 5,
+                  "nodeId": "111669149710",
+                  "code": "long available"
+                },
+                {
+                  "file": "Stock.java",
+                  "line": 8,
+                  "nodeId": "68719476765",
+                  "code": "available"
+                },
+                {
+                  "file": "Stock.java",
+                  "line": 8,
+                  "nodeId": "68719476764",
+                  "code": "units"
+                },
+                {
+                  "file": "Stock.java",
+                  "line": 9,
+                  "nodeId": "68719476766",
+                  "code": "units"
+                }
+              ],
+              "conditions": [],
+              "caveats": [
+                "Path includes predicate operands; conservative coupling can connect values that are not assigned to each other. Inspect expressions and test numeric/field equality."
+              ]
+            },
+            {
+              "analysis": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-60e33a2d0b1f14014c6be2cc6c4bc93f",
+              "kind": "data-flow",
+              "nodes": [
+                {
+                  "file": "Stock.java",
+                  "line": 5,
+                  "nodeId": "111669149709",
+                  "code": "long packs"
+                },
+                {
+                  "file": "Stock.java",
+                  "line": 6,
+                  "nodeId": "68719476761",
+                  "code": "packs"
+                },
+                {
+                  "file": "Stock.java",
+                  "line": 7,
+                  "nodeId": "68719476763",
+                  "code": "packs"
+                },
+                {
+                  "file": "Stock.java",
+                  "line": 7,
+                  "nodeId": "30064771101",
+                  "code": "packs * 6L"
+                },
+                {
+                  "file": "Stock.java",
+                  "line": 7,
+                  "nodeId": "68719476762",
+                  "code": "units"
+                },
+                {
+                  "file": "Stock.java",
+                  "line": 8,
+                  "nodeId": "68719476764",
+                  "code": "units"
+                },
+                {
+                  "file": "Stock.java",
+                  "line": 9,
+                  "nodeId": "68719476766",
+                  "code": "units"
+                }
+              ],
+              "conditions": [],
+              "caveats": [
+                "Path includes predicate operands; conservative coupling can connect values that are not assigned to each other. Inspect expressions and test numeric/field equality."
+              ]
+            }
+          ],
+          "controlflow": [
+            {
+              "analysis": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-60e33a2d0b1f14014c6be2cc6c4bc93f",
+              "kind": "control-flow",
+              "nodes": [
+                {
+                  "file": "Stock.java",
+                  "line": 5,
+                  "nodeId": "107374182408",
+                  "code": "static boolean reserve(long packs, long available)"
+                },
+                {
+                  "file": "Stock.java",
+                  "line": 6,
+                  "nodeId": "68719476761",
+                  "code": "packs"
+                },
+                {
+                  "file": "Stock.java",
+                  "line": 6,
+                  "nodeId": "90194313226",
+                  "code": "0"
+                },
+                {
+                  "file": "Stock.java",
+                  "line": 6,
+                  "nodeId": "30064771099",
+                  "code": "packs <= 0"
+                },
+                {
+                  "file": "Stock.java",
+                  "line": 7,
+                  "nodeId": "68719476762",
+                  "code": "units"
+                },
+                {
+                  "file": "Stock.java",
+                  "line": 7,
+                  "nodeId": "68719476763",
+                  "code": "packs"
+                },
+                {
+                  "file": "Stock.java",
+                  "line": 7,
+                  "nodeId": "90194313228",
+                  "code": "6L"
+                },
+                {
+                  "file": "Stock.java",
+                  "line": 7,
+                  "nodeId": "30064771101",
+                  "code": "packs * 6L"
+                },
+                {
+                  "file": "Stock.java",
+                  "line": 7,
+                  "nodeId": "30064771100",
+                  "code": "long units = packs * 6L"
+                },
+                {
+                  "file": "Stock.java",
+                  "line": 8,
+                  "nodeId": "68719476764",
+                  "code": "units"
+                },
+                {
+                  "file": "Stock.java",
+                  "line": 8,
+                  "nodeId": "68719476765",
+                  "code": "available"
+                },
+                {
+                  "file": "Stock.java",
+                  "line": 8,
+                  "nodeId": "30064771102",
+                  "code": "units >= available"
+                },
+                {
+                  "file": "Stock.java",
+                  "line": 9,
+                  "nodeId": "68719476766",
+                  "code": "units"
+                },
+                {
+                  "file": "Stock.java",
+                  "line": 9,
+                  "nodeId": "30064771103",
+                  "code": "debit(units)"
+                }
+              ],
+              "conditions": [
+                {
+                  "expression": "packs <= 0",
+                  "line": 6,
+                  "polarity": "false",
+                  "status": "path_condition",
+                  "scope": "displayed-control-path",
+                  "analysisId": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-60e33a2d0b1f14014c6be2cc6c4bc93f"
+                },
+                {
+                  "expression": "units >= available",
+                  "line": 8,
+                  "polarity": "false",
+                  "status": "path_condition",
+                  "scope": "displayed-control-path",
+                  "analysisId": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-60e33a2d0b1f14014c6be2cc6c4bc93f"
+                }
+              ]
+            }
+          ]
+        },
+        "staticOnly": true,
+        "gaps": [
+          {
+            "kind": "deep-query-coverage",
+            "analysisId": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-60e33a2d0b1f14014c6be2cc6c4bc93f",
+            "detail": "Static graph paths do not prove feasibility or distributed invariants"
+          },
+          {
+            "kind": "deep-query-coverage",
+            "analysisId": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-60e33a2d0b1f14014c6be2cc6c4bc93f",
+            "detail": "Static graph paths do not prove feasibility or distributed invariants"
+          }
+        ],
+        "next": "For each path, all listed guards must have the shown truth values to reach the sink. Check equality and both sides of each boundary with tests. Static paths do not establish feasibility."
+      },
+      "line": 8,
+      "baseline": "red",
+      "result": "red",
+      "failure": "Expected values to be strictly equal:\n\n'red' !== 'green'\n"
+    },
+    {
+      "ticket": "The payments import sometimes loses later valid payments when a small payment appears in the middle of a batch. Fix the data loss.",
+      "turns": [
+        {
+          "system": "Which Java file contains the reported defect? Return its exact filename with extension. Indexed calls:\nBatch.java importPayments -> post\nDispatch.java release -> ship\nStock.java reserve -> debit",
+          "fields": [
+            "file"
+          ],
+          "content": "{ \"file\": \"Batch.java\" }",
+          "elapsedMs": 7176,
+          "tokens": 84
+        },
+        {
+          "system": "Fix the reported control flow defect. Return exactly one original Java line in before and its corrected line in after. Preserve unrelated behavior. For provenance also copy the Joern nodeId for the calculation of the outgoing argument.\npublic class Batch {\n    static String receipts = \"\";\n    static void post(int amount) { receipts += amount + \",\"; }\n\n    static void importPayments(int[] payments, int fee) {\n        for (int gross : payments) {\n            if (gross <= 0) continue;\n            int net = gross - fee;\n            if (net <= 0) return;\n            post(net);\n        }\n    }\n}\n\nJoern data paths (node IDs in brackets)\nint[] payments [111669149697] -> <empty> [30064771080] -> gross [68719476741] -> gross [68719476744] -> gross [68719476746] -> gross - fee [30064771083] -> net [68719476745] -> net [68719476748] -> net [68719476749]\nint fee [111669149698] -> fee [68719476747] -> gross [68719476746] -> gross - fee [30064771083] -> net [68719476745] -> net [68719476748] -> net [68719476749]\nJoern conditions to reach post (static paths)\n$idx0 < payments.length is unknown, gross <= 0 is false, net <= 0 is false",
+          "fields": [
+            "before",
+            "after",
+            "nodeId"
+          ],
+          "content": "{ \"before\": \"if (net <= 0) return;\", \"after\": \"if (net <= 0) continue;\", \"nodeId\": \"30064771083\" }",
+          "elapsedMs": 68859,
+          "tokens": 503
+        }
+      ],
+      "args": {
+        "repos": "DEMO/flow",
+        "target": "Batch.java",
+        "joern": true
+      },
+      "queryMs": 0,
+      "evidence": {
+        "job": "mxm24zll565fc8",
+        "state": "done",
+        "target": "importPayments",
+        "sink": "post",
+        "revisionSet": "44489ba76d75b8b0b715f9e828bcacd6cbc99b7f02b49a29fe1540c04b1f2a14",
+        "sourceDigest": "177204eb121be590b1df5a853af04469ac20b70b895cb2d4ea21c20bece3c743",
+        "sha": "5b4a3ca75901e65037eaffcfff941d356c508081",
+        "guards": [
+          [
+            {
+              "line": 0,
+              "expression": "$idx0 < payments.length",
+              "mustBe": "unknown"
+            },
+            {
+              "line": 7,
+              "expression": "gross <= 0",
+              "mustBe": "false"
+            },
+            {
+              "line": 9,
+              "expression": "net <= 0",
+              "mustBe": "false"
+            }
+          ]
+        ],
+        "paths": {
+          "dataflow": [
+            {
+              "analysis": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-60e33a2d0b1f14014c6be2cc6c4bc93f",
+              "kind": "data-flow",
+              "nodes": [
+                {
+                  "file": "Batch.java",
+                  "line": 5,
+                  "nodeId": "111669149697",
+                  "code": "int[] payments"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 6,
+                  "nodeId": "30064771080",
+                  "code": "<empty>"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 6,
+                  "nodeId": "68719476741",
+                  "code": "gross"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 7,
+                  "nodeId": "68719476744",
+                  "code": "gross"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 8,
+                  "nodeId": "68719476746",
+                  "code": "gross"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 8,
+                  "nodeId": "30064771083",
+                  "code": "gross - fee"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 8,
+                  "nodeId": "68719476745",
+                  "code": "net"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 9,
+                  "nodeId": "68719476748",
+                  "code": "net"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 10,
+                  "nodeId": "68719476749",
+                  "code": "net"
+                }
+              ],
+              "conditions": [],
+              "caveats": [
+                "Path includes predicate operands; conservative coupling can connect values that are not assigned to each other. Inspect expressions and test numeric/field equality."
+              ]
+            },
+            {
+              "analysis": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-60e33a2d0b1f14014c6be2cc6c4bc93f",
+              "kind": "data-flow",
+              "nodes": [
+                {
+                  "file": "Batch.java",
+                  "line": 5,
+                  "nodeId": "111669149698",
+                  "code": "int fee"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 8,
+                  "nodeId": "68719476747",
+                  "code": "fee"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 8,
+                  "nodeId": "68719476746",
+                  "code": "gross"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 8,
+                  "nodeId": "30064771083",
+                  "code": "gross - fee"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 8,
+                  "nodeId": "68719476745",
+                  "code": "net"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 9,
+                  "nodeId": "68719476748",
+                  "code": "net"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 10,
+                  "nodeId": "68719476749",
+                  "code": "net"
+                }
+              ],
+              "conditions": [],
+              "caveats": [
+                "Path includes predicate operands; conservative coupling can connect values that are not assigned to each other. Inspect expressions and test numeric/field equality."
+              ]
+            }
+          ],
+          "controlflow": [
+            {
+              "analysis": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-60e33a2d0b1f14014c6be2cc6c4bc93f",
+              "kind": "control-flow",
+              "nodes": [
+                {
+                  "file": "Batch.java",
+                  "line": 5,
+                  "nodeId": "107374182401",
+                  "code": "static void importPayments(int[] payments, int fee)"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 6,
+                  "nodeId": "68719476737",
+                  "code": "$idx0"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 6,
+                  "nodeId": "90194313217",
+                  "code": "0"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 6,
+                  "nodeId": "30064771075",
+                  "code": "int $idx0 = 0"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 6,
+                  "nodeId": "68719476738",
+                  "code": "$idx0"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 6,
+                  "nodeId": "68719476739",
+                  "code": "payments"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 6,
+                  "nodeId": "30064771077",
+                  "code": "payments.length"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 6,
+                  "nodeId": "30064771076",
+                  "code": "$idx0 < payments.length"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 6,
+                  "nodeId": "68719476741",
+                  "code": "gross"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 6,
+                  "nodeId": "68719476742",
+                  "code": "payments"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 6,
+                  "nodeId": "68719476743",
+                  "code": "$idx0"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 6,
+                  "nodeId": "30064771080",
+                  "code": "<empty>"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 6,
+                  "nodeId": "30064771079",
+                  "code": "<empty>"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 7,
+                  "nodeId": "68719476744",
+                  "code": "gross"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 7,
+                  "nodeId": "90194313218",
+                  "code": "0"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 7,
+                  "nodeId": "30064771081",
+                  "code": "gross <= 0"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 8,
+                  "nodeId": "68719476745",
+                  "code": "net"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 8,
+                  "nodeId": "68719476746",
+                  "code": "gross"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 8,
+                  "nodeId": "68719476747",
+                  "code": "fee"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 8,
+                  "nodeId": "30064771083",
+                  "code": "gross - fee"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 8,
+                  "nodeId": "30064771082",
+                  "code": "int net = gross - fee"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 9,
+                  "nodeId": "68719476748",
+                  "code": "net"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 9,
+                  "nodeId": "90194313219",
+                  "code": "0"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 9,
+                  "nodeId": "30064771084",
+                  "code": "net <= 0"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 10,
+                  "nodeId": "68719476749",
+                  "code": "net"
+                },
+                {
+                  "file": "Batch.java",
+                  "line": 10,
+                  "nodeId": "30064771085",
+                  "code": "post(net)"
+                }
+              ],
+              "conditions": [
+                {
+                  "expression": "$idx0 < payments.length",
+                  "line": 0,
+                  "polarity": "unknown",
+                  "status": "unknown",
+                  "scope": "displayed-control-path",
+                  "analysisId": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-60e33a2d0b1f14014c6be2cc6c4bc93f"
+                },
+                {
+                  "expression": "gross <= 0",
+                  "line": 7,
+                  "polarity": "false",
+                  "status": "path_condition",
+                  "scope": "displayed-control-path",
+                  "analysisId": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-60e33a2d0b1f14014c6be2cc6c4bc93f"
+                },
+                {
+                  "expression": "net <= 0",
+                  "line": 9,
+                  "polarity": "false",
+                  "status": "path_condition",
+                  "scope": "displayed-control-path",
+                  "analysisId": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-60e33a2d0b1f14014c6be2cc6c4bc93f"
+                }
+              ]
+            }
+          ]
+        },
+        "staticOnly": true,
+        "gaps": [
+          {
+            "kind": "deep-query-coverage",
+            "analysisId": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-60e33a2d0b1f14014c6be2cc6c4bc93f",
+            "detail": "Static graph paths do not prove feasibility or distributed invariants"
+          },
+          "controlflow preview incomplete",
+          {
+            "kind": "deep-query-coverage",
+            "analysisId": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-60e33a2d0b1f14014c6be2cc6c4bc93f",
+            "detail": "Static graph paths do not prove feasibility or distributed invariants"
+          },
+          {
+            "kind": "deep-query-coverage",
+            "analysisId": "b1e766420b2ac474e49acc625a8f85411a395d15bc321d127cb02bf0db930064-60e33a2d0b1f14014c6be2cc6c4bc93f",
+            "detail": "Loop cycles are not unrolled. Displayed walks do not establish all iterations, zero-iteration behavior or loop exit feasibility"
+          }
+        ],
+        "next": "For each path, all listed guards must have the shown truth values to reach the sink. Check equality and both sides of each boundary with tests. Static paths do not establish feasibility."
+      },
+      "line": 9,
+      "baseline": "red",
+      "result": "green"
+    },
+    {
+      "ticket": "We received complaints about shipments of cancelled orders. Expired orders also occasionally ship. Fix the dispatch bug without disrupting normal shipments.",
+      "turns": [],
+      "failure": "fetch failed"
+    }
+  ],
+  "reusedGraph": true,
+  "sha": "5b4a3ca75901e65037eaffcfff941d356c508081",
+  "sourceDigest": "177204eb121be590b1df5a853af04469ac20b70b895cb2d4ea21c20bece3c743"
+}
