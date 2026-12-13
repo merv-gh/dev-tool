@@ -40,6 +40,7 @@
  <p class="sm-note" id="sm-meaning"></p><div id="sm-attention" class="sm-attention" hidden></div>
  <div id="sm-job"></div><details class="sm-data"><summary>Exact source revisions & retained generations</summary><div id="sm-identities"></div></details>
  <div id="sm-comparison" hidden></div>
+ <div id="sm-flow" hidden></div>
  <div class="row" style="margin:14px 0"><label for="sm-find-path">Find a path or source</label><input id="sm-find-path" type="search" placeholder="Method, file, guard or value"><button id="sm-next-path">Next path</button></div>
  <details class="sm-data" id="sm-gaps" hidden><summary id="sm-gaps-title">Coverage, ambiguity & gaps</summary><div id="sm-gaps-data"></div></details>
  <div class="sm-layout" id="sm-layout"><aside id="sm-tree" class="sm-tree"><h2>Source hierarchy</h2><div id="sm-tree-items"></div></aside><div id="sm-results"></div></div>
@@ -49,7 +50,7 @@
  const D=DATA||{}, E=dt.esc, list=Array.isArray(D.results)?D.results:[], analyses=Array.isArray(D.analyses)?D.analyses:[];
  const plain=value=>typeof value==='string'?value:dt.prettyJson(value), facts=entries=>'<dl class="sm-facts">'+entries.filter(([,v])=>v!=null&&v!=='').map(([k,v])=>'<dt>'+E(k)+'</dt><dd>'+E(plain(v))+'</dd>').join('')+'</dl>';
  const loc=node=>[node.repo,node.sha||node.revision,node.file?node.file+(node.line?':'+node.line:''):null].filter(Boolean).join(' · ');
- const source=node=>{const url=node.sourceUrl||node.url;return typeof url==='string'&&/^https?:\/\//.test(url)?'<a href="'+E(url)+'" target="_blank" rel="noopener noreferrer">'+E(loc(node))+'</a>':E(loc(node));};
+ const source=node=>{const url=globalThis.DTSourceFlow?.links(node,META)[0]?.[1]||node.sourceUrl||node.url;return typeof url==='string'&&/^https?:\/\//.test(url)?'<a href="'+E(url)+'" target="_blank" rel="noopener noreferrer">'+E(loc(node))+'</a>':E(loc(node));};
  const rows=(values,keys)=>'<div class="sm-table"><table><thead><tr>'+keys.map(key=>'<th>'+E(key)+'</th>').join('')+'</tr></thead><tbody>'+values.slice(0,200).map(value=>'<tr>'+keys.map(key=>'<td>'+E(plain(value[key]??''))+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
  dt.title(META.title||'Semantic analysis');dt.$('#sm-summary').textContent=[D.operation,D.mode,list.length?list.length+' results':null,D.truncated?'bounded page; more results may exist':null].filter(Boolean).join(' · ');
  dt.$('#sm-meaning').textContent=D.mode==='dataflow'?'Data-flow evidence is limited to the recorded analyses and mappings. Unknown boundary mappings and feasibility remain gaps.':D.mode==='controlflow'?'Control-flow paths describe supported branches. Feasibility and universal invariants require separate evidence.':'Call reachability and declared boundaries show candidate connections; they do not establish that a value reaches a sink.';
@@ -67,6 +68,17 @@
   dt.$('#sm-summary').textContent='Data-flow comparison · '+(D.total??list.length)+' path changes · '+(D.comparison.unchanged||0)+' unchanged';
   dt.$('#sm-comparison').hidden=false;dt.$('#sm-comparison').innerHTML=(D.comparison.before?.sha===D.comparison.after?.sha&&D.comparison.before?.sourceDigest!==D.comparison.after?.sourceDigest?'<p class="sm-note">These snapshots share a base commit; their source content differs.</p>':'')+'<div class="sm-compare-grid">'+['before','after'].map(side=>{const value=D.comparison[side]||{};return '<section><h2>'+E(side==='before'?'Before':'After')+'</h2>'+facts([['Repository',value.repo],['Commit',value.sha],['Snapshot',value.sourceDigest],['Evidence',value.status],['Paths',value.paths],['Sink value',value.selectedValues?.to?.map(n=>n.argument?`argument ${n.argument}: ${n.value??'unknown'}`:n.call||n.name).join('; ')]])+'</section>';}).join('')+'</div>';
   dt.$('#sm-gaps').open=D.proof?.status==='inconclusive';
+ }
+ if(globalThis.DTSourceFlow){
+   const tracks=D.comparison?comparisons.flatMap((c,i)=>['before','after'].flatMap(side=>c[side]?[{...c[side],label:'Change '+(i+1)+' · '+side+' · '+c.change}]:[])):paths;
+   if(tracks.some(p=>p.nodes?.length)){
+     const layout=dt.$('#sm-layout'),detail=document.createElement('details');
+     detail.className='sm-data';detail.innerHTML='<summary>All steps, source tree and connection evidence</summary>';
+     layout.before(detail);detail.append(layout);
+     const show=()=>{detail.open=true;};
+     dt.$('#sm-find-path').addEventListener('input',show);dt.$('#sm-next-path').addEventListener('click',show);
+     DTSourceFlow.mount(dt.$('#sm-flow'),tracks);
+   }
  }
  let nodeSequence=0;const tree=new Map(), references=[];
  for(const item of allNodes.slice(0,300)){const node=item.handler?{...item,...item.handler}:item,repo=node.repo||node.analysisId||'Unresolved source',file=node.file||'Source not located',id='sm-source-'+nodeSequence++;if(!tree.has(repo))tree.set(repo,new Map());if(!tree.get(repo).has(file))tree.get(repo).set(file,[]);tree.get(repo).get(file).push({node,id});references.push({item,node,id});}

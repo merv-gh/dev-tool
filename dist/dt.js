@@ -18271,7 +18271,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "abb57cfe205a63275075dd496f347fa25a985d6c83d7214cb9c33db22acfa710",
+      sourceDigest: "89b8dffafd64cabd682ad1cf4305e4422a3fa48f508b90b197ee2747176b6e8b",
       machines: [
         {
           id: "IO.atomic-file",
@@ -68293,7 +68293,7 @@ var require_semantic_query = __commonJS({
     function normalizePath(record, analysis = {}) {
       return { ...record, analysisId: analysis.id, nodes: (record.nodes || []).map((node) => {
         const source = (analysis.sources || analysis.manifest?.sources || []).filter((s) => s.prefix && node.file?.startsWith(s.prefix + "/")).sort((a, b) => b.prefix.length - a.prefix.length)[0];
-        return { ...node, id: node.id || `${analysis.id}:${node.nodeId}`, analysisId: analysis.id, repo: source?.repo || analysis.repo, sha: source?.sha || analysis.sha, file: source ? node.file.slice(source.prefix.length + 1) : node.file, locator: { analysisId: analysis.id, generation: analysis.id, nodeId: node.nodeId } };
+        return { ...node, id: node.id || `${analysis.id}:${node.nodeId}`, analysisId: analysis.id, repo: source?.repo || analysis.repo, sha: source?.sha || analysis.sha, library: !!source && source.repo !== analysis.repo, service: source && source.repo !== analysis.repo ? void 0 : analysis.service, revisionKey: source?.revisionKey || (!source ? analysis.revisionKey : void 0), workspace: source ? source.revisionKey?.startsWith("work/") : analysis.workspace, file: source ? node.file.slice(source.prefix.length + 1) : node.file, locator: { analysisId: analysis.id, generation: analysis.id, nodeId: node.nodeId } };
       }), conditions: (record.conditions || []).map((condition) => ({ ...condition, analysisId: analysis.id, status: ["path_condition", "declared", "observed", "unknown", "counterexample"].includes(condition.status) ? condition.status : "unknown" })) };
     }
     module2.exports = { query, OPERATIONS };
@@ -75412,7 +75412,7 @@ var require_views = __commonJS({
       "frame-ancestors *"
     ].join("; ");
     function policy(view) {
-      return ["notebook", "code", "data-lineage", "mapping-debugger", "service-environment", "ui-page", "ui-trace", "capabilities", "ci", "workspace-coverage", "workbench", "semantic-path-trace"].includes(view.name) && view.builtin ? CSP.replace("allow-popups ", "allow-popups allow-popups-to-escape-sandbox ") : CSP;
+      return ["notebook", "code", "data-lineage", "mapping-debugger", "service-environment", "ui-page", "ui-trace", "capabilities", "ci", "workspace-coverage", "workbench", "semantic-analysis", "semantic-flow-map", "semantic-path-trace"].includes(view.name) && view.builtin ? CSP.replace("allow-popups ", "allow-popups allow-popups-to-escape-sandbox ") : CSP;
     }
     function parse(text) {
       const m = text.match(/^\s*<!--\s*(\{[\s\S]*?\})\s*-->\s*/);
@@ -75500,12 +75500,22 @@ dt.diffLines = ${diffLines.toString()};
       const uiPage = name === "ui-page" ? "<style>" + fs3.readFileSync(path3.join(BUILTIN, "../pages.css"), "utf8") + "</style><script>" + fs3.readFileSync(path3.join(BUILTIN, "../page-primitives.js"), "utf8") + "</script>" : "";
       const notebook = ["notebook", "code"].includes(name) ? "<script>" + fs3.readFileSync(path3.join(BUILTIN, "../notebook-snapshot.js"), "utf8") + "</script>" : "";
       const repoModel = name === "repo-model" ? "<style>" + fs3.readFileSync(path3.join(BUILTIN, "../repo-model.css"), "utf8") + "</style><script>" + fs3.readFileSync(path3.join(BUILTIN, "../repo-model.js"), "utf8") + "</script>" : "";
+      const semantic = ["semantic-analysis", "semantic-path-trace", "semantic-flow-map"].includes(name) && v.builtin;
+      const sourceFlow = semantic ? "<style>" + fs3.readFileSync(path3.join(BUILTIN, "../source-flow.css"), "utf8") + "</style><script>" + fs3.readFileSync(path3.join(BUILTIN, "../source-flow.js"), "utf8") + "</script>" : "";
+      let bitbucketUrl;
+      if (semantic) {
+        try {
+          const u = new URL(require_config().getPersonal().bitbucket.url);
+          if (["https:", "http:"].includes(u.protocol) && !u.username && !u.password) bitbucketUrl = u.origin + u.pathname;
+        } catch {
+        }
+      }
       const pathBrowser = name === "semantic-path-trace" ? "<style>" + fs3.readFileSync(path3.join(BUILTIN, "_path-browser.css"), "utf8") + "</style><script>" + fs3.readFileSync(path3.join(BUILTIN, "_path-browser.js"), "utf8") + "</script>" : "";
       const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
       return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(meta.title || name)}</title>${metaCsp ? `<meta http-equiv="Content-Security-Policy" content="${esc(CSP.split("; ").filter((d) => !/^(sandbox|frame-ancestors)/.test(d)).join("; "))}">` : ""}
 <style>${a.css}</style>
-<script>window.DATA = ${safeJson(data)}; window.META = ${safeJson({ publicUrl: require_config().getServer().publicUrl, view: name, ...meta })};</script>
-<script>${a.js}</script>${diagnostics}${projectContext}${capabilities}${uiTrace}${uiPage}${notebook}${repoModel}${pathBrowser}</head>
+<script>window.DATA = ${safeJson(data)}; window.META = ${safeJson({ publicUrl: require_config().getServer().publicUrl, view: name, ...meta, ...bitbucketUrl ? { bitbucketUrl } : {} })};</script>
+<script>${a.js}</script>${diagnostics}${projectContext}${capabilities}${uiTrace}${uiPage}${notebook}${repoModel}${pathBrowser}${sourceFlow}</head>
 <body class="${embed ? "embed" : ""}"><div class="wrap">${v.html}</div><script>dtInline.mount(document.querySelector('.wrap'), dtInline.describe(META.view, DATA, META));</script></body></html>`;
     }
     module2.exports = { list, get, save, remove, render, policy, CSP, BUILTIN, DIR };
@@ -77413,7 +77423,7 @@ var require_service_architecture = __commonJS({
       }
       const source = (n) => {
         const idx = indexMeta.get(n?.repo) || CI.load(n?.repo);
-        return { repo: idx?.baseKey || n?.repo, revision: idx?.sha || null, file: n?.file || null, line: n?.line || null, signature: n?.symbol || n?.legacyId || null };
+        return { repo: idx?.baseKey || n?.repo, revisionKey: idx?.revisionKey, revision: idx?.sha || null, file: n?.file || null, line: n?.line || null, signature: n?.symbol || n?.legacyId || null };
       };
       entries = [...entries];
       const normalized = (h) => String(h || "").includes("#") ? String(h) : String(h || "").replace(/\.([^.(]+)(?=\(|$)/, "#$1");
@@ -87383,7 +87393,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "abb57cfe205a63275075dd496f347fa25a985d6c83d7214cb9c33db22acfa710";
+      if (true) return "89b8dffafd64cabd682ad1cf4305e4422a3fa48f508b90b197ee2747176b6e8b";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");

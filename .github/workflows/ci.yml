@@ -76,6 +76,7 @@ jobs:
           DT_TEST_PG_URL: postgres://postgres:disposable-test-password@127.0.0.1:55432/postgres
           JAVA_TOOL_OPTIONS: -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1
       - run: npx playwright install --with-deps chromium
+      - run: node dev/check-source-flow.js
       - name: Verify autonomous task conversation
         run: node dev/required-tests.js test/task-harness-ui.test.js
         env:

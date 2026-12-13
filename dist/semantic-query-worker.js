@@ -419,12 +419,21 @@ var require_semantic_query_engine = __commonJS({
         reverse.get(to).push(edge);
         return edge;
       };
+      function frameSource(a, source) {
+        const library = a.repo !== source.repo;
+        return {
+          library,
+          service: library ? void 0 : a.service,
+          workspace: !library && a.workspace,
+          revisionKey: a.workspace && !library ? void 0 : source.revisionKey
+        };
+      }
       function symbol(a, r) {
         const source = origin(a, r.file);
         if (nodes.size >= 2e4) throw Object.assign(Error("Semantic navigation reached its 20000-node budget; narrow the selected symbols or revisions"), { code: "DT_SEMANTIC_QUERY_BUDGET" });
         const key = (r.fullName || `${r.file}:${r.line}:${r.name}:${r.signature}`) + (/<unresolved|<unknown/.test(r.fullName || "") ? "#dt-source=" + JSON.stringify([source.file, r.line, r.signature]) : ""), id = identity(source, key);
         if (nodes.has(id)) return nodes.get(id);
-        const n = { id, kind: "method", name: r.name, signature: r.fullName || r.signature, methodSignature: r.signature, bridgeSignatures: r.bridgeSignatures, file: source.file, projectionFile: r.file, line: r.line, endLine: r.endLine, repo: source.repo, sha: source.sha, analysisId: a.id, locator: { analysisId: a.id, generation: a.manifest?.generation || a.id, nodeId: String(r.id) }, parameters: r.parameters || [], returnId: r.returnId, returnType: r.returnType, owner: r.owner && r.owner !== "<empty>" ? r.owner : (r.fullName || "").split(":")[0].split(".").slice(0, -1).join("."), abstract: r.abstract, bodyDigest: r.bodyDigest, coverage: "static-cpg" };
+        const n = { id, kind: "method", ...frameSource(a, source), name: r.name, signature: r.fullName || r.signature, methodSignature: r.signature, bridgeSignatures: r.bridgeSignatures, file: source.file, projectionFile: r.file, line: r.line, endLine: r.endLine, repo: source.repo, sha: source.sha, analysisId: a.id, locator: { analysisId: a.id, generation: a.manifest?.generation || a.id, nodeId: String(r.id) }, parameters: r.parameters || [], returnId: r.returnId, returnType: r.returnType, owner: r.owner && r.owner !== "<empty>" ? r.owner : (r.fullName || "").split(":")[0].split(".").slice(0, -1).join("."), abstract: r.abstract, bodyDigest: r.bodyDigest, coverage: "static-cpg" };
         nodes.set(id, n);
         return n;
       }
@@ -435,7 +444,7 @@ var require_semantic_query_engine = __commonJS({
       function callNode(a, r) {
         const source = origin(a, r.file), id = identity(source, `call:${source.file}:${r.line}:${r.column || 0}:${r.name}:${r.id}`);
         if (nodes.has(id)) return nodes.get(id);
-        const node = { id, kind: "call", name: r.name, signature: r.methodFullName, file: source.file, projectionFile: r.file, line: r.line, column: r.column, code: r.code, analysisId: a.id, repo: source.repo, sha: source.sha, arguments: r.arguments || [], locator: { analysisId: a.id, generation: a.id, nodeId: String(r.id) } };
+        const node = { id, kind: "call", ...frameSource(a, source), name: r.name, signature: r.methodFullName, file: source.file, projectionFile: r.file, line: r.line, column: r.column, code: r.code, analysisId: a.id, repo: source.repo, sha: source.sha, arguments: r.arguments || [], locator: { analysisId: a.id, generation: a.id, nodeId: String(r.id) } };
         nodes.set(id, node);
         const caller = local(a, r.caller);
         if (caller) link(caller.id, id, "call-site", { origin: "joern", analysisId: a.id, repo: source.repo, sha: source.sha, file: source.file, line: r.line, nodeId: r.id }, { certainty: "static", proof: "call-reachability" });
@@ -509,7 +518,7 @@ var require_semantic_query_engine = __commonJS({
           if (calls.length === 1 && found.length <= 100) callId = String(calls[0].id);
           else gaps.push({ kind: "port-call-binding", port: p.id, detail: "Explicit port call location is missing or ambiguous" });
         }
-        const source = origin(a, p.file), id = "port:" + digest([a.id, p.id, type, p.service, p.env, p.repo, p.revision]).slice(0, 24), port = { id, kind: "port", portType: type, name: p.id, analysisId: a.id, repo: p.repo || matched[0]?.repo || source.repo, sha: p.revision || matched[0]?.sha || source.sha, env: Object.hasOwn(p, "env") ? p.env : a.env || a.manifest?.env || null, service: p.service || a.service || a.manifest?.service || null, boundary, evidence: p.evidence || { origin: "detected", code: p.code, repo: source.repo, sha: source.sha, file: source.file, line: p.line }, certainty: detected ? "candidate" : p.evidence?.origin === "manual" ? "declared" : "detected", file: handler.file || source.file, line: handler.line || p.line, handlerCandidates: matched.map((n) => n.id), callId, mappings: p.mappings || [], gaps: p.gaps || [] };
+        const source = origin(a, p.file), id = "port:" + digest([a.id, p.id, type, p.service, p.env, p.repo, p.revision]).slice(0, 24), port = { id, kind: "port", revisionKey: matched[0]?.revisionKey, workspace: matched[0]?.workspace, portType: type, name: p.id, analysisId: a.id, repo: p.repo || matched[0]?.repo || source.repo, sha: p.revision || matched[0]?.sha || source.sha, env: Object.hasOwn(p, "env") ? p.env : a.env || a.manifest?.env || null, service: p.service || a.service || a.manifest?.service || null, boundary, evidence: p.evidence || { origin: "detected", code: p.code, repo: source.repo, sha: source.sha, file: source.file, line: p.line }, certainty: detected ? "candidate" : p.evidence?.origin === "manual" ? "declared" : "detected", file: handler.file || source.file, line: handler.line || p.line, handlerCandidates: matched.map((n) => n.id), callId, mappings: p.mappings || [], gaps: p.gaps || [] };
         nodes.set(id, port);
         ports.push(port);
         if (!exact || matched.length !== 1) {

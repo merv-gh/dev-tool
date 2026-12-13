@@ -44,6 +44,31 @@ Set `DT_SEMANTIC_IDLE_MS` to adjust the idle limit. Set
 `DT_SEMANTIC_PRECOMPILED=0` for the original script launcher. Recreate
 the semantic service after changing settings.
 
+### Reading the source-to-sink view
+
+Open a path result or a change trace. Use **Services**, **Classes** and
+**Steps** to change the depth, or click an individual frame to expand it.
+The horizontal layout borrows from [Speedscope's views](https://github.com/jlfwong/speedscope#views).
+Read left to right in retained path order. Repeated visits stay separate.
+Frame widths reflect visible steps and carry no timing information.
+
+![Illustrative order flow with the starter expanded](screenshots/joern-source-flow.png)
+
+When a path extends beyond the viewport, use the overview above it to jump
+to a service, library or boundary. On paths with 12 or more steps, drag the overview slider to a specific
+occurrence. Its bars show call depth where the graph records call edges.
+Value-only sequences have no inferred stack. Use **Home** or **End** to
+jump to either endpoint and the arrow keys to move one step at a time.
+Select a step to open its exact Bitbucket file and line when configured,
+or prepare a source read against the retained index. Expand the full evidence
+for call edges, mappings, conditions and gaps.
+
+Flow maps show one shortest retained control/call route per reachable effect
+or exit for the chosen entry. The state graph below retains alternate branches
+and loops. The service dossier uses the indexed entry-to-boundary paths and
+keeps their individual Joern evidence links. Neither view implies runtime
+execution or a proven distributed value flow.
+
 ### Tracing callbacks in a Java starter
 
 Rebuild the semantic worker after upgrading. Run `semantic_index` for the
