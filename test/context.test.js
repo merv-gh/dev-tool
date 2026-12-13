@@ -4,7 +4,11 @@ const fs = require('fs'), os = require('os'), path = require('path'), http = req
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-context-'));
 process.env.DT_CONFIG_DIR = tmp; process.env.DT_CACHE_DIR = path.join(tmp, 'cache');
 const C = require('../lib/context'), tools = require('../lib/tools');
-test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+test.after(async () => {
+  await require('../lib/isolate').stop();
+  await require('../lib/state-store').close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
 
 test('contexts persist and rediscover by strong identity, related repositories and indexed file summaries', () => {
   const empty = C.find({ query: 'SHOP-42', tickets: ['SHOP-42'] });
