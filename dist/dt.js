@@ -18265,7 +18265,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "2add2ae891476877b70d8d725b445d4c93db548ac3a74f5daa0b23e4c0ca2fd0",
+      sourceDigest: "e613b5760244e4fb1592109c29d2e906a682bba0a708a3d3829bf40952b98bd5",
       machines: [
         {
           id: "IO.atomic-file",
@@ -69490,7 +69490,9 @@ For service inventory use service_boundaries. Search cached find and published p
       persist(r);
     }
     async function model(r) {
-      const schemas = (await toolsFor(r)).map(require_model_tools().compact), cfg = C.live(() => C.getPersonal().llm);
+      const cfg = C.live(() => C.getPersonal().llm);
+      const small = cfg.contextWindow > 0 && cfg.contextWindow <= 8192;
+      const schemas = (await toolsFor(r)).filter((t) => !small || r.selectedTools?.includes(t.name) || !["bitbucket_repos", "bitbucket_files", "bitbucket_file"].includes(t.name)).map(require_model_tools().compact);
       if (!cfg.baseUrl || !cfg.model) throw invalid("Model configuration is unavailable", "DT_MODEL_UNCONFIGURED");
       const base = new URL(cfg.baseUrl);
       if (!["http:", "https:"].includes(base.protocol) || base.username || base.password || base.search || base.hash || /\/model\/v1\/?$/.test(base.pathname)) throw invalid("Use a direct upstream model API base without inline credentials");
@@ -78091,6 +78093,30 @@ var require_service_boundaries = __commonJS({
         }
       }
     }
+    function fingerprints(rows, gap) {
+      const files = /* @__PURE__ */ new Map();
+      for (const r of rows) {
+        if (r.source !== "native" || !r.where) continue;
+        const match = /^(.+):(\d+)$/.exec(r.where);
+        if (!match) continue;
+        const [, file, line] = match, key = JSON.stringify([r.repo, file]);
+        if (!files.has(key)) files.set(key, { repo: r.repo, file, sites: [] });
+        files.get(key).sites.push({ r, line: Number(line) });
+      }
+      for (const { repo, file, sites } of files.values()) {
+        try {
+          const lines = CI.read(repo, file, { expected_source_digest: CI.load(repo).sourceDigest, to: Number.MAX_SAFE_INTEGER }).text.split("\n");
+          for (const { r, line } of sites) {
+            if (!lines[line - 1]) gap("source-line-unavailable");
+            else r.siteDigest = digest(lines[line - 1].replace(/^ *\d+  /, "").trim());
+          }
+        } catch (error) {
+          require_execution().check();
+          if (error.code === "DT_SOURCE_CHANGED") throw error;
+          gap("source-line-unavailable");
+        }
+      }
+    }
     function port(p, source) {
       const b = p.boundary || {}, where = p.handler || p;
       const target = b.topic || b.table || b.relation || b.destination || b.target || [b.method, b.host, b.path].filter(Boolean).join(" ") || b.target_service || b.name || p.name || p.id;
@@ -78114,7 +78140,7 @@ var require_service_boundaries = __commonJS({
       const selected = passportOnly ? [] : revisionSet ? sem.resolve({ revisionSet }) : sem.resolve({ repo: key }).filter((m) => m.sourceDigest === indices[0].sourceDigest && m.sha === indices[0].sha);
       if (selected.length) A.checkTool("semantic_query");
       if (a.joern && !selected.length) throw Error("No matching Joern revision. Use a workspace to prepare it.");
-      const signature = digest([1, key, a.service, a.env, revisions, selected.map((m) => m.id), passport?.effective, indices.map((i) => i.builtAt)]);
+      const signature = digest([2, key, a.service, a.env, revisions, selected.map((m) => m.id), passport?.effective, indices.map((i) => i.builtAt)]);
       const cache = store();
       const prior = a.compare ? cache.read(a.compare) : null;
       if (a.compare && (!prior || prior.key !== key || prior.service !== a.service || prior.env !== a.env)) throw Error("Comparison snapshot unavailable for this service");
@@ -78138,6 +78164,7 @@ var require_service_boundaries = __commonJS({
           add({ kind: "internal-library", target: [l.artifactId, l.version].filter(Boolean).join("@"), repo: i.key, source: "native" });
         }
         for (const p of passport?.effective?.ports || []) add(port(p, "passport"));
+        fingerprints(rows2.values(), gap);
         timings.nativeMs = elapsed(graphStart);
         const semanticStart = clock();
         if (selected.length) {
@@ -78159,9 +78186,10 @@ var require_service_boundaries = __commonJS({
       for (const r of snapshot.rows) counts[r.kind] = (counts[r.kind] || 0) + 1;
       let rows = snapshot.rows;
       if (prior) {
-        const old = new Set(prior.rows.map(sortKey)), now = new Set(rows.map(sortKey));
+        const old = new Map(prior.rows.map((r) => [sortKey(r), r])), now = new Set(rows.map(sortKey));
         rows = [
           ...rows.filter((r) => !old.has(sortKey(r))).map((r) => ({ ...r, change: "added" })),
+          ...rows.filter((r) => old.has(sortKey(r)) && old.get(sortKey(r)).siteDigest !== r.siteDigest).map((r) => ({ ...r, change: "modified" })),
           ...prior.rows.filter((r) => !now.has(sortKey(r))).map((r) => ({ ...r, change: "removed" }))
         ];
       }
@@ -78169,7 +78197,7 @@ var require_service_boundaries = __commonJS({
       const offset = a.offset || 0, limit = a.limit || 30;
       if ((offset || a.snapshot) && a.snapshot !== signature) throw Error("Supply the current snapshot to continue paging");
       const end = offset + limit;
-      const items = rows.slice(offset, end);
+      const items = rows.slice(offset, end).map(({ siteDigest, ...item }) => item);
       return {
         snapshot: signature,
         revisions,
@@ -86960,7 +86988,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "2add2ae891476877b70d8d725b445d4c93db548ac3a74f5daa0b23e4c0ca2fd0";
+      if (true) return "e613b5760244e4fb1592109c29d2e906a682bba0a708a3d3829bf40952b98bd5";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");

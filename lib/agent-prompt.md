@@ -1,4 +1,4 @@
-Resume via workspace_resume. List service boundaries with service_boundaries. Before edits use change_investigate. Save with expected_revision (null creates).
+workspace_resume → service_boundaries → change_investigate before edits. Save with expected_revision (null creates).
 
 Use direct tools first: pg_table, pg_function, pg_query; es_search; kafka_last/topic; logs_search; bitbucket_file/files/pr/prs/my_prs; code_search. File stores: files_stores/list/read, separate from code repos.
 

@@ -205,7 +205,7 @@ Use `service_boundaries` for service-wide discovery. Choose a passport service, 
 {"workspace":"orders-dev","compare":"<snapshot before editing>"}
 ```
 
-The first call enumerates indexed sites, including Kafka producers and consumers, inbound and outbound HTTP, database reads and writes, schedules, library dependencies and possible advice. Results are paged by site. Follow `nextOffset` until null. A comparison reports additions and removals, including relocated call sites. `counts` always describes the current inventory. A cached scan checks revision identity before reuse. `timings` reports milliseconds spent preparing and reading the inventory.
+The first call enumerates indexed sites, including Kafka producers and consumers, inbound and outbound HTTP, database reads and writes, schedules, library dependencies and possible advice. Results are paged by site. Follow `nextOffset` until null. A comparison reports added and removed sites, including relocations, and marks modified native call-site lines even if the destination stays the same. Edits elsewhere in a method require a separate impact review. `counts` always describes the current inventory. A cached scan checks revision identity before reuse. `timings` reports milliseconds spent preparing and reading the inventory.
 
 Library entries are candidates and may be unreachable. Review `gaps`, inspect `joern` for the retained analyses used, then call `change_investigate` for the exact path or method. A missing code index can leave only the passport. A source scan cannot establish all runtime destinations or prove a negative.
 

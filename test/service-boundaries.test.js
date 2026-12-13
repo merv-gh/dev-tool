@@ -30,6 +30,9 @@ test('service_boundaries inventories the whole reactor, pages, times warm scans 
   const delta=await run({compare:first.snapshot,kind:'kafka-produce'});
   assert.deepEqual(delta.items.map(x=>[x.change,x.target]),[['added','orders.new'],['removed','orders.audit']]);
   assert.notEqual(delta.snapshot,first.snapshot);
+  fs.writeFileSync(writer,fs.readFileSync(writer,'utf8').replace('new Event(order)','new Event(order.toString())'));
+  const payload=await run({compare:delta.snapshot,kind:'kafka-produce'});
+  assert.deepEqual(payload.items.map(r=>r.change),['modified']);
   await assert.rejects(run({snapshot:first.snapshot,offset:2}),/current snapshot/);
 });
 
