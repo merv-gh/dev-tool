@@ -254,7 +254,7 @@ services:
   webui:
     profiles: [webui]
     image: ghcr.io/open-webui/open-webui:${OPEN_WEBUI_VERSION:-v0.12.4}
-    command: ["bash", "/dt-webui/start-webui.sh"]
+    command: ["python3", "/dt-webui/start_webui.py"]
     environment:
       DT_WEBUI_RECOVERY: ${DT_WEBUI_RECOVERY:-true}
       DT_RECOVERY_WINDOW: ${LLM_CONTEXT_WINDOW:-232000}

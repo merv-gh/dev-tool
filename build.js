@@ -66,7 +66,7 @@ for (const f of fs.readdirSync(path.join(ROOT, 'web'), { recursive: true })) {
 }
 files['agent-prompt.md'] = fs.readFileSync(path.join(ROOT, 'lib', 'agent-prompt.md'));
 files['compaction-prompt.md'] = fs.readFileSync(path.join(ROOT, 'lib', 'compaction-prompt.md'));
-for(const file of ['dt_webui.py','dt_recovery.py','start-webui.sh'])
+for(const file of ['dt_webui.py','dt_recovery.py','start_webui.py'])
   files['webui/'+file]=fs.readFileSync(path.join(ROOT,'lib',file));
 files['webui-context-tools.py'] = fs.readFileSync(path.join(ROOT, 'lib', 'webui-context-tools.py'));
 // Handbook examples remain available in the standalone bundle, without a docs checkout.
