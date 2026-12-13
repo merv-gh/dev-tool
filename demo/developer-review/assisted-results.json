@@ -1,0 +1,56 @@
+[
+  {
+    "model": "qwen3.5:2b",
+    "results": [
+      {
+        "question": "Who consumes order_created? Is it safe to remove? Check the indexed evidence.",
+        "calls": [
+          {
+            "name": "change_investigate",
+            "allowed": true
+          }
+        ],
+        "answer": "Based on the indexed evidence:\n\n**Known consumers of order_created:**\n- `payment-service` (via `Events.java:9`)\n\n**Is it safe to remove?**\nNot yet. The graph shows only one consumer, but this is incomplete. Other callers may exist that aren't captured in the current index. Removing without verification could break these consumers.\n\n**Next steps:**\n1. Verify if there are other consumers not indexed\n2. Check runtime behavior and payload flow\n3. Confirm no predicates or business logic depend on order_created\n\nThe graph traversal is complete, but semantic analysis reveals gaps: port-identity-incomplete for two ports (52d3170878b0f267a74feea0943c1"
+      },
+      {
+        "question": "Resume my selected checkout, read Price.txt and tell me the price.",
+        "calls": [
+          {
+            "name": "workspace_resume",
+            "allowed": true
+          },
+          {
+            "name": "workspace_read",
+            "allowed": true
+          }
+        ],
+        "answer": "The price in Price.txt is 20."
+      }
+    ],
+    "checks": {
+      "dependency": true,
+      "checkout": true,
+      "executedCalls": 3
+    }
+  },
+  {
+    "model": "qwen2.5-coder:3b",
+    "results": [
+      {
+        "question": "Who consumes order_created? Is it safe to remove? Check the indexed evidence.",
+        "calls": [],
+        "answer": "{\"name\": \"change_investigate\", \"arguments\": {\"target\": \"order_created\", \"workspace\": \"selected.id\"}}"
+      },
+      {
+        "question": "Resume my selected checkout, read Price.txt and tell me the price.",
+        "calls": [],
+        "answer": "{\"name\": \"workspace_resume\", \"arguments\": {}}"
+      }
+    ],
+    "checks": {
+      "dependency": false,
+      "checkout": false,
+      "executedCalls": 0
+    }
+  }
+]

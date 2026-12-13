@@ -1,0 +1,89 @@
+{
+  "catalog": [
+    "kafka order_created 25755 schema:AVROv3: orderId, customerId, total, currency, items[].sku, items[].qty, createdAt",
+    "svc order-service SHOP/order-service@14249eb327: consumes order_status, invoice_events, refunds, payment_results, lib_events; produces order_created, invoice_events, audit_events; tables sales.orders, sales.order_items, sales.order_history, sales.fn_order_total, order_item, sales.order_audit; calls payment-service; endpoints 4",
+    "svc payment-service SHOP/payment-service@fd3836ae36: consumes order_created, lib_events; produces payment_results; tables sales.payments; endpoints 3"
+  ],
+  "topic": "order_created",
+  "indexedUsers": [
+    {
+      "service": "order-service",
+      "role": "produces",
+      "where": "src/main/java/com/acme/order/OrderPublisher.java:12"
+    },
+    {
+      "service": "payment-service",
+      "role": "consumes",
+      "where": "src/main/java/com/acme/pay/PaymentListener.java:5"
+    }
+  ],
+  "serviceSummary": [],
+  "nearest": [
+    "1 method OrderPublisher#publish (src/main/java/com/acme/order/OrderPublisher.java:11) <- produced-by topic:order_created",
+    "1 method PaymentListener#onOrder (src/main/java/com/acme/pay/PaymentListener.java:6) <- consumes topic:order_created"
+  ],
+  "graphRevision": "b9e7c5b0c05b849a8bfbbd89e558b55c14dc0a2a196e05bf58e950486adab349",
+  "traversalComplete": true,
+  "complete": false,
+  "gapCount": 6,
+  "gaps": [
+    {
+      "kind": "unknown-code-node",
+      "repo": "SHOP/order-service",
+      "target": "com.acme.order.Order#getId",
+      "where": "src/main/java/com/acme/order/OrderPublisher.java:12"
+    },
+    {
+      "kind": "unknown-code-node",
+      "repo": "SHOP/order-service",
+      "target": "com.acme.order.Order#getId",
+      "where": "inherited"
+    },
+    {
+      "kind": "unknown-code-node",
+      "repo": "SHOP/payments-service",
+      "target": "com.acme.pay.PaymentRepository#save",
+      "where": "src/main/java/com/acme/pay/PaymentService.java:22"
+    },
+    {
+      "kind": "unknown-code-node",
+      "repo": "SHOP/payments-service",
+      "target": "com.acme.pay.PaymentRepository#findById",
+      "where": "src/main/java/com/acme/pay/PaymentService.java:29"
+    },
+    {
+      "kind": "unknown-code-node",
+      "repo": "SHOP/payments-service",
+      "target": "com.acme.pay.PaymentRepository#save",
+      "where": "inherited"
+    },
+    {
+      "kind": "unknown-code-node",
+      "repo": "SHOP/payments-service",
+      "target": "com.acme.pay.PaymentRepository#findById",
+      "where": "inherited"
+    }
+  ],
+  "table": "sales.orders",
+  "tableRoles": {
+    "service:entity": 1,
+    "service:owner": 1,
+    "service:read": 2,
+    "service:repository": 1,
+    "service:write": 1
+  },
+  "sampleTableEdge": {
+    "user": "order-service",
+    "user_kind": "service",
+    "role": "entity",
+    "where": "src/main/java/com/acme/order/Order.java:3",
+    "detail": "@Entity Order",
+    "object": "sales.orders",
+    "kind": "table",
+    "db": null,
+    "source": "code",
+    "not_in_db": true
+  },
+  "retainedAnalyses": 0,
+  "warning": "Static associations only. Missing users, control paths and payload flow remain possible."
+}

@@ -1,0 +1,98 @@
+{
+  "partial": {
+    "state": "measured",
+    "stale": false,
+    "summary": {
+      "covered": 1,
+      "missed": 1,
+      "unknown": 0,
+      "nonExecutable": 1,
+      "coveredBranches": 0,
+      "missedBranches": 0,
+      "executable": 2,
+      "percent": 50,
+      "branchPercent": null,
+      "complete": true,
+      "fullyCovered": false
+    },
+    "testOutcome": "passed",
+    "lines": [
+      {
+        "line": 8,
+        "state": "non-executable"
+      },
+      {
+        "line": 11,
+        "state": "covered"
+      },
+      {
+        "line": 13,
+        "state": "missed"
+      }
+    ]
+  },
+  "covered": {
+    "state": "measured",
+    "stale": false,
+    "summary": {
+      "covered": 2,
+      "missed": 0,
+      "unknown": 0,
+      "nonExecutable": 1,
+      "coveredBranches": 0,
+      "missedBranches": 0,
+      "executable": 2,
+      "percent": 100,
+      "branchPercent": null,
+      "complete": true,
+      "fullyCovered": true
+    },
+    "testOutcome": "passed",
+    "lines": [
+      {
+        "line": 8,
+        "state": "non-executable"
+      },
+      {
+        "line": 11,
+        "state": "covered"
+      },
+      {
+        "line": 13,
+        "state": "covered"
+      }
+    ]
+  },
+  "stale": {
+    "state": "stale",
+    "stale": true,
+    "summary": {
+      "covered": 2,
+      "missed": 0,
+      "unknown": 0,
+      "nonExecutable": 1,
+      "coveredBranches": 0,
+      "missedBranches": 0,
+      "executable": 2,
+      "percent": 100,
+      "branchPercent": null,
+      "complete": false,
+      "fullyCovered": false
+    },
+    "testOutcome": "passed",
+    "lines": [
+      {
+        "line": 8,
+        "state": "non-executable"
+      },
+      {
+        "line": 11,
+        "state": "covered"
+      },
+      {
+        "line": 13,
+        "state": "covered"
+      }
+    ]
+  }
+}

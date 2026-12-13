@@ -49,7 +49,11 @@ test('workspace -> impact -> test_context -> failing test -> fix -> DB test -> p
   assert.deepEqual(imp.endpoints, ['POST /payments']);
   assert.ok(imp.nearest.some(l => /PaymentService#create/.test(l)));
 
-  const ctx = await T.call('test_context', { workspace: ws.id, target: 'FeeCalculator' });
+  const dbImpact = await T.call('change_investigate', {target:'pay.payments',db:'pay',env:'dev'});
+  assert.ok(dbImpact.edges.some(e=>e.user==='pay.touch' && e.role==='trigger'));
+  assert.ok(dbImpact.edges.some(e=>e.user==='pay.customer_balance' && e.role==='read'));
+  assert.equal((await T.call('test_context', { workspace: ws.id, target: 'FeeCalculator' })).style, 'flow');
+  const ctx = await T.call('test_context', { workspace: ws.id, target: 'FeeCalculator', strategy:'unit' });
   assert.equal(ctx.style, 'unit');
   assert.equal(ctx.test.path, 'src/test/java/com/acme/pay/FeeCalculatorTest.java');
 
@@ -92,7 +96,7 @@ class FeeCalculatorTest {
   assert.equal(fixed.outcome, 'passed', JSON.stringify(fixed, null, 2));
 
   // a DB test: the context writes the DDL snapshot, the run loads it into a throwaway database
-  const dctx = await T.call('test_context', { workspace: ws.id, target: 'BalanceDao', env: 'dev' });
+  const dctx = await T.call('test_context', { workspace: ws.id, target: 'BalanceDao', strategy:'unit', env: 'dev' });
   assert.equal(dctx.style, 'jdbc');
   assert.deepEqual(dctx.ddl.functions.sort(), ['pay.customer_balance', 'pay.touch']);
   assert.match(dctx.skeleton, /@JdbcTest/);

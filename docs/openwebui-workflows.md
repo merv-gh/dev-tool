@@ -16,6 +16,55 @@ semantic opt-outs. Register the reachable dt OpenAPI URL below and set
 to be exposed. See [connecting your Open WebUI](../README.md#your-own-open-webui)
 for host binding and authentication.
 
+## Production tool budget
+
+Use `DT_TOOL_PROFILE=production` and `LLM_CONTEXT_WINDOW=232000` for the 232k serving window. Reapply WebUI setup after changing profiles. The production connection exposes 17 dt tools including workspace editing, graph investigation, PostgreSQL, Kafka, Elasticsearch, logs and automatic scenarios. Use `tool_search`, `tool_describe` and `tool_execute` to access the remaining enabled operations. Tool profiles preserve permissions. Setup reports the estimated dt schema cost in `contextCompaction.toolBudget`. This estimate uses UTF-8 bytes divided by three and excludes WebUI's own tools, manifest and prompts.
+
+In a clean Open WebUI 0.12.4 instance, a loopback provider captured the outgoing tool definitions and system message. Counts below use o200k_base, compact JSON for the function array and plain system text. They exclude conversation, outputs, provider formatting and client-specific additions. Actual model tokenization varies.
+
+| Profile | Sent functions including WebUI | Tool tokens | System tokens | Share of 232,000 |
+| --- | ---: | ---: | ---: | ---: |
+| production | 21 | 4,250 | 283 | 1.95% |
+| direct | 19 | 3,846 | 6,301 | 4.37% |
+| assisted | 10 | 1,471 | 389 | 0.80% |
+
+The deferred tool list still contributes to the system prompt. The production profile keeps the long list out of that prompt. A separate raw registry measurement with 344 enabled tools cost about 77,300 tokens before deferral. Avoid registering both the full and production connections on the same model.
+
+A separate Qwen 3.5 2B replay through Ollama used the captured production tool list and system prompt with an 8,192-token window. Ollama reported 5,375 input tokens including the question. The model chose `scenario_run` with the supplied checkout ID. This was a tool-selection test. The live Maven and Gradle tests exercised execution separately.
+
+For a new Spring checkout, run `scenario_run` with just the workspace ID. [Automatic scenarios and limitations](../demo/developer-review/spring.md#run-checks-on-a-clean-repository) describes the generated checks and required shared services.
+
+## Resume a change across chats
+
+For a small model, choose `openapi/assisted.json`. Its nine tools cover checkout selection, read, write, investigation, testing, coverage and tool discovery. The default remains `direct`. To install the assisted profile and its instructions in a local test instance with a model served at 8192 tokens, run
+
+```sh
+DT_TOOL_PROFILE=assisted LLM_CONTEXT_WINDOW=8192 node cli.js webui-setup \
+  --url http://127.0.0.1:3000 --model qwen3.5:2b --dt-url http://127.0.0.1:4000
+```
+
+Setup updates the shared dt connection and model settings. Substitute the actual window, model and reachable server URLs. Follow the authentication instructions below on shared installations. Enable forwarded user and chat headers. A missing chat ID cannot identify a previous chat. Check the story returned by `workspace_resume` before relying on continuity.
+
+**Choose where code lives.** Open Workbench in the same story as the chat. The task picker records evidence. **Working checkout** controls source edits. A checkout created in one chat stays local to that chat. For cross-chat work, create a private project with `global_context_open` and call `workspace_open` or `workspace_create` through `global_context_call` in that project. In each new chat select the project, choose its checkout and click **Use checkout**. Disconnect releases the selection without deleting files. Attaching task notes alone never moves files or expands access.
+
+| Intent | Tool call |
+| --- | --- |
+| Recover after compaction | `workspace_resume({})` shows the current selection, last save and unavailable links |
+| Inspect a private project | `workspace_resume({"project":"billing"})` |
+| Change destination | `workspace_resume({"project":"billing","workspace":"<id>","revision":"<selection revision>"})` using JSON null on the first selection |
+| Read | `workspace_read({"workspace":"<id>","path":"Price.txt"})` |
+| Save | `workspace_write({"workspace":"<id>","path":"Price.txt","content":"price=20","expected_revision":"<file revision>","binding":"<selection revision>","request_id":"price-001"})` |
+
+Use the revision from the file read for updates and null for creation. A binding also catches a changed selection. Retry an identical selected write with the same request ID to recover its receipt. A replay may have `current:false` when someone edited the file later. On conflict read again and reconcile. An uncertain save requires read-back. Batch validation precedes any file installation. Individual files are replaced atomically. A disk failure during a batch can still leave earlier files installed. The writer lock covers one coordinator process.
+
+**Investigate before editing.** In Workbench enter a topic, schema.table or Class#method under **What does this change affect?**. Click **Trace usage**. In chat try “Who consumes order_created and what is still unknown?” The same `change_investigate` result includes named owners, source locations, graph gaps and follow-up checks. Choose an exact identifier when databases or signatures collide. Check the repository and full commit against retained analyses before following an entry with `what_happens_from` or a value with `where_value_flows`. Static results cannot establish exclusive use or runtime behavior.
+
+For shared library and AOP changes, check **Trace the selected checkout and its libraries** and inspect possible outbound effects. The [Spring walkthrough](../demo/developer-review/spring.md) shows a service method that indirectly triggers Kafka, Postgres and REST calls. Autonomous tasks need a separate investigation turn for each existing production Java or Kotlin file, using the exact path and checkout ID.
+
+**Check the patch.** Open the editor, review the destination, then prepare tests with coverage. For selected checkouts and autonomous changes, new test runs default to coverage. Use `workspace_coverage` for the first missed line or branch and the retained report. A task that writes inline files should run again with no inline files to prove its final tree. Automated task publication requires passing tests on the same HEAD and tree and complete coverage of changed JVM production files. Unsupported production changes and deletions require separate review. The interactive push workflow remains independent.
+
+See the [desktop](../demo/developer-review/workbench.png) and [mobile](../demo/developer-review/mobile.png) walkthroughs and [live test results](../demo/developer-review/README.md#implementation-checks).
+
 ## Choose a small starting tool list
 
 The launcher keeps Open WebUI's native Compact action available, with automatic

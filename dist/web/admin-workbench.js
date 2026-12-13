@@ -109,7 +109,7 @@ function wbEnsure() {
   $("wbRoot").innerHTML = `
  <div class="wb-toolbar"><label for="wbContext">Save evidence to task</label><select id="wbContext"><option value="">Session only</option></select><button id="wbNewTask" type="button">New investigation</button><button id="wbResume" type="button">Refresh choices</button><a href="/admin#handbook?chapter=start" id="wbGuide">How to investigate</a><span id="wbContextStatus" class="hint" role="status"></span><button id="wbContextRetry" type="button" hidden>Retry task folders</button></div>
  <div class="wb-layout"><aside class="wb-intents"><div id="wbExplorerRail"></div><details id="wbBrowseGoals"><summary>Browse goals and all tools</summary><div class="wb-rail-title"><h3>What do you want to do?</h3><button id="wbAllTools" type="button">All tools</button></div><p class="hint">Browse a goal. Every action starts as an editable draft.</p><nav id="wbIntentTree" aria-label="Investigation intent tree"></nav></details><div class="wb-history"><h3>Runs in this session</h3><div id="wbHistory"><p class="hint">Run a prepared action to keep evidence here.</p></div></div></aside>
- <div class="wb-work"><section id="wbExplorerDetail"></section><div id="wbIntentArea" hidden><div id="wbIntentHeading"><h3>Choose a starting point</h3><p>Inspect a service, find data, investigate a symptom, or browse every enabled tool.</p></div><div id="wbCatalog" class="wb-catalog" hidden></div><div id="wbStages" class="wb-stages"></div><div id="wbCandidates" class="wb-candidates"></div></div>
+ <div class="wb-work"><div id="wbDeveloperDesk"></div><section id="wbExplorerDetail"></section><div id="wbIntentArea" hidden><div id="wbIntentHeading"><h3>Choose a starting point</h3><p>Inspect a service, find data, investigate a symptom, or browse every enabled tool.</p></div><div id="wbCatalog" class="wb-catalog" hidden></div><div id="wbStages" class="wb-stages"></div><div id="wbCandidates" class="wb-candidates"></div></div>
  <div class="wb-compose" hidden><div class="wb-tool-heading"><h3>Prepare an action</h3><span id="wbPrepared" class="hint">Nothing executes until you choose Run.</span></div><details id="wbToolPickerDetails"><summary id="wbToolPickerSummary">Choose or change action</summary><div class="wb-tool-picker"><label for="wbToolGroup">Tool group</label><select id="wbToolGroup"><option value="">Every group</option></select><label for="wbTool">Tool</label><input id="wbTool" placeholder="Browse or search enabled tools" autocomplete="off"></div><p id="wbDescription" class="wb-description"></p></details><div id="wbFields"></div><details id="wbExact"><summary>Exact arguments and full contract</summary><label for="wbArgs">Editable arguments (JSON)</label><textarea id="wbArgs" rows="8" spellcheck="false">{}</textarea><pre id="wbContract" class="code cx-wrap"></pre><div class="row"><button id="wbApplyJson" type="button">Apply JSON to form</button><button id="wbReset" type="button">Reset this draft</button><button id="wbCopyArgs" type="button">Copy arguments</button></div></details>
  <div class="wb-runbar"><button id="wbRun" type="button" class="primary" disabled>Run action</button><button id="wbCancel" type="button" hidden>Cancel run</button><button id="wbViewEvidence" type="button" hidden>View evidence</button><a id="wbExecution" hidden target="_blank" rel="noopener">Open execution</a><span id="wbElapsed" class="hint"></span></div><p id="wbStatus" class="wb-status hint" role="status" aria-live="polite">Choose an intent or browse the tool selector.</p></div>
  <details class="wb-assistance"><summary>Ask the model for help</summary><div class="wb-assistance-heading"><h3>Help with the next decision</h3><span id="wbModelCaption" class="hint"></span></div><label for="wbGoal">Question or investigation note</label><textarea id="wbGoal" rows="2" placeholder="Optional: describe expected and actual behavior"></textarea><div class="row"><button id="wbSuggest" type="button">Suggest next action</button><button id="wbInterpret" type="button" disabled>Interpret this result</button><button id="wbCancelHelp" type="button" hidden>Cancel model help</button><label class="wb-check"><input type="checkbox" id="wbAutoHelp"> Interpret completed runs automatically</label></div><p class="hint">Model help sends the selected question and bounded, redacted evidence to your configured model. Suggestions remain editable and never run automatically.</p><div id="wbHelp" aria-live="polite"></div></details>
@@ -345,6 +345,7 @@ async function loadWorkbench(force = false) {
       $("wbAutoHelp").disabled = !data.model.configured || !data.model.allowed;
       wbCatalog();
       await wbContexts();
+      wbDeveloperDesk();
       await window.wbx?.load();
       await wbOpenLinked();
       if (!wb.tool) {
@@ -1240,6 +1241,7 @@ async function wbHelp(mode) {
   }
 }
 function clearWorkbench() {
+  $("wbDeveloperDesk")?.replaceChildren();
   window.wbx?.clear();
   wb.request++;
   wb.poll++;
@@ -1323,3 +1325,155 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   if (tab === "workbench") loadWorkbench();
 });
+
+// Keep the write destination separate from the optional evidence folder.
+function wbDeveloperDesk() {
+  const root = $("wbDeveloperDesk");
+  if (!root || !wb.data) return;
+  const enabled = name => wb.data.tools.some(t => t.name === name);
+  const scope = wbScope();
+  const valid = () => scope === wbScope() && root.firstElementChild === desk;
+  const desk = document.createElement("div");
+  root.replaceChildren(desk);
+  const call = async (name,args={}) => (await api("/api/tool/"+name,args)).result;
+  const add = (parent,tag,value,cls) => {
+    const node=document.createElement(tag);
+    node.textContent=value;
+    if(cls) node.className=cls;
+    parent.append(node);
+    return node;
+  };
+  function action(parent,label,fn) {
+    const button=add(parent,"button",label);
+    button.type="button";
+    button.onclick=fn;
+    return button;
+  }
+  let selectedCheckout;
+  if (enabled("workspace_resume")) {
+    const top=add(desk,"section","","wb-destination");
+    add(top,"h2","Working checkout");
+    const controls=add(top,"div","","wb-choices");
+    const project=add(controls,"select","");
+    project.setAttribute("aria-label","Workspace scope");
+    project.add(new Option("This chat",""));
+    const workspace=add(controls,"select","");
+    workspace.setAttribute("aria-label","Checkout");
+    const status=add(top,"p","Loading checkouts…","hint");
+    status.setAttribute("role","status");
+    const links=add(top,"div","","wb-choices");
+    let ticket=0, revision;
+    const choose=action(controls,"Use checkout",()=>load({workspace:workspace.value,project:project.value||undefined,revision}));
+    const clear=action(controls,"Disconnect",()=>load({clear:true,revision}));
+    const edit=add(links,"a","Open editor");
+    const tests=action(links,"Prepare tests with coverage",()=>wbPrepare("test_run",{workspace:workspace.value,coverage:true,behavior:true}));
+    const gaps=action(links,"Inspect coverage gaps",()=>wbPrepare("workspace_coverage",{workspace:workspace.value}));
+    const create=action(links,"Open repository",()=>wbPrepare("workspace_open",{}));
+    create.hidden=!enabled("workspace_open");
+    const inspect=()=>load(project.value?{project:project.value}:{local:true});
+    project.onchange=()=>load(project.value?{project:project.value}:{local:true});
+    workspace.onchange=()=>{selectedCheckout=undefined;choose.disabled=!workspace.value;edit.hidden=tests.hidden=gaps.hidden=true;status.textContent="Confirm the checkout to change where edits go.";};
+    async function load(args={}) {
+      const current=++ticket;
+      selectedCheckout=undefined;
+      choose.disabled=clear.disabled=workspace.disabled=project.disabled=true;
+      edit.hidden=tests.hidden=gaps.hidden=true;
+      status.textContent="Checking workspace access…";
+      try {
+        const r=await call("workspace_resume",args);
+        if (!valid() || current!==ticket) return;
+        revision=r.revision;
+        if(r.project && ![...project.options].some(o=>o.value===r.project))project.add(new Option("Project · "+r.project,r.project));
+        project.value=r.project||"";
+        create.hidden=!!r.project || !enabled("workspace_open");
+        workspace.replaceChildren(new Option("Choose a checkout…",""));
+        for(const w of r.choices)workspace.add(new Option(w.repo+" · "+w.ref+" · "+w.id,w.id));
+        workspace.value=r.selected?.id||"";
+        workspace.disabled=!r.choices.length;
+        clear.disabled=!r.selected && r.state!=="unavailable";
+        choose.disabled=true;
+        const w=r.selected;
+        selectedCheckout=w?.id;
+        status.textContent=w ? ("Editing "+w.repo+" · "+w.ref+" · base "+w.sha+(r.lastSave?" · Last save "+r.lastSave.path+" @ "+r.lastSave.revision.slice(0,10):"")) :
+          r.linkedOnly.length ? "This task links to "+r.linkedOnly.length+" unavailable checkout(s). Reopen the original chat or choose a private project." :
+          r.state==="unavailable" ? "Selected checkout unavailable. Disconnect or switch checkout." :
+          r.choices.length ? "Choose where to edit. Saving notes above does not change source." : "No checkout in this scope. Choose another scope or open a repository.";
+        if(w) {
+          edit.href="/editor?"+new URLSearchParams({workspace:w.id,story:r.story});
+          edit.hidden=!enabled("workspace_editor");
+          tests.hidden=!enabled("test_run");gaps.hidden=!enabled("workspace_coverage");
+        }
+      } catch(e) { if(valid() && ticket===current)status.textContent=e.message; }
+      finally {if(valid() && ticket===current)project.disabled=false;}
+    }
+    action(links,"Refresh checkout",inspect);
+    load();
+    if(enabled("global_context_find"))call("global_context_find",{limit:100}).then(r=>{
+      if(valid())for(const p of r.contexts)if(![...project.options].some(o=>o.value===p.id))project.add(new Option("Project · "+p.id,p.id));
+    }).catch(()=>{});
+  }
+  if (!enabled("change_investigate")) return;
+  const section=add(desk,"section","");
+  const label=add(section,"label","What does this change affect?");
+  label.htmlFor="wbChangeTarget";
+  const form=add(section,"form","","wb-choices");
+  const input=add(form,"input","");
+  input.id=label.htmlFor;input.placeholder="Kafka topic, schema.table or Class#method";input.required=true;
+  const submit=add(form,"button","Trace usage","primary");
+  const scopeLabel=add(section,"label","");
+  const local=add(scopeLabel,"input","");
+  local.type="checkbox";
+  scopeLabel.append(" Trace the selected checkout and its libraries");
+  scopeLabel.hidden=!enabled("workspace_resume");
+  const out=add(section,"div","");
+  out.setAttribute("aria-live","polite");
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const target=input.value.trim();
+    if(!target)return;
+    submit.disabled=true;out.textContent="Reading cached dependencies…";
+    try {
+      if(local.checked && !selectedCheckout)throw Error("Choose a working checkout before tracing local code.");
+      const checkout=local.checked?selectedCheckout:undefined;
+      const args={target,env:env()||wb.data.env,workspace:checkout};
+      let r=await call("change_investigate",args);
+      while(r.state==="running" && r.job && valid() && checkout===selectedCheckout){
+        out.textContent="Preparing source and library indexes… "+(r.log?.at(-1)||"");
+        await new Promise(resolve=>setTimeout(resolve,500));
+        if(!valid() || checkout!==selectedCheckout)break;
+        r=await call("change_investigate",{...args,job:r.job});
+      }
+      if(r.error || ["failed","cancelled","interrupted"].includes(r.state))throw Error(r.error||"Index preparation "+r.state);
+      if(checkout && checkout!==selectedCheckout){out.textContent="Checkout changed. Trace again.";return;}
+      if(!valid())return;
+      out.replaceChildren();
+      add(out,"p",r.summary||r.next);
+      for(const value of r.candidates||[])action(out,value,()=>{input.value=value;form.requestSubmit();});
+      for(const edge of r.edges||[]) {
+        const line=add(out,"div","","wb-edge");
+        add(line,"b",edge.service||edge.user);add(line,"span",edge.role);add(line,"code",edge.where);
+      }
+      if(r.effects?.length){
+        add(out,"h3","Possible outbound effects");
+        for(const effect of r.effects){
+          const row=add(out,"div","","wb-effect");
+          add(row,"b",effect.kind.toUpperCase()+" · "+effect.access+" · "+effect.target+(effect.route?" · "+effect.route:""));
+          if(effect.advice)add(row,"div","Conditional @"+effect.advice.phase+" · "+effect.advice.pointcut);
+          add(row,"div",effect.via);
+          add(row,"code",effect.repo+" · "+effect.where);
+        }
+      }
+      if(r.nearest?.length)add(out,"h3","Nearby dependencies");
+      for(const item of r.nearest||[])add(out,"div",item,"hint");
+      if(r.limits)add(out,"p",r.limits+" "+[...new Set((r.gaps||[]).map(g=>g.kind))].join(", ")+(r.graphGaps?" · "+r.graphGaps+" graph gaps":""),"hint");
+      if(r.view){
+        const url=new URL(r.view,location.href);
+        if(["http:","https:"].includes(url.protocol)){
+          const link=add(out,"a","Inspect graph evidence");link.href=url.href;link.target="_blank";link.rel="noopener";
+        }
+      }
+      if(r.next?.tool && enabled(r.next.tool))action(out,({semantic_capabilities:"Check analysis availability",find:"Search catalog",which_analyses_exist:"Find retained analyses",what_happens_from:"Inspect control flow"})[r.next.tool]||"Prepare next check",()=>wbPrepare(r.next.tool,r.next.arguments));
+    } catch(e){if(valid())out.textContent=e.message;}
+    finally {submit.disabled=false;}
+  };
+}

@@ -20,6 +20,7 @@ For a focused source/line-to-exit change briefing, paired graphs, explicit path 
 - **Documentation knowledge.** Incremental Confluence Server/DC and Cloud cache, structured search, exact versioned quotes, entity/provenance graph and a one-call `feature` investigation with C4/sequence diagrams. [Configuration, tools and demo](docs/confluence-knowledge.md).
 - **Results you can use.** Tables, dashboards, logs, diffs and passports render as pages; in Open WebUI routine results collapse to a short summary. Expand them inline or open the full view. Failed tests open at the first failure; patch and PR diffs use a searchable folder tree with one file shown at a time. Diagrams and knowledge maps stay open.
 - **Reproducible investigations.** Capture related PostgreSQL rows across databases, Elasticsearch documents and Kafka events, inspect tuple/tenant lineage, and save hashed replayable test resources. Start owned native dependencies and check independently observed effects ([capture](docs/reproduction.md), [readiness repairs](docs/readiness-implementation.md)).
+- **[Automatic Spring regression checks](demo/developer-review/spring.md#run-checks-on-a-clean-repository).** Call `scenario_run` with a workspace ID alone. Temporary builds compare Git HEAD and candidate effects through Kafka, PostgreSQL and HTTP. No project-specific test code is needed for supported applications. See [production tool budgets](docs/openwebui-workflows.md#production-tool-budget) for the 232k Open WebUI setup.
 - **Passport scenarios.** Inspect and bind read state, action inputs and expected effects independently; emulate the bound contract and export the pieces as hashed test resources. Unknown dependencies remain explicit gaps ([guide](docs/scenario-testing.md)).
 - **UI-to-database diagrams.** Replay a saved UI state, use its screenshot as a graph node, follow captured API requests through grouped Joern service paths and inspect PostgreSQL fields with editable read-only SQL. Versioned recipes, source-bound corrections and JSON/SVG exports preserve evidence and assumptions ([guide](docs/ui-trace.md)).
 - **API client & reusable workflows.** Browse service routes or nested collections, select a cached Consul replica and send through the backend. Mix HTTP, UI steps, Postgres queries across databases/environments, Elasticsearch, Kafka checkpoints/waits and produces in one editable workflow, with live progress, cancellation and retained results ([guide](docs/browser-api-workbench.md)).
@@ -163,6 +164,8 @@ The development loop has `npm run test:local`, `npm run test:changed -- --list`,
 ## Plug it in
 
 ### Your own Open WebUI
+
+For small models, see [resume a change across chats](docs/openwebui-workflows.md#resume-a-change-across-chats) for the opt-in assisted profile, project checkout picker, dependency tracing and coverage checks.
 
 Long investigations use an explicit native Compact action and bounded tool previews;
 full evidence remains retrievable with `result_read`. Set `LLM_CONTEXT_WINDOW`

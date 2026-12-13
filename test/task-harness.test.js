@@ -20,8 +20,23 @@ const server = http.createServer(async (req,res) => {
 });
 test.before(async () => { await new Promise(resolve => server.listen(0,'127.0.0.1',resolve)); endpoint='http://127.0.0.1:' + server.address().port; config(); });
 test.after(async () => { await H.close(); await new Promise(resolve => server.close(resolve)); await require('../lib/isolate').stop(); await require('../lib/observations').close(); await require('../lib/state-store').close(); fs.rmSync(home,{recursive:true,force:true}); });
+async function waitForRequest(gate){
+  let timer;
+  try{
+    await Promise.race([gate,new Promise((_,reject)=>{
+      timer=setTimeout(()=>reject(Error('Fixture model request never arrived')),60000);
+    })]);
+  }finally{clearTimeout(timer);}
+}
 async function until(run,predicate) {
-  for (let i=0;i<300;i++) { await H.maintenance(); const value=H.status({run,detail:true}); if (predicate(value)) return value; await new Promise(resolve => setTimeout(resolve,10)); }
+  // A fixed poll count can expire while a worker is queued behind a loaded build.
+  const deadline=performance.now()+60000;
+  while(performance.now()<deadline){
+    await H.maintenance();
+    const value=H.status({run,detail:true});
+    if(predicate(value))return value;
+    await new Promise(resolve=>setTimeout(resolve,25));
+  }
   throw Error('Task did not settle: ' + JSON.stringify(H.status({run,detail:true})));
 }
 test('persistent agent gathers real REST evidence, writes notes and publishes immutable global memory', async () => alice(async () => {
@@ -70,7 +85,7 @@ test('profile enforcement rejects a model-selected write, while retaining observ
 test('pause, durable steering and explicit checkpoint preserve transcripts; closed observers do not own work', async () => alice(async () => {
   let release, entered; const entry=new Promise(resolve=>entered=resolve);
   brain=async()=>{ entered(); return new Promise(resolve=>release=()=>resolve(response([call('note','task_memory_save',{path:'progress.md',content:'First evidence saved',summary:'Progress'})]))); };
-  const run=await H.start({title:'Pause test',goal:'Collect evidence',allow_model:true}); await H.maintenance(); await entry;
+  const run=await H.start({title:'Pause test',goal:'Collect evidence',allow_model:true}); await H.maintenance(); await waitForRequest(entry);
   H.control({run:run.id,action:'pause'}); release(); const paused=await until(run.id,r=>r.state==='paused'); assert.equal(paused.counts.toolCalls,0);
   H.control({run:run.id,action:'checkpoint',message:'Keep the goal; continue from saved findings.'}); await H.maintenance(); await until(run.id,r=>r.controlPending===null);
   assert.ok(H.memory({run:run.id}).index.files.some(f=>f.path.includes('/transcript-')));
@@ -186,7 +201,7 @@ test('task editor bridge crosses chats but enforces one workspace writer and con
   const workspace=await A.run(scope,()=>W.open({project:'DEMO',repo:'service',url:'file://'+directory}));
   P.checkpoint({id:task.id,expected_revision:task.revision,workspaces:[workspace.id]});
   let entered,release;const gate=new Promise(resolve=>entered=resolve);brain=()=>{entered();return new Promise(resolve=>release=()=>resolve(response('Workspace inspected.')));};
-  const run=await H.start({task:task.id,title:'Workspace worker',goal:'Inspect source',mode:'change',repositories:['DEMO/service'],allow_model:true});await H.maintenance();await gate;
+  const run=await H.start({task:task.id,title:'Workspace worker',goal:'Inspect source',mode:'change',repositories:['DEMO/service'],allow_model:true});await H.maintenance();await waitForRequest(gate);
   try {
     await A.run(identity('alice','different-chat'),async()=>{
       const file=await H.action({run:run.id,tool:'workspace_editor',arguments:{workspace:workspace.id,action:'read',path:'README.md'}});assert.match(file.content,/Original/);
@@ -239,10 +254,42 @@ test('SIGKILL recovery keeps completed notes and resumes a pending model turn wi
   let errors='';child.stderr.on('data',b=>errors+=b);const exit=new Promise(resolve=>child.once('exit',resolve));
   try {
     const run=await new Promise((resolve,reject)=>{let buffer='';child.stdout.on('data',chunk=>{buffer+=chunk;const line=buffer.split('\n')[0];if(buffer.includes('\n'))try{resolve(JSON.parse(line).run);}catch(e){reject(e);}});child.once('exit',code=>{if(code)reject(Error(errors));});});
-    await gate;child.kill('SIGKILL');await exit;release();brain=()=>response('Recovered using the retained evidence.');
+    await waitForRequest(gate);child.kill('SIGKILL');await exit;release();brain=()=>response('Recovered using the retained evidence.');
     await A.run(identity('restart-worker','new-chat'),async()=>{
       const final=await until(run,r=>['completed','needs_attention'].includes(r.state));assert.equal(final.state,'completed',final.reason);assert.equal(final.counts.toolCalls,1);assert.equal(final.counts.modelCalls,3);
       assert.match(H.memory({run,path:'runs/'+run+'/notes/survives.md'}).content,/before process death/);assert.ok(final.events.some(e=>e.type==='recovered'));
     });
   } finally {if(child.exitCode===null)child.kill('SIGKILL');}
 });
+test('change worker must see checkout-specific impact before edits, including inline test files',async()=>alice(async()=>{
+ config();requests=[];
+ const P=require('../lib/continuation'),W=require('../lib/workspace');
+ const task=P.create({task_id:'SPRING-GATE',title:'Check before writing'});
+ const scope={...identity('alice'),storyId:'task:'+task.id};
+ const file='src/main/java/shop/Orders.java';
+ const {id:workspace,revision}=await A.run(scope,async()=>{
+  const {id}=await W.create({name:'orders'});
+  const write=W.write(id,file,{content:'package shop;\npublic class Orders { public void place() {} }'});
+  return {id,revision:write.revision};
+ });
+ P.checkpoint({id:task.id,expected_revision:task.revision,workspaces:[workspace]});
+ const edit={path:file,content:'package shop;\npublic class Orders { public void place() { return; } }',expected_revision:revision};
+ brain=payload=>{
+  const count=payload.messages.filter(m=>m.role==='assistant').length;
+  if(count===0)return response([
+   call('blind','workspace_write',{workspace,...edit,check:false}),
+   call('inline','test_run',{workspace,files:[edit]}),
+   call('probe','change_investigate',{workspace,target:file}),
+   call('batch','workspace_write',{workspace,...edit,check:false})
+  ]);
+  if(count===1)return response([call('save','workspace_write',{workspace,...edit,check:false})]);
+  return response('Done.');
+ };
+ const run=await H.start({task:task.id,mode:'change',title:'Review spring',goal:'Inspect callers then change place',repositories:['LOCAL/orders'],allow_model:true});
+ const final=await until(run.id,r=>['completed','needs_attention'].includes(r.state));
+ const replies=Object.fromEntries(requests.at(-1).messages.filter(m=>m.role==='tool').map(m=>[m.tool_call_id,JSON.parse(m.content)]));
+ for(const k of ['blind','inline','batch'])assert.equal(replies[k]?.code,'DT_TASK_GATES',JSON.stringify(replies));
+ assert.ok(replies.probe.graphRevision);
+ assert.ok(replies.save.revision);
+ assert.equal(A.run(scope,()=>W.read(workspace,file,{lineNumbers:false})).text,edit.content);
+}));

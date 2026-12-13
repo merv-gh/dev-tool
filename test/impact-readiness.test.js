@@ -111,3 +111,12 @@ test('column tool covers view/materialized view, OLD/NEW, source SQL constants a
  // Both databases contain orders: code-only SQL/ORM database binding cannot be guessed.
  const G=I.load({env:'dev'});assert.ok(G.gaps.some(g=>g.kind==='ambiguous-code-database'));
 });
+test('change investigation asks for a database then reports only that database’s usage',async()=>{
+ const investigate=target=>require('../lib/tools').call('change_investigate',{target,env:'dev'});
+ const choose=await investigate('public.orders');
+ assert.equal(choose.state,'choose');
+ const selected=await investigate('table:dev:alpha:public.orders');
+ assert.ok(selected.edges.length);
+ assert.ok(selected.edges.every(row=>row.db==='alpha'));
+ assert.ok(!selected.services.includes('beta-reader'));
+});

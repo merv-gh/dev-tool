@@ -1,0 +1,97 @@
+{
+  "profiles": {
+    "direct": {
+      "operations": 120,
+      "characters": 157464
+    },
+    "develop": {
+      "operations": 71,
+      "characters": 113568
+    },
+    "semantic-read": {
+      "operations": 4,
+      "characters": 11486
+    },
+    "lean-find": {
+      "operations": 5,
+      "characters": 4511
+    },
+    "all": {
+      "operations": 342,
+      "characters": 449047
+    }
+  },
+  "rankings": {
+    "resume my workspace": [
+      "service_env_plan",
+      "automation_flow_resume",
+      "bitbucket_my_prs",
+      "workspace_branch",
+      "workspace_branches"
+    ],
+    "who consumes order_created": [
+      "impact",
+      "collection_run",
+      "find",
+      "mapping_debug",
+      "who_uses"
+    ],
+    "who uses sales.orders": [
+      "pg_usage",
+      "who_uses",
+      "find",
+      "impact",
+      "pg_table"
+    ],
+    "who calls this method": [
+      "code_search",
+      "code_symbols",
+      "code_read",
+      "semantic_query",
+      "api_routes"
+    ],
+    "trace order total to kafka": [
+      "kafka_last",
+      "kafka_topic",
+      "kafka_lag",
+      "data_trace",
+      "kafka_wait"
+    ],
+    "changed branch coverage": [
+      "workspace_coverage",
+      "bitbucket_pr",
+      "code",
+      "test_run",
+      "test_coverage"
+    ],
+    "what happens from checkout": [
+      "what_happens_from",
+      "code",
+      "where_value_flows",
+      "test_data",
+      "workspace_write"
+    ]
+  },
+  "story": {
+    "linkedInB": true,
+    "directReadStatus": 400,
+    "visible": {
+      "A": true,
+      "B": false,
+      "noHeader": false
+    },
+    "staleRevisionStatus": 409,
+    "unguardedOverwrite": "stale"
+  },
+  "project": {
+    "readBackInB": "class Price {}",
+    "revisionMatched": true,
+    "changed": [
+      "Price.java",
+      "ui.ts"
+    ],
+    "planned": [
+      "src/main/java/Price.java"
+    ]
+  }
+}

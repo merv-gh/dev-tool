@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "quietMs": 500,
+  "adapter": "shop.EffectsTest#onlySuccessfulProxyCallEmits",
+  "cases": [
+    {
+      "id": "self",
+      "action": {"input":"internal","returned":"internal"},
+      "effects": {"kafka orders.audit":[], "table audit_log":[], "http POST /record":[]}
+    },
+    {
+      "id": "invalid",
+      "action": {"input":"","threw":"IllegalArgumentException"},
+      "effects": {"kafka orders.audit":[], "table audit_log":[], "http POST /record":[]}
+    },
+    {
+      "id": "success",
+      "action": {"input":"external","returned":"external"},
+      "effects": {
+        "kafka orders.audit":[{"key":null,"value":"external"}],
+        "table audit_log":[{"op":"insert","before":null,"after":{"order_id":"external"}}],
+        "http POST /record":[{"method":"POST","path":"/record","body":"external"}]
+      }
+    }
+  ]
+}

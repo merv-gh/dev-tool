@@ -43,7 +43,7 @@ let bb;
 test.before(async () => {
   bb = await require('./fake-bitbucket').start({ repos, noise });
   fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
-    envs: { dev: {} }, bitbucket: { url: bb.url, token: bb.token }, passports: { internalGroups: ['com.acme'] },
+    envs: { dev: {} }, bitbucket: { url: bb.url, token: bb.token }, passports: { internalGroups: ['com.acme'], indexRatePerSec:1000 },
   }));
 });
 test.after(async () => { bb.close(); await require('../lib/isolate').stop(); await require('../lib/state-store').close(); fs.rmSync(home, { recursive: true, force: true }); });
@@ -132,6 +132,8 @@ test('flow test context: the chain\'s beans imported, the edge mocked, propertie
   const ws = await W.open({ project: 'SHOP', repo: 'orders-service', ref: 'main', url: `file://${repos['SHOP/orders-service']}`, git: gitImpl });
   assert.deepEqual(ws.libs.map(l => `${l.artifactId}@${l.repo}/${l.module}`).sort(), ['acme-audit-core@LIB/commons/audit', 'acme-kafka-support@LIB/commons/kafka', 'acme-web-starter@LIB/commons/acme-web-starter']);
   assert.ok(ws.libs.every(l => /the passport of orders-service/.test(l.found)), 'library code from the passport: nothing fetched for running tests');
+  const investigation=await require('../lib/tools').call('change_investigate',{workspace:ws.id,target:'OrderService#place'});
+  assert.ok(investigation.effects.some(e=>e.target==='orders.placed'),JSON.stringify(investigation.effects));
   const c = require('../lib/testgen').context(ws.id, 'POST /process/order');
   assert.equal(c.style, 'flow');
   assert.equal(c.test.path, 'src/test/java/com/acme/orders/ProcessControllerProcessFlowTest.java');
@@ -160,4 +162,32 @@ test('default class requests prefer public entry callers; explicit unit isolatio
  const r=require('../lib/project-context').save({id:'orders-understanding',expected_revision:null,reason:'Retain source pin',document:{title:'Orders',repositories:['SHOP/orders-service'],services:[{service:'orders-service',repo:'SHOP/orders-service',revision:ws.sha,entries:[],exits:[],flows:[],assumptions:[],gaps:[]}]}});
  const next=T.context(ws.id,'POST /process/order');assert.equal(next.integrationPlan.knowledge[0].revision,r.revision);assert.equal(next.integrationPlan.knowledge[0].services[0].sourceMatches,true);
  const file='src/main/java/com/acme/orders/OrderService.java',before=fs.readFileSync(path.join(W.checkId(ws.id).path,file),'utf8');W.write(ws.id,file,{content:before+'\n// Local investigation edit\n'});const edited=T.context(ws.id,'POST /process/order');assert.equal(edited.integrationPlan.knowledge[0].services[0].sourceMatches,false);assert.equal(edited.integrationPlan.knowledge[0].services[0].workspaceDirty,true);
+});
+
+test('change investigation walks a pinned starter through interface dispatch to a service and outbound adapters',async()=>{
+  const T=require('../lib/tools');
+  const r=await T.call('change_investigate',{target:'ProcessController#process',repos:'SHOP/orders-service',env:'dev'});
+  assert.ok(r.effects?.some(e=>e.target==='orders.placed'&&e.via.includes('OrderProcessHandler')),JSON.stringify(r.effects));
+  assert.ok(r.effects.some(e=>e.target==='audit.events'&&e.access==='write'));
+  assert.ok(r.effects.some(e=>e.target==='shop.orders'&&e.access==='write'));
+  assert.ok(r.effects.some(e=>e.kind==='http'&&e.target==='RestTemplate.postForObject'));
+  assert.ok(r.sources.length>=4);
+});
+test('cold workspace waits for exact starter, publisher and transitive audit pins, rejects fallback',async()=>{
+  const W=require('../lib/workspace'),{prepare}=require('../lib/workspace-analysis');
+  const ws=await W.open({project:'SHOP',repo:'orders-service',ref:'main',fresh:true,libraries:false,url:'file://'+repos['SHOP/orders-service'],git:gitImpl});
+  W.reindex(ws.id,[]);
+  fs.unlinkSync(path.join(home,'cache','bitbucket','_index.json'));
+  const ready=await prepare(ws.id,{git:gitImpl});
+  assert.equal(ready.libraries.length,3);
+  assert.ok(W.checkId(ws.id).libs.every(l=>l.exactVersion));
+  assert.deepEqual((await prepare(ws.id,{git:{}})).libraries,ready.libraries);
+  const lib=require('../lib/codeindex').load(ready.libraries[0]);
+  fs.unlinkSync(path.join(lib.dir,'graph.json'));
+  assert.deepEqual((await prepare(ws.id,{git:gitImpl})).libraries,ready.libraries);
+  assert.ok(fs.existsSync(path.join(lib.dir,'graph.json')));
+  const pom=path.join(W.checkId(ws.id).path,'pom.xml');
+  fs.writeFileSync(pom,fs.readFileSync(pom,'utf8').replaceAll('1.2.0','73.9.9'));
+  await assert.rejects(prepare(ws.id,{git:gitImpl}),/Incomplete library graph/);
+  assert.deepEqual(W.keys(ws.id).slice(1),ready.libraries);
 });

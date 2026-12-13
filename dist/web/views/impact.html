@@ -16,6 +16,11 @@
   <div class="vhead"><h1 data-title></h1><span class="spacer"></span><span class="muted" id="res"></span></div>
   <p id="coverage" role="status" class="muted"></p>
   <details id="gaps"><summary>Evidence gaps and continuation</summary><pre id="gap-data" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details>
+  <section id="outbound" class="card" hidden style="overflow-wrap:anywhere">
+    <h3>Possible outbound effects</h3>
+    <p class="muted">Static paths require runtime verification. Check Spring proxy activation and the destination of each call.</p>
+    <div id="effects"></div>
+  </section>
   <div class="sum" id="sum"></div>
   <label id="kind-filter">Show <select id="filt" aria-label="Filter impact by kind"></select></label>
   <div id="layers" class="im"></div>
@@ -27,9 +32,21 @@
   dt.title(META.title || `Impact of ${D.target}`);
   dt.$('#res').textContent = (D.resolved || []).slice(0, 3).join(', ') + ((D.resolved || []).length > 3 ? ` +${D.resolved.length - 3}` : '');
   dt.$('#coverage').textContent = `${D.traversalComplete === false ? 'Traversal incomplete' : D.traversalComplete === true ? 'Traversal finished within its bounds' : 'Traversal coverage not recorded'}${(D.cutReasons || []).length ? ` · Cut by ${(D.cutReasons || []).join(', ')}` : ''}${D.env ? ` · Environment ${D.env}` : ''}. Static evidence covers indexed sources; dynamic and unindexed behavior requires observations.`;
-  const gapData = { graphRevision: D.graphRevision, identityVersion: D.identityVersion, gaps: D.gaps, gapTotal: D.gapTotal, frontier: D.frontier, frontierTotal: D.frontierTotal, next: D.next, continuation: D.continuation };
+  if(D.forward?.effects?.length) {
+    dt.$('#outbound').hidden=false;
+    for(const effect of D.forward.effects){
+      const row=document.createElement('p');
+      const title=document.createElement('strong');
+      title.textContent=[effect.kind,effect.access,effect.target,effect.route].filter(Boolean).join(' · ');
+      row.append(title,document.createElement('br'));
+      if(effect.advice)row.append('Conditional @'+effect.advice.phase+' · '+effect.advice.pointcut,document.createElement('br'));
+      row.append(effect.via,document.createElement('br'),effect.repo+' · '+effect.where);
+      dt.$('#effects').append(row);
+    }
+  }
+  const gapData = { forwardGaps:D.forward?.gaps, sources:D.forward?.sources, graphRevision: D.graphRevision, identityVersion: D.identityVersion, gaps: D.gaps, gapTotal: D.gapTotal, frontier: D.frontier, frontierTotal: D.frontierTotal, next: D.next, continuation: D.continuation };
   dt.$('#gap-data').textContent = JSON.stringify(gapData, null, 2);
-  dt.$('#gaps').hidden = !D.gaps?.length && !D.frontierTotal && !D.continuation;
+  dt.$('#gaps').hidden = !D.forward?.gaps?.length && !D.gaps?.length && !D.frontierTotal && !D.continuation;
   const chips = [['endpoints', 'endpoint'], ['topics', 'topic'], ['tables', 'table'], ['functions', 'function'], ['services', 'service'], ['tests', 'test']];
   dt.$('#sum').innerHTML = chips.flatMap(([k, label]) => (D[k] || []).map(x => `<span class="chip" title="${label}">${label}: ${dt.esc(x.split('.').slice(k === 'tests' ? -1 : 0).join('.'))}</span>`)).join('') || '<span class="muted">No endpoints, topics, tables or tests reached.</span>';
   const kinds = [...new Set((D.items || []).map(i => i.kind))];

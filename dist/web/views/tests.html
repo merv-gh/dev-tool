@@ -42,6 +42,7 @@
 <div class="tr">
   <div class="tr-head"><b data-title></b><span id="pill"></span><span id="sum" class="muted"></span><span class="spacer" style="flex:1"></span><span class="chip" id="mode"></span><span class="muted" id="ms"></span></div>
   <div class="bar" id="bar"></div>
+  <div id="behavior" hidden></div>
   <div class="filt" id="filt"></div>
   <div id="compile"></div>
   <div class="split">
@@ -146,6 +147,19 @@
   dt.$('#filt').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; filter = b.dataset.f; for (const x of dt.$('#filt').children) x.classList.toggle('on', x === b); if(selected&&!show(selected))selected=cases.find(show);drawTree();drawDet(); };
   dt.$('#tree').onclick = (e) => { const r = e.target.closest('.row[data-i]'); if (!r || r.dataset.i === '') return; selected = cases[Number(r.dataset.i)]; drawTree(); drawDet(); };
   dt.$('#tree').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { const row = e.target.closest('[data-i]'); if (row && row.dataset.i !== '') { e.preventDefault(); selected = cases[Number(row.dataset.i)]; drawTree(); drawDet(); dt.$(`#tree [data-i="${cases.indexOf(selected)}"]`)?.focus(); } } };
+  if(DATA.behavior){
+    const b=DATA.behavior,box=dt.$('#behavior');
+    box.hidden=false;
+    box.className='card det';
+    const title=document.createElement('b');
+    title.textContent=b.ok ? (b.cases ? (b.level==='generated-regression'?'Generated scenarios match Git HEAD':'Project observations passed') : 'No indexed writes or requests in scope') : 'Behavior proof incomplete';
+    box.append(title);
+    for(const text of [b.error,...(b.entries||[]),...(b.gaps||[]),b.cases&&b.cases+' cases · '+b.quietMs+' ms quiet window',
+        ...(b.ok?b.asserted:b.required)||[]]){
+      if(!text)continue;
+      const line=document.createElement('div');line.textContent=text;box.append(line);
+    }
+  }
   if(DATA.coverage){const c=DATA.coverage,box=dt.$('#change-coverage');box.innerHTML='<details '+(dtInline.coverageAttention(c)?'open':'')+'><summary>Changed code coverage · '+dt.esc(dtInline.coverageSummary(c))+'</summary><p>'+dt.esc((c.gaps||[]).join(' '))+'</p></details>';if(c.view&&/^https?:\/\//i.test(c.view)){const a=document.createElement('a');a.href=c.view;a.textContent='Inspect changed lines and branches';a.target='_blank';a.rel='noopener noreferrer';box.querySelector('details').append(a);}}
   drawTree(); drawDet();
 </script>

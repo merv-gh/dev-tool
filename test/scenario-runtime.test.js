@@ -282,3 +282,17 @@ test('actual concurrent leases remain isolated, enforce capacity, reject ownersh
     assert.equal(fs.existsSync(path.join(root, 'receipt.json')), false);
   } finally { for (const id of ids) await Runtime.stop(id); }
 });
+test('a correct package report alone cannot satisfy a JVM scenario with discovered behavior',async t=>{
+  const effectPaths=['src/main/java/shop/Orders.java'];
+  const item=await scenario('behavior-guard','',{adapter:'test-run',tests:['shop.EffectsTest'],effectPaths,joern:true});
+  t.mock.method(require('../lib/testrun'),'run',async(workspace,opts)=>{
+    assert.deepEqual(opts.behavior,{paths:effectPaths,joern:true});
+    const observed=Object.fromEntries(item.artifact.contract.expectations.expectations.map(e=>[e.id,e.match.value]));
+    writeJson(path.join(root,opts.scenarioOutput),{version:1,artifact:item.artifact.sha256,actions:['pay'],observed});
+    return {outcome:'passed',counts:{tests:1,passed:1}};
+  });
+  const result=await Runtime.run('app',item.path);
+  assert.equal(result.checks.ok,true);
+  assert.equal(result.ok,false);
+  assert.ok(result.gaps.some(g=>g.kind==='behavior'));
+});

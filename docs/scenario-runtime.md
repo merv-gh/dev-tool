@@ -4,6 +4,12 @@ The tools are intended to be composed in Open WebUI. Start from the cached passp
 
 Every stage is also available through CLI, MCP and `POST /api/tool/<name>` with the same JSON input. None of these stages requires Confluence or a particular knowledge graph. Source provenance, ambiguity and unresolved dependencies remain in the scenario inventory. A package with an unresolved required dependency cannot be exported as complete.
 
+## Clean Spring repositories
+
+Call `scenario_run` with `{"workspace":"checkout-id"}` to run a generated JVM regression probe. Poll with `{"job":"returned-id"}`. Use a checkout created with `workspace_open` or `workspace_resume` to identify a previously opened one. The tool delegates to the enabled `test_run` with behavior verification and changed-code coverage. If no approved test contract exists it builds temporary copies of HEAD and the candidate. A result labeled `generated-regression` compares the observed inputs, outputs, messages, row changes and requests. An unmodified checkout tests repeatability. This evidence does not establish business requirements or production bean activation.
+
+See [supported inputs, dependencies and limits](../demo/developer-review/spring.md#run-checks-on-a-clean-repository). Use the packaged workflow below when supplying an existing independent specification.
+
 ## Workflow
 
 1. Use `scenario_inventory`, `scenario_state_plan`, `scenario_state_capture`, `scenario_actions` and `scenario_expectations` to build the bound contract. Each existing stage remains independently callable.

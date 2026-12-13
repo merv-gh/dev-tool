@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workbench · Developer review</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#192637;background:#fafbfc;font:16px/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header{background:#17273a;color:white;padding:16px 5%;display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+header span{margin-left:auto;color:#d9e3ed;font-size:14px}
+main{width:min(980px,90%);margin:38px auto}
+nav{display:flex;flex-wrap:wrap;gap:8px;border-bottom:1px solid #bac6d3}
+button{font:inherit;font-weight:600;cursor:pointer;background:#154bc1;color:white;padding:10px 18px;border:0;border-radius:6px}
+nav button{background:transparent;color:#43556a;border-radius:0;border-bottom:3px solid transparent}
+nav [aria-pressed=true]{border-color:#154bc1;color:#154bc1}
+button:hover{background:#103681;color:white}
+:focus-visible{outline:3px solid #b96800;outline-offset:3px}
+h1{font-size:clamp(26px,4vw,36px);line-height:1.2;letter-spacing:-.03em;margin:28px 0 10px}
+h2{font-size:19px;margin:32px 0 12px}
+p{max-width:70ch;margin:8px 0 18px}
+small,footer,summary{color:#485c73;font-size:15px}
+summary{cursor:pointer;padding:12px 0}
+div.line{background:white;border-block-start:1px solid #d6dee6;padding:14px 16px;display:grid;grid-template-columns:24% 1fr;gap:12px;overflow-wrap:anywhere}
+code{font:14px/1.6 ui-monospace,monospace;overflow-wrap:anywhere}
+strong{color:#8a4007}
+aside{margin:24px 0;padding:16px 20px;background:#fff2db;border-left:4px solid #b66511}
+.good{background:#e0f6ee;border-color:#19734e}
+footer{margin-top:42px;border-top:1px solid #ccd6e1;padding-top:16px}
+@media(max-width:620px){div.line{grid-template-columns:1fr;gap:3px}nav button{padding:10px 8px}main{margin-top:18px}header span{margin:0}}
+</style>
+<header><b>dt &nbsp; / &nbsp; Workbench</b><span>Offline prototype · No requests or writes</span></header>
+<main><nav aria-label="Demo cases"></nav><section aria-live="polite"></section>
+<footer>Three independent examples from the review. Switching examples resets the simulation.</footer></main>
+<script>
+const row=(a,b)=>'<div class="line"><b>'+a+'</b><div>'+b+'</div></div>';
+const examples=[
+['Resume',step=>`
+<h1>Continue work on billing</h1>
+<p>Chat B has the task notes. Choose where to edit before saving.</p>
+${row('Current chat','B · No local checkout')}
+${row('Private project','billing · LOCAL/billing · codex/work')}
+${row('Target','<code>src/main/java/Price.java</code>')}
+${step===0?'<aside><strong>Editing paused.</strong> The existing checkout belongs to the billing project. Opening another checkout would start a separate change.</aside><button>Use billing in this chat</button>':
+step===1?'<aside class="good">Connected to billing. Current grants checked. File revision loaded.</aside><h2>Proposed change</h2><p><code>+ class Price {}</code></p><button>Simulate save and verify</button>':
+'<aside class="good"><b>Saved in billing.</b> Read-back matched the write revision. The change remains local.</aside><button>Start again</button>'}
+<details><summary>How the project is selected</summary>In this proposal the server resolves the selected project and wraps each call with global_context_call. The model never chooses the owner.</details>`],
+['Trace usage',step=>`
+<h1>Can we remove order_created?</h1>
+<p>Demo environment · Cached service code · Kafka topic</p>
+<aside><strong>One known consumer would be affected.</strong> The index cannot rule out other consumers.</aside>
+${row('Producer','order-service · <code>OrderPublisher.publish</code>')}
+${row('↓ Kafka','<b>order_created</b> · AVRO v3')}
+${row('Consumer','payment-service · <code>PaymentListener.onOrder</code>')}
+${row('Related output','payment_results · static association only')}
+<h2>What still needs checking</h2><p>The publisher sends a literal payload in this fixture. The schema alone cannot prove that order totals reach the listener. No retained Joern analysis was available.</p>
+${step?`${row('who_uses','OrderPublisher.java:12 → PaymentListener.java:5')}${row('impact','Traversal finished · 6 graph gaps · service summary empty')}${row('Next check','Compare the producer serializer and listener mapping at deployed revisions.')}<p></p><button>Hide evidence</button>`:'<button>Inspect supporting evidence</button>'}`],
+['Verify tests',step=>`
+<h1>Does Quote handle both paths?</h1>
+<p>Lombok fixture · Quote.java · Recorded JaCoCo results</p>
+${row('Line 11 · priority','<code>return subtotal + surcharge + 10;</code> · covered'+(step===2?' previously':''))}
+${row('Line 13 · standard','<code>return Math.max(0, subtotal + surcharge);</code> · '+['<strong>missed</strong>','covered','covered previously'][step])}
+${row('Changed lines',['1 of 2 covered','2 of 2 covered','Previous run only'][step])}
+${row('Changed branches','No branch counters on the changed lines')}
+${step===0?'<aside><strong>Tests passed with one missed line.</strong> Add an assertion that total(false) returns 25 for subtotal 20 and surcharge 5.</aside><button>Replay with the second assertion</button>':step===1?'<aside class="good">Both changed executable lines ran. Negative and zero totals still need a separate behavior check.</aside><button>Replay a later source edit</button>':'<aside><strong>Coverage expired.</strong> The priority surcharge changed. Rerun tests before using the old result.</aside><button>Start again</button>'}`]
+];
+const nav=document.querySelector('nav'), panel=document.querySelector('section');
+function show(i,step=0){
+  [...nav.children].forEach((el,j)=>el.setAttribute('aria-pressed',j===i));
+  panel.innerHTML=examples[i][1](step);
+  panel.querySelector('button').onclick=()=>{show(i,(step+1)%(i===1?2:3));panel.querySelector('button').focus()};
+}
+examples.forEach(([label],i)=>{const b=document.createElement('button');b.textContent=label;b.onclick=()=>show(i);nav.append(b)});
+show(0);
+</script></html>

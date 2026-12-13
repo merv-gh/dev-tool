@@ -130,3 +130,24 @@ test('dirty workspace snapshots keep their logical repository but cannot replace
  assert.equal((await S.query({analysis:one.analyses[0].id})).results[0].id,first.results[0].id);
  assert.equal((await S.index({repo:'P/branch-source',language:'java',versions:true})).analyses.every(a=>a.language==='java'),true);
 });
+test('workspace discovery joins a cold semantic parse and rejects a failed replacement',async()=>{
+  fs.writeFileSync(path.join(home,'config.json'),JSON.stringify({envs:{dev:{}},semantic:{url,token},tests:{waitMs:10}}));
+  require('../lib/config').reload();
+  const T=require('../lib/tools'),W=require('../lib/workspace'),{id}=await W.create({name:'cold'});
+  const args={workspace:id,target:'Orders.java',joern:true};
+  W.write(id,'Orders.java',{content:'// SLOW_PARSE\nclass Orders { public void create() {} }'});
+  fs.unlinkSync(path.join(W.index(id).dir,'graph.json'));
+  const start=await T.call('change_investigate',args);
+  assert.equal(start.state,'running');
+  const again=await T.call('change_investigate',{...args,job:start.job});
+  assert.equal(again.state,'running');
+  assert.equal(again.job,start.job);
+  const completed=await require('../lib/jobs').find(start.job).promise;
+  assert.equal(completed.state,'done',completed.error);
+  const final=await T.call('change_investigate',{...args,job:start.job});
+  assert.equal(final.analysis.joern,'ready');
+  assert.equal(final.analysis.sourceDigest,W.index(id).sourceDigest);
+  assert.ok(final.analysis.revisionSet);
+  W.write(id,'Orders.java',{content:'// FAIL_PARSE\nclass Orders { public void create() {} }'});
+  await assert.rejects(require('../lib/workspace-analysis').prepare(id,{joern:true}),/failed|parse|Joern|exit/i);
+});

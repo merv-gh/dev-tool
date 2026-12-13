@@ -23,6 +23,7 @@ const bundle = esbuild.buildSync({
 }).outputFiles[0].text.replace(/^#!.*\n(?=#!)/, ''); // cli.js has its own shebang
 
 const files = { 'dt.js': bundle, 'service-debugger.java': fs.readFileSync(path.join(ROOT,'lib/service-debugger.java')) };
+files['DtBehaviorTest.java']=fs.readFileSync(path.join(ROOT,'lib/DtBehaviorTest.java'));
 lifecycle.to('collecting');
 for (const f of fs.readdirSync(path.join(ROOT, 'vendor', 'file-projections'), { recursive: true })) {
   const p = path.join(ROOT, 'vendor', 'file-projections', f);

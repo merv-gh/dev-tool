@@ -142,7 +142,7 @@ else (() => {
     for (const element of ['refresh', 'command', 'run']) $(element).disabled = !id; $('cancel').disabled = true;
     const url = new URL(location.href); if (id) url.searchParams.set('workspace', id); else url.searchParams.delete('workspace'); url.searchParams.delete('path'); url.searchParams.set('story', state.story); history.replaceState(null, '', url);
     $('repository').textContent = $('workspace').selectedOptions[0]?.textContent || 'No workspace selected';
-    if (id) { await refreshTree(); status('Workspace ready. Choose a file or run git status.'); } else status('Create a workspace with workspace_open, then choose it above.');
+    if (id) { await refreshTree(); status('Workspace ready. Choose a file or run git status.'); } else status('Create a workspace in Workbench or choose an accessible checkout above.');
     $('output').textContent = id ? 'Inspection terminal ready. Run git status to see workspace changes.' : 'Choose a workspace to inspect it.';
   }
   async function connect() {
@@ -153,7 +153,8 @@ else (() => {
     for (const w of result.workspaces.filter(w => w.exists)) $('workspace').add(new Option(w.repo + ' · ' + (w.ref || w.sha), w.id));
     $('buildOption').hidden = !result.policy.buildsEnabled;
     if (result.policy.buildsEnabled) for (const value of result.policy.buildCommands) { if (![...$('commands').options].some(o => o.value === value)) $('commands').append(new Option('', value)); }
-    const requested = params.get('workspace') || state.workspace, id = result.workspaces.some(w => w.id === requested && w.exists) ? requested : result.workspaces.length === 1 && result.workspaces[0].exists ? result.workspaces[0].id : '';
+    const requested = params.get('workspace') || result.destination?.workspace || state.workspace;
+    const id = result.workspaces.some(w => w.id === requested && w.exists) ? requested : !requested && result.workspaces.length === 1 && result.workspaces[0].exists ? result.workspaces[0].id : '';
     clearTabs(); $('workspace').value = id; await chooseWorkspace(id);
     if (id && params.get('path')) await openFile(params.get('path'));
     await loadInventoryList();

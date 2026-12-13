@@ -76,8 +76,27 @@ test('explicit shared-model selection is respected and access failures never bec
  denied=true;const before=imports.length;await assert.rejects(W.setup({base,key:'fixture-admin',model:'small',log:()=>{}}),/403/);assert.equal(imports.length,before);denied=false;
  collision=true;await assert.rejects(W.setup({base,key:'fixture-admin',model:'small',log:()=>{}}),/already used/);collision=false;
 });
+test('assisted setup starts with resume and investigation even on small windows',async()=>{
+ const result=await W.setup({base,key:'fixture-admin',model:'small',profile:'assisted',log:()=>{}});
+ assert.deepEqual(result.contextCompaction.alwaysLoaded.slice(0,3),['workspace_resume','workspace_read','change_investigate']);
+ assert.match(models.at(-1).params.system,/known consumers/);
+});
 test('unsupported native compaction fails clearly; explicit unmanaged setup remains compatible',async()=>{
  broken=true;await assert.rejects(W.setup({base,key:'fixture-admin',model:'small',log:()=>{}}),/v0.12.4/);
  previousThreshold=3000;
- const count=imports.length,result=await W.setup({base,key:'fixture-admin',model:'small',contextCompaction:false,log:()=>{}});assert.equal(result.contextCompaction.managed,false);assert.equal(imports.length,count);assert.equal(models.at(-1).params.compact_token_threshold,3000);previousThreshold=undefined;
+ const count=imports.length,result=await W.setup({base,key:'fixture-admin',model:'small',contextCompaction:false,log:()=>{}});assert.equal(result.contextCompaction.managed,false);assert.equal(imports.length,count);assert.equal(models.at(-1).params.compact_token_threshold,3000);previousThreshold=undefined;broken=false;
+});
+test('232k production profile retains discovery, validation and a bounded initial schema set',async()=>{
+ const tools=require('../lib/tools'),M=require('../lib/model-tools');
+ const slim=await tools.schemas({profile:'production'}),full=await tools.schemas();
+ const raw=new Map(full.map(t=>[t.name,t]));
+ const withoutDescriptions=value=>JSON.parse(JSON.stringify(value,(key,v)=>key==='description'?undefined:v));
+ for(const tool of slim)assert.deepEqual(withoutDescriptions(tool.inputSchema),withoutDescriptions(raw.get(tool.name).inputSchema));
+ for(const name of ['test_run','change_investigate','scenario_run','workspace_resume','workspace_write','tool_search','tool_describe','tool_execute'])
+   assert.ok(slim.some(t=>t.name===name),name);
+ const budget=M.pressure(slim,232000);
+ assert.ok(budget.windowPercent<3,JSON.stringify(budget));
+ const setup=await W.setup({base,key:'fixture-admin',model:'wide',profile:'production',log:()=>{}});
+ assert.equal(setup.contextCompaction.toolBudget.initial.count,slim.length);
+ assert.ok(setup.contextCompaction.alwaysLoaded.includes('scenario_run'));
 });

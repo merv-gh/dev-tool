@@ -1,0 +1,80 @@
+{
+  "summary": "Possible outbound effects: kafka orders.audit, http POST /record, table audit_log. @shop.Tracked marks Orders#place. If the proxy intercepts Orders#place, OrderAspect#onSuccess is @AfterReturning advice after a successful return. HTTP host unverified.",
+  "effects": [
+    {
+      "kind": "kafka",
+      "target": "orders.audit",
+      "access": "produces",
+      "repo": "LIB/common",
+      "where": "src/main/java/shared/Audit.java:21",
+      "via": "Orders#place → OrderAspect#onSuccess → Audit#record",
+      "advice": {
+        "method": "OrderAspect#onSuccess",
+        "matchedMethod": "Orders#place",
+        "phase": "AfterReturning",
+        "pointcut": "@annotation(shop.Tracked)",
+        "where": "src/main/java/starter/OrderAspect.java:11"
+      }
+    },
+    {
+      "kind": "http",
+      "target": "RestTemplate.postForObject",
+      "access": "client-call",
+      "repo": "LIB/common",
+      "where": "src/main/java/shared/Audit.java:22",
+      "via": "Orders#place → OrderAspect#onSuccess → Audit#record",
+      "route": "POST /record",
+      "advice": {
+        "method": "OrderAspect#onSuccess",
+        "matchedMethod": "Orders#place",
+        "phase": "AfterReturning",
+        "pointcut": "@annotation(shop.Tracked)",
+        "where": "src/main/java/starter/OrderAspect.java:11"
+      }
+    },
+    {
+      "kind": "table",
+      "target": "audit_log",
+      "access": "write",
+      "repo": "LIB/common",
+      "where": "src/main/java/shared/Audit.java:20",
+      "via": "Orders#place → OrderAspect#onSuccess → Audit#record",
+      "advice": {
+        "method": "OrderAspect#onSuccess",
+        "matchedMethod": "Orders#place",
+        "phase": "AfterReturning",
+        "pointcut": "@annotation(shop.Tracked)",
+        "where": "src/main/java/starter/OrderAspect.java:11"
+      }
+    }
+  ],
+  "gaps": [
+    {
+      "kind": "proxy-activation-unverified",
+      "detail": "Check bean registration, proxy crossing, pointcut, phase and proceed() with a Spring test."
+    },
+    {
+      "kind": "unverified-http-destination",
+      "detail": "RestTemplate.postForObject"
+    },
+    {
+      "kind": "no-retained-match"
+    }
+  ],
+  "probe": {
+    "model": "qwen3.5:2b",
+    "question": "Before editing Orders#place in SHOP/orders, which external effects could happen through shared code? Give the destinations and explain what is conditional. Use the indexed evidence only.",
+    "calls": [
+      {
+        "name": "change_investigate",
+        "allowed": true,
+        "args": {
+          "target": "Orders#place",
+          "repos": "SHOP/orders"
+        },
+        "state": "partial"
+      }
+    ],
+    "answer": "Based on the indexed evidence, here are the external effects that could happen through shared code when `Orders#place` is called:\n\n**1. Kafka Event (orders.audit)**\n- **Destination**: `LIB/common/src/main/java/shared/Audit.java:21`\n- **Conditional**: Only if `OrderAspect#onSuccess` is active and the proxy intercepts the call. The advice is `@AfterReturning` on `OrderAspect#onSuccess`, which runs after a successful return from `Orders#place`.\n\n**2. HTTP POST to `/record` endpoint**\n- **Destination**: `LIB/common/src/main/java/shared/Audit.java:22` (via `RestTemplate.postForObject`)\n- **Conditional**: Only if the proxy intercepts the call and the advice is active. The route is `POST /record`.\n\n**3. Table Write to audit_log**\n- **Destination**: `LIB/common/src/main/java/shared/Audit.java:20` (via `Audit#record`)\n- **Conditional**: Only if the proxy intercepts the call and the advice is active. This writes to the audit log table.\n\n**Key"
+  }
+}

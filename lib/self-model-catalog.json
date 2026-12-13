@@ -1,7 +1,7 @@
 {
   "protocol": "dt.repo-source/v1",
   "repo": "dev-tool",
-  "sourceDigest": "08bb9e5115a5fd9dd2b5eb4248f0d1bd44d69932949c8db13cb42b0703a272e5",
+  "sourceDigest": "5db1f92c5044e250e5e48d7b357c55118db78146a0add155ce2da8fff9f2ed8e",
   "machines": [
     {
       "id": "IO.atomic-file",
@@ -1475,7 +1475,7 @@
       "consumers": [
         {
           "file": "lib/tools.js",
-          "line": 1057,
+          "line": 1058,
           "snippet": "const activation=require('./state-machine').create(require('./lifecycles').registry,prior?'active':'missing');"
         }
       ],
@@ -2248,7 +2248,7 @@
         },
         {
           "file": "lib/scenario-runtime.js",
-          "line": 282,
+          "line": 284,
           "snippet": "const result = bind({ id: actionId, at: new Date().toISOString(), eventStart: before, status: 'reserved' }, require('./lifecycles').action, 'status');"
         }
       ],
@@ -2292,7 +2292,7 @@
       "consumers": [
         {
           "file": "lib/scenario-runtime.js",
-          "line": 337,
+          "line": 339,
           "snippet": "const lifecycle = require('./state-machine').create(require('./lifecycles').quietWindow);"
         }
       ],
@@ -2675,7 +2675,7 @@
       "consumers": [
         {
           "file": "lib/workspace.js",
-          "line": 248,
+          "line": 282,
           "snippet": "const lifecycle = require('./state-machine').create(require('./lifecycles').workspacePush);"
         }
       ],
@@ -2766,7 +2766,7 @@
       "consumers": [
         {
           "file": "lib/testrun.js",
-          "line": 528,
+          "line": 548,
           "snippet": "const lifecycle = require('./state-machine').create(require('./lifecycles').testInvocation);"
         }
       ],
@@ -2806,7 +2806,7 @@
       "consumers": [
         {
           "file": "lib/testrun.js",
-          "line": 493,
+          "line": 513,
           "snippet": "const evidence = require('./state-machine').create(require('./lifecycles').testProof);"
         }
       ],
@@ -2965,7 +2965,7 @@
         },
         {
           "file": "lib/workspace.js",
-          "line": 387,
+          "line": 421,
           "snippet": "function preparations(){return opening ||= new(require('./keyed-work').KeyedWork)(require('./lifecycles').preparation,{retainTick:false});}"
         }
       ],

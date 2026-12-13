@@ -1,0 +1,105 @@
+{
+  "profiles": {
+    "assisted": {
+      "operations": 9,
+      "characters": 17218
+    },
+    "direct": {
+      "operations": 123,
+      "characters": 161137
+    },
+    "develop": {
+      "operations": 77,
+      "characters": 124856
+    },
+    "semantic-read": {
+      "operations": 4,
+      "characters": 11486
+    },
+    "lean-find": {
+      "operations": 5,
+      "characters": 4511
+    },
+    "all": {
+      "operations": 344,
+      "characters": 452090
+    }
+  },
+  "rankings": {
+    "resume my workspace": [
+      "workspace_resume",
+      "workspace_list",
+      "global_context_find",
+      "service_env_plan",
+      "automation_flow_resume"
+    ],
+    "who consumes order_created": [
+      "change_investigate",
+      "who_uses",
+      "impact",
+      "code_symbols",
+      "collection_run"
+    ],
+    "who uses sales.orders": [
+      "pg_usage",
+      "who_uses",
+      "change_investigate",
+      "find",
+      "impact"
+    ],
+    "who calls this method": [
+      "change_investigate",
+      "who_uses",
+      "impact",
+      "code_symbols",
+      "code_search"
+    ],
+    "trace order total to kafka": [
+      "data_trace",
+      "change_investigate",
+      "where_value_flows",
+      "kafka_last",
+      "kafka_topic"
+    ],
+    "changed branch coverage": [
+      "workspace_coverage",
+      "workspace_coverage_plan",
+      "test_run",
+      "bitbucket_pr",
+      "code"
+    ],
+    "what happens from checkout": [
+      "what_happens_from",
+      "code",
+      "where_value_flows",
+      "test_data",
+      "workspace_write"
+    ]
+  },
+  "story": {
+    "linkedInB": true,
+    "directReadStatus": 400,
+    "visible": {
+      "A": true,
+      "B": false,
+      "noHeader": false
+    },
+    "staleRevisionStatus": 409,
+    "blindOverwriteStatus": 409,
+    "retained": "v2"
+  },
+  "project": {
+    "readBackInB": "class Price {}",
+    "revisionMatched": true,
+    "changed": [
+      "Price.java",
+      "ui.ts"
+    ],
+    "planned": [
+      "src/main/java/Price.java"
+    ],
+    "manualReview": [
+      "ui.ts"
+    ]
+  }
+}

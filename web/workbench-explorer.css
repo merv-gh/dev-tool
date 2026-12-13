@@ -1,7 +1,8 @@
 /* An object navigator inside the incumbent Workbench; standard native controls. */
 #wbRoot .wb-layout{grid-template-columns:280px minmax(0,1fr);gap:24px}
 #wbRoot .wb-toolbar{margin-bottom:16px;padding-bottom:12px;gap:8px}
-#wbRoot .wb-work{gap:16px}
+#wbRoot .wb-work{gap:16px;grid-template-columns:minmax(0,1fr)}
+#wbDeveloperDesk{min-width:0;max-width:100%}
 #wbRoot .wb-compose{padding:16px 0}
 #wbRoot .wb-history h3{font-size:12px;color:var(--muted)}
 #wbBrowseGoals{border-top:1px solid var(--line);margin-top:14px;padding-top:8px}
@@ -56,3 +57,20 @@
 @media(max-width:720px){.wbx-recent{grid-template-columns:minmax(0,1fr)}.wbx-api-compose{grid-template-columns:minmax(0,1fr);gap:8px}.wbx-api-compose>button{grid-column:1}.wbx-library-toggle button{min-height:36px}}
 .cx-library-launch{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-block:1px solid var(--line);padding:14px 0;margin:12px 0}.cx-library-launch p{margin:5px 0 0}#cxFiles{display:block;max-height:400px;overflow:auto;scrollbar-color:var(--line) transparent;margin:12px 0}#cxFiles details>div{margin-left:12px;padding-left:10px;border-left:1px solid var(--line)}#cxFiles summary{font-size:13px;min-height:30px;align-content:center}#cxFiles .cx-file{display:block;width:100%;text-align:left;border:0;border-radius:4px;background:transparent;color:var(--fg);padding:8px;white-space:normal;overflow-wrap:anywhere}#cxFiles .cx-file:hover{background:var(--soft)}#cxFiles .cx-file[aria-current=true]{color:var(--accent);background:var(--accent-soft)}#cxFiles small{display:block;color:var(--muted);font-size:11px;line-height:1.5;margin-top:3px}#cxFilePanel,#cxScratchpad{border-top:1px solid var(--line);margin-top:18px;padding-top:8px}#cxFilePanel>summary,#cxScratchpad>summary{min-height:36px;align-content:center;font-weight:600}
 .wbx-api-params{display:contents}.wbx-api-compose textarea{min-width:0;width:100%;box-sizing:border-box}
+#wbDeveloperDesk section{border-bottom:1px solid var(--line);padding:0 0 16px;margin-bottom:16px;overflow-wrap:anywhere}
+#wbDeveloperDesk h2,#wbDeveloperDesk label{display:block;font-size:16px;font-weight:650;margin:0 0 10px}
+#wbDeveloperDesk .wb-choices{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+#wbDeveloperDesk :is(input,select,button){min-width:0;max-width:100%;min-height:36px}
+#wbDeveloperDesk :is(input,select){flex:1 1 175px}
+#wbDeveloperDesk .wb-edge{display:grid;grid-template-columns:1fr 1fr 3fr;gap:12px;padding:8px 0;border-top:1px solid var(--line)}
+#wbDeveloperDesk a{margin-right:12px}
+#wbDeveloperDesk p{margin:10px 0}
+#wbDeveloperDesk [hidden]{display:none}
+@media(max-width:720px){
+ #wbRoot .wb-layout .wb-work{grid-row:1}
+ #wbDeveloperDesk .wb-edge{grid-template-columns:1fr 1fr}
+ #wbDeveloperDesk code{grid-column:1/-1}
+}
+#wbDeveloperDesk .wb-effect{padding:10px 0;border-top:1px solid var(--line);overflow-wrap:anywhere;line-height:1.55}
+#wbDeveloperDesk .wb-effect code{font-size:12px;white-space:normal}
+#wbDeveloperDesk input[type=checkbox]{width:auto;vertical-align:middle}

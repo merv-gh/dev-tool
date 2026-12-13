@@ -1,0 +1,7 @@
+audit:
+  enabled: true
+  result: sent
+spring:
+  kafka:
+    producer:
+      value-serializer: shared.BinarySerializer
