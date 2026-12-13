@@ -66,6 +66,13 @@ jobs:
       - run: node dev/required-tests.js test/pg.live.test.js test/runtime-isolation.live.test.js
         env:
           DT_TEST_PG_URL: postgres://postgres:disposable-test-password@127.0.0.1:55432/postgres
+      - name: Verify Boot migrations and Kafka schema evidence
+        run: |
+          export DT_TEST_MAVEN="$(command -v mvn)"
+          node dev/required-tests.js test/automatic-boot.live.test.js
+        env:
+          DT_TEST_PG_URL: postgres://postgres:disposable-test-password@127.0.0.1:55432/postgres
+          JAVA_TOOL_OPTIONS: -XX:ActiveProcessorCount=2 -XX:TieredStopAtLevel=1
       - run: npx playwright install --with-deps chromium
       - name: Verify autonomous task conversation
         run: node dev/required-tests.js test/task-harness-ui.test.js

@@ -25,7 +25,19 @@ test('Qwen chooses production tools for a service inventory, a boundary diff and
       const result=await response.json(),call=result.message.tool_calls?.[0]?.function;
       t.diagnostic(JSON.stringify({model,call,ms:Math.round(performance.now()-start),promptTokens:result.prompt_eval_count}));
       assert.equal(call?.name,expected);
-      assert.deepEqual(call.arguments,args);
+      // Every production schema includes the global all flag for full output.
+      const {all,...selection}=call.arguments;
+      if(all!==undefined){
+        assert.equal(schemas.find(s=>s.name===expected).inputSchema.properties.all.type,'boolean');
+        assert.equal(typeof all,'boolean');
+      }
+      assert.deepEqual(selection,args);
+      if(selection.repo){
+        const dir=path.join(__dirname,'fixtures/spring-reactor');
+        require('../lib/codeindex').build(dir,selection.repo,{repo:'orders',sha:'fixture'});
+        const inventory=await T.call(call.name,call.arguments);
+        assert.ok(inventory.counts['kafka-produce']&&inventory.counts['db-write']&&inventory.counts['http-egress']);
+      }
     }
   }finally{await require('../lib/state-store').close();fs.rmSync(home,{recursive:true,force:true});}
 });

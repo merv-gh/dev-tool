@@ -57,7 +57,7 @@ public class Notify {
   assert.equal(r.counts['kafka-produce'],65,JSON.stringify(r.counts));
   assert.ok(r.counts['kafka-consume']&&r.counts['http-ingress']);
   assert.equal((await scan({})).cacheHit,true);
-  await assert.rejects(scan({service:'wrong'}),/exactly one/);
+  await assert.rejects(scan({service:'wrong'}),/exactly one|must match|oneOf|invalid/i);
   await assert.rejects(scan({joern:true}),/Joern/);
   await assert.rejects(scan({compare:'bad'}),/unavailable/);
   await assert.rejects(scan({repo:'unknown'}),/indexed/);

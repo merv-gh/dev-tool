@@ -1,6 +1,6 @@
 {
   "protocol": "dt.release-inventory/v1",
-  "sourceDigest": "e613b5760244e4fb1592109c29d2e906a682bba0a708a3d3829bf40952b98bd5",
+  "sourceDigest": "2047b44cd53065e47e5ec8121e075270f317c072e405226c97c278b4952f17dd",
   "tools": [
     {
       "name": "find",
@@ -40,6 +40,7 @@
       ],
       "integrationReferences": [
         "test/api-client.live.test.js",
+        "test/boundaries-qwen.live.test.js",
         "test/fastrun.live.test.js",
         "test/flows.live.test.js",
         "test/gradle.live.test.js",
@@ -775,6 +776,7 @@
       ],
       "integrationReferences": [
         "test/automatic-reactor.live.test.js",
+        "test/boundaries-qwen.live.test.js",
         "test/diagrams.live.test.js",
         "test/flows.live.test.js",
         "test/grafana.live.test.js",
