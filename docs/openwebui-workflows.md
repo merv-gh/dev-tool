@@ -18,7 +18,9 @@ for host binding and authentication.
 
 ## Production tool budget
 
-Use `DT_TOOL_PROFILE=production` and `LLM_CONTEXT_WINDOW=232000` for the 232k serving window. Reapply WebUI setup after changing profiles. The production connection exposes 18 dt tools including service boundaries, workspace editing, graph investigation, PostgreSQL, Kafka, Elasticsearch, logs and automatic scenarios. Use `tool_search`, `tool_describe` and `tool_execute` to access the remaining enabled operations. Tool profiles preserve permissions. Setup reports the estimated dt schema cost in `contextCompaction.toolBudget`. This estimate uses UTF-8 bytes divided by three and excludes WebUI's own tools, manifest and prompts.
+Open WebUI setup and `/openapi.json` default to the seven-tool `qwen` profile. Set `LLM_CONTEXT_WINDOW=232000` for a 232k serving window. To switch an existing connection, remove any explicit profile overrides or set `DT_TOOL_PROFILE=qwen`, then rerun WebUI setup. Named OpenAPI URLs keep their selected profile.
+
+For a broader set of tools, use `DT_TOOL_PROFILE=production`. The production connection exposes 18 dt tools including service boundaries, workspace editing, graph investigation, PostgreSQL, Kafka, Elasticsearch, logs and automatic scenarios. Use `tool_search`, `tool_describe` and `tool_execute` to access the remaining enabled operations. Tool profiles preserve permissions. Setup reports the estimated dt schema cost in `contextCompaction.toolBudget`. This estimate uses UTF-8 bytes divided by three and excludes WebUI's own tools, manifest and prompts.
 
 In a clean Open WebUI 0.12.4 instance, a loopback provider captured the outgoing tool definitions and system message. Counts below use o200k_base, compact JSON for the function array and plain system text. They exclude conversation, outputs, provider formatting and client-specific additions. Actual model tokenization varies.
 
@@ -36,7 +38,7 @@ For a new Spring checkout, run `scenario_run` with just the workspace ID. [Autom
 
 ## Resume a change across chats
 
-For a small model, choose `openapi/assisted.json`. Its nine tools cover checkout selection, read, write, investigation, testing, coverage and tool discovery. The default remains `direct`. To install the assisted profile and its instructions in a local test instance with a model served at 8192 tokens, run
+For a small model focused on editing, choose `openapi/assisted.json`. Its nine tools cover checkout selection, read, write, investigation, testing, coverage and tool discovery. To install the assisted profile and its instructions in a local test instance with a model served at 8192 tokens, run
 
 ```sh
 DT_TOOL_PROFILE=assisted LLM_CONTEXT_WINDOW=8192 node cli.js webui-setup \
@@ -74,7 +76,7 @@ rolling summaries at 75% of that window. Large dt tool replies become bounded
 previews with exact retrieval through `result_read`. Chat history and inline
 views remain available. See [context management and recovery](chat-context.md).
 
-The bundled compose and the default configuration use the `direct` profile: everyday tools by name (`find`, `pg_query`, `pg_table`, `es_search`, `kafka_last`, `logs_search`, `bitbucket_file`, `bitbucket_pr`, `code_search`, the workspace and test tools, `feature`, `show`, `code`) plus `tool_search`, `tool_describe` and `tool_execute` for the specialised rest (fixtures, scenarios, collections, test databases, UI-to-API capture). A model asked for rows, an index, a topic, a repo file or a pull request calls that tool at once instead of searching for it. The repo tools take a slug alone; dt finds its project. Set `DT_TOOL_PROFILE` or `tools.profile` to choose another, or pick one per connection:
+Compose passes through `DT_TOOL_PROFILE` when set. It overrides `tools.profile` in config.json. With neither set, the default is `qwen`. Bare MCP and the administrative tool inventory continue to list all enabled tools. Use `/mcp?profile=qwen` for the compact MCP listing.
 
 For testers, connect a model to `openapi/tester.json` (or set `DT_TOOL_PROFILE=tester`). It starts with `checks`, a collection of ready-made scripts copied into `scripts/checks/` on first start: `service` (health, version, ERROR logs, lag), `environment`, `versions`, `table`, `trace`, `capture-data` and `reuse-data`. Their tests fail when a source cannot be reached, never pass. Edit or copy them like any saved script; `scripts.starters: false` skips the copy, and a deleted collection is not re-created.
 
@@ -82,7 +84,9 @@ For testers, connect a model to `openapi/tester.json` (or set `DT_TOOL_PROFILE=t
 | --- | --- |
 | `openapi/semantic-read.json` | Four retained Joern question/read tools; recommended for the measured Qwen 4B workload ([research and limits](code-joern-reliability.md)) |
 | `openapi/code-semantic.json` | Joern question tools plus code and native discovery for composition |
-| `openapi/direct.json` | Everyday tools by name; discovery for the rest (default) |
+| `openapi/qwen.json` | Seven tools for service boundaries, checkout changes, scenarios and discovery (default) |
+| `openapi/production.json` | Eighteen tools including workspace editing, data queries and log search |
+| `openapi/direct.json` | Everyday tools by name and discovery for the rest |
 | `openapi/tester.json` | Testing by name: `checks`, test data and scratch databases, scenarios, API and UI capture, scripts and suites, workspace tests |
 | `openapi/lean.json` | Four discovery tools; retrieve each capability on request |
 | `openapi/compact.json` | Find capabilities on demand, then execute exact tools |
@@ -211,4 +215,4 @@ Library entries are candidates and may be unreachable. Review `gaps`, inspect `j
 
 Run the optional local model check with `DT_TEST_QWEN=qwen3.5:2b node --test test/boundaries-qwen.live.test.js`. It presents the seven-tool Qwen profile to Ollama. The test checks the tool and arguments for a repository inventory, a checkout comparison and an automatic scenario. Only the fixture inventory is executed from the model’s choices.
 
-For Qwen3.5:2b set `DT_TOOL_PROFILE=qwen` and rerun WebUI setup, or register `openapi/qwen.json` with its instructions. This profile starts with `service_boundaries`, `change_investigate`, `scenario_run`, `workspace_resume` and the three discovery tools. Permissions are unchanged. In a direct Ollama trial, the compact profile used about 1,780 input tokens per prompt. The 18-tool production profile used about 5,050 and the model sometimes combined incompatible scope arguments or added an unintended filter. Token counts exclude Open WebUI extras. Verify the selected scope and result gaps before relying on an answer.
+For Qwen3.5:2b use the default WebUI setup or register `openapi/qwen.json` with its instructions. This profile starts with `service_boundaries`, `change_investigate`, `scenario_run`, `workspace_resume` and the three discovery tools. Permissions are unchanged. In a direct Ollama trial, the compact profile used about 1,780 input tokens per prompt. The 18-tool production profile used about 5,050 and the model sometimes combined incompatible scope arguments or added an unintended filter. Token counts exclude Open WebUI extras. Verify the selected scope and result gaps before relying on an answer.

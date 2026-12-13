@@ -54,6 +54,9 @@ async function main(argv){
   }
   if(!o.gradle||!o.javaHome)throw Error('Supply --gradle and --java-home for the actual Gradle 8 / Java 21 fixture');
   env.JAVA_HOME=o.javaHome;env.PATH=path.join(o.javaHome,'bin')+path.delimiter+env.PATH;env.GRADLE_USER_HOME=o.gradleUserHome||path.join(dir,'gradle-home');env.JAVA_TOOL_OPTIONS='-Dfile.encoding=UTF-8 -Dsun.jnu.encoding=UTF-8';
+  // Testcontainers 1.x defaults to Docker API 1.32, below Docker 29's minimum.
+  const minimum=report.docker?.MinAPIVersion;
+  if(/^1\.\d+$/.test(minimum)&&Number(minimum.slice(2))>32)env.JAVA_TOOL_OPTIONS+=' -Dapi.version='+minimum;
   const jvm=await command('java-version',path.join(o.javaHome,'bin/java'),['-version']);const version=await command('gradle-version',o.gradle,['--version']);report.runtime={java:scrub(jvm.text.trim()),gradle:scrub(version.stdout.trim())};save();
   writeConfig(root,'suite-parallel','');await command('compile-and-policy',o.gradle,[...gradleArgs,'policyTest','runtimeClasspath']);
   report.prepared={tasks:events(path.join(root,'.dt/gradle-tasks.jsonl'))};

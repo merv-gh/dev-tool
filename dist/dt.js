@@ -965,7 +965,7 @@ var require_config = __commonJS({
         disable: parts ? parts.filter((p) => p.startsWith("-")).map((p) => p.slice(1)) : list(t.disable),
         plugins: [].concat(t.plugins || []),
         custom: [].concat(t.custom || []),
-        profile: process.env.DT_TOOL_PROFILE || t.profile || "direct",
+        profile: process.env.DT_TOOL_PROFILE || t.profile || "qwen",
         // the tools a chat model gets (lib/tool-profiles.js)
         profiles: t.profiles && typeof t.profiles === "object" ? t.profiles : {},
         discoveryRanker: t.discoveryRanker === "bm25" ? "bm25" : "legacy",
@@ -18265,7 +18265,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "0881668d122c7c5f2f530a49dbcda57404fd404add8ccca2998265f23fb9e99f",
+      sourceDigest: "f8911c95c42a49c1bf0a3cd58eb7e887fb43e6ea75905fe89326d29fed9b3d89",
       machines: [
         {
           id: "IO.atomic-file",
@@ -86990,7 +86990,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "0881668d122c7c5f2f530a49dbcda57404fd404add8ccca2998265f23fb9e99f";
+      if (true) return "f8911c95c42a49c1bf0a3cd58eb7e887fb43e6ea75905fe89326d29fed9b3d89";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -87978,6 +87978,8 @@ var require_tool_profiles = __commonJS({
       return Object.entries(definitions()).map(([name, x]) => ({ name, description: x.description || "", tools: select(tools, name).map((t) => t.name), count: select(tools, name).length }));
     }
     function instructions(name) {
+      const custom = definitions()[name]?.instructions;
+      if (typeof custom === "string" && custom.trim()) return custom.trim();
       if (["assisted", "production", "qwen"].includes(name)) return definitions()[name].description;
       if (name !== "semantic-read") return null;
       return definitions()[name].description + " Await running jobs using their existing ids. No writes or direct network fetches from code. Answer from retrieved evidence; do not guess missing results. ";
@@ -101270,7 +101272,7 @@ ${source}
         await new Promise((r) => setTimeout(r, 3e3));
       }
     }
-    function dtConnection(dtUrl, dtKey, { profile = "all" } = {}) {
+    function dtConnection(dtUrl, dtKey, { profile = require_config().getTools().profile } = {}) {
       if (!/^[a-z][\w-]*$/.test(profile)) throw new Error("Invalid tool profile");
       return {
         type: "openapi",

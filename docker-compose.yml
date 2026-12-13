@@ -47,7 +47,7 @@ services:
       OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: ${OTEL_EXPORTER_OTLP_METRICS_ENDPOINT:-}
       OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
       DT_TOOLS: ${DT_TOOLS:-}
-      DT_TOOL_PROFILE: ${DT_TOOL_PROFILE:-direct}             # everyday tools by name; tool_search reaches the rest
+      DT_TOOL_PROFILE: ${DT_TOOL_PROFILE:-}  # unset uses tools.profile, default qwen
       GRAPH_URL: ${GRAPH_URL:-http://graph:8000}
       DT_BROWSER_MCP: ${DT_BROWSER_MCP:-http://browser:8931/mcp}  # dt drives the browser for saved scripts / route discovery
       <<: *utf8-environment

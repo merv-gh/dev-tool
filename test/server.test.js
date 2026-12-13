@@ -6,6 +6,7 @@ const os = require('os');
 const path = require('path');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-server-'));
+delete process.env.DT_TOOL_PROFILE;
 process.env.DT_CONFIG_DIR = tmp; // no local .env files in tests
 process.env.DT_CACHE_DIR = tmp;
 process.env.DT_PASSPORTS_DIR = path.join(tmp, 'passports');
@@ -18,8 +19,16 @@ test.after(() => { server.close(); fs.rmSync(tmp, { recursive: true, force: true
 
 const post = (p, body, headers = {}) => fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
 
-test('openapi lists every tool as an operation', async () => {
+test('default OpenAPI and prompt use the seven Qwen tools', async () => {
   const spec = await (await fetch(`${base}/openapi.json`)).json();
+  const names = Object.values(spec.paths).map(p=>p.post.operationId).sort();
+  assert.deepEqual(names,['change_investigate','scenario_run','service_boundaries','tool_describe','tool_execute','tool_search','workspace_resume']);
+  assert.equal(spec.info.description,await (await fetch(`${base}/api/prompt`)).text());
+  assert.deepEqual(spec,await (await fetch(`${base}/openapi/qwen.json`)).json());
+});
+
+test('explicit direct profile exposes everyday operations', async () => {
+  const spec = await (await fetch(`${base}/openapi/direct.json`)).json();
   const ops = Object.values(spec.paths).map(p => p.post.operationId);
   for (const t of ['find', 'catalog_sync', 'pg_query', 'logs_search', 'logs_trace', 'bitbucket_pr', 'passport', 'who_uses', 'health', 'overview']) assert.ok(ops.includes(t), t);
   assert.equal(spec.paths['/oapi/passport'].post.requestBody.content['application/json'].schema.required[0], 'service');
@@ -104,7 +113,7 @@ test('admin: page, status, refresh job, config validation, notes, repo mapping',
   const good = await (await post('/api/admin/config', { text: '{"dev": {}, "qa": {"pg": "auto"}}' })).json();
   assert.deepEqual(good.envs, ['dev', 'qa']);
   assert.equal((await (await fetch(`${base}/api/admin/config`)).json()).exists, true);
-  const openapi = await (await fetch(`${base}/openapi.json`)).json();
+  const openapi = await (await fetch(`${base}/openapi.json?profile=direct`)).json();
   assert.deepEqual(openapi.paths['/oapi/find'].post.requestBody.content['application/json'].schema.properties.env.enum, ['dev', 'qa'], 'tool env enum follows the config');
 
   assert.deepEqual(await (await post('/api/admin/notes', { name: 'Sales.Orders', note: 'old' })).json(), { name: 'sales.orders', note: 'old' });

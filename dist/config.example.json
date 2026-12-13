@@ -38,7 +38,7 @@
   "graph": { "url": "${GRAPH_URL:-http://graph:8000}" },
 
   "tools": {
-    "profile": "direct",
+    "profile": "qwen",
     "workerConcurrency": 1,
     "workerHeapMb": 1024,
     "workerMemoryMb": 1024,

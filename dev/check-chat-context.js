@@ -14,7 +14,7 @@ async function main(){
   assert.ok((await request(webui,'/api/models')).data.some(m=>m.id==='context-fixture'),'Not the disposable Open WebUI model');
   Object.assign(process.env,{DT_HOME:home,DT_LOG:'quiet',DT_NO_DOCTOR:'1'});for(const key of ['DT_CONFIG_DIR','DT_CACHE_DIR'])delete process.env[key];
   const window=Number(process.env.CONTEXT_TEST_WINDOW||32768),modelCompact=process.env.CONTEXT_TEST_MODEL_COMPACT==='1',mode=process.env.CONTEXT_TEST_MODE||'auto',defaultPolicy=process.env.CONTEXT_TEST_THRESHOLD==='default',threshold=defaultPolicy?undefined:Number(process.env.CONTEXT_TEST_THRESHOLD||5000);
-  fs.writeFileSync(path.join(home,'config.json'),JSON.stringify({envs:{dev:{}},llm:{contextWindow:window,...(defaultPolicy?{}:{compactAt:threshold,contextReserve:Math.min(8192,Math.floor(window/4))}),compaction:true,compactionMode:mode,compactionModel:''}}));
+  fs.writeFileSync(path.join(home,'config.json'),JSON.stringify({envs:{dev:{}},tools:{profiles:require('../demo/context-compaction/profile')},llm:{contextWindow:window,...(defaultPolicy?{}:{compactAt:threshold,contextReserve:Math.min(8192,Math.floor(window/4))}),compaction:true,compactionMode:mode,compactionModel:''}}));
   const setup=await require('../lib/webui').setup({base:webui,dtUrl:'http://dt:4000',profile:'context-fixture',model:'context-fixture',key:token,log:()=>{}});
   const histories=[],messages={};let parent=null;
   const noise=window<16000?40:200;

@@ -6,7 +6,7 @@ const path = require('path');
 const http = require('http');
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-contracts-'));
 process.env.DT_HOME = home; process.env.DT_LOG = 'quiet'; process.env.DT_RATE_PER_SEC = '0';
-for (const key of ['DT_CONFIG_DIR','DT_CACHE_DIR','DT_PASSPORTS_DIR','DT_TOOLS']) delete process.env[key];
+for (const key of ['DT_CONFIG_DIR','DT_CACHE_DIR','DT_PASSPORTS_DIR','DT_TOOLS','DT_TOOL_PROFILE']) delete process.env[key];
 const configFile = path.join(home, 'config.json');
 const config = tools => { fs.writeFileSync(configFile, JSON.stringify({ envs: { dev: {} }, tools: tools || {} })); require('../lib/config').reload(); };
 config();
@@ -43,7 +43,8 @@ test('compact profile and semantic discovery keep full schemas out of the initia
   assert.equal((await fetch(base + '/openapi/no-such-profile.json')).status, 400);
 });
 test('profiles never resurrect disabled tools and dispatcher cannot recurse', async () => {
-  config({ disable: ['pg_query'], profiles: { analyst: { groups: ['pg'] } } });
+  config({ disable: ['pg_query'], profiles: { analyst: { groups: ['pg'], instructions: 'Use only observed database evidence.' } } });
+  assert.equal(require('../lib/webui').prompt('analyst'), 'Use only observed database evidence.');
   assert.ok(!(await T.schemas({ profile: 'analyst' })).some(t => t.name === 'pg_query'));
   await assert.rejects(T.call('tool_execute', { name: 'pg_query', arguments: { sql: 'select 1' } }), /Unknown tool/);
   await assert.rejects(T.call('tool_execute', { name: 'tool_execute', arguments: {} }), /directly/);
@@ -167,9 +168,23 @@ test('declared argument evidence policy runs before tracing, including discovery
   assert.match(evidence, /exchange-42/); assert.match(evidence, /argumentsOmitted/);
 });
 
-test('direct profile is the chat default: everyday tools by name, discovery only for the rest', async () => {
+test('default chat connection follows Qwen, configured profile and environment overrides', () => {
+  const W=require('../lib/webui');
+  const current=()=>W.dtConnection('http://dt:4000').path;
   config();
-  assert.equal(require('../lib/config').getTools().profile, 'direct');
+  assert.equal(current(),'openapi/qwen.json');
+  assert.equal(W.prompt(),W.prompt('qwen'));
+  try {
+    config({profile:'direct'});
+    assert.equal(current(),'openapi/direct.json');
+    process.env.DT_TOOL_PROFILE='production';
+    assert.equal(current(),'openapi/production.json');
+    assert.equal(W.prompt(),W.prompt('production'));
+  } finally { delete process.env.DT_TOOL_PROFILE; config(); }
+});
+
+test('direct profile exposes everyday tools by name, discovery only for the rest', async () => {
+  config();
   const all = await T.schemas(), direct = (await T.schemas({ profile: 'direct' })).map(t => t.name);
   for (const name of ['find', 'pg_query', 'pg_table', 'es_search', 'kafka_last', 'logs_search', 'bitbucket_file', 'bitbucket_files', 'bitbucket_pr', 'code_search', 'test_run', 'tool_search', 'tool_execute']) assert.ok(direct.includes(name), name);
   assert.ok(direct.length < all.length / 2, `${direct.length} of ${all.length}`);

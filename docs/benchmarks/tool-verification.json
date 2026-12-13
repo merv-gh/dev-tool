@@ -1,6 +1,6 @@
 {
   "protocol": "dt.release-inventory/v1",
-  "sourceDigest": "0881668d122c7c5f2f530a49dbcda57404fd404add8ccca2998265f23fb9e99f",
+  "sourceDigest": "f8911c95c42a49c1bf0a3cd58eb7e887fb43e6ea75905fe89326d29fed9b3d89",
   "tools": [
     {
       "name": "find",
@@ -1130,6 +1130,7 @@
       "referenceTests": [
         "test/boundaries-qwen.live.test.js",
         "test/semantic-runtime.test.js",
+        "test/server.test.js",
         "test/service-boundaries.test.js"
       ],
       "integrationReferences": [
@@ -1148,6 +1149,7 @@
         "test/flows.test.js",
         "test/impact-readiness.test.js",
         "test/semantic-runtime.test.js",
+        "test/server.test.js",
         "test/task-harness.test.js",
         "test/webui-context.test.js",
         "test/workspace.live.test.js"
@@ -1207,6 +1209,7 @@
       "resultContract": false,
       "referenceTests": [
         "test/developer-workflow.test.js",
+        "test/server.test.js",
         "test/webui-context.test.js"
       ],
       "integrationReferences": []
@@ -3577,6 +3580,7 @@
         "test/investigations.test.js",
         "test/model-discovery-eval.test.js",
         "test/result-operations.test.js",
+        "test/server.test.js",
         "test/tool-contracts.test.js",
         "test/tool-output.test.js",
         "test/trace-discovery.test.js",
@@ -3597,6 +3601,7 @@
         "test/investigations.test.js",
         "test/model-discovery-eval.test.js",
         "test/result-operations.test.js",
+        "test/server.test.js",
         "test/tool-contracts.test.js",
         "test/tool-output.test.js",
         "test/trace-discovery-eval.test.js",
@@ -3622,6 +3627,7 @@
         "test/node-targets.test.js",
         "test/pg-notebooks.test.js",
         "test/result-operations.test.js",
+        "test/server.test.js",
         "test/task-model-evaluation.test.js",
         "test/tool-contracts.test.js",
         "test/tool-output.test.js",
@@ -4173,6 +4179,7 @@
         "test/automatic-reactor.live.test.js",
         "test/boundaries-qwen.live.test.js",
         "test/scenario-runtime.test.js",
+        "test/server.test.js",
         "test/tool-contracts.test.js",
         "test/webui-context.test.js"
       ],

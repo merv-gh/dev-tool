@@ -1,6 +1,6 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),http=require('node:http');
 const home=fs.mkdtempSync(path.join(os.tmpdir(),'dt-webui-context-'));process.env.DT_HOME=home;process.env.DT_LOG='quiet';
-for(const k of ['DT_CONFIG_DIR','DT_CACHE_DIR','LLM_CONTEXT_WINDOW','LLM_COMPACT_AT','LLM_CONTEXT_RESERVE','LLM_COMPACTION_MODE','ENABLE_CONTEXT_COMPACTION'])delete process.env[k];
+for(const k of ['DT_CONFIG_DIR','DT_CACHE_DIR','DT_TOOL_PROFILE','LLM_CONTEXT_WINDOW','LLM_COMPACT_AT','LLM_CONTEXT_RESERVE','LLM_COMPACTION_MODE','ENABLE_CONTEXT_COMPACTION'])delete process.env[k];
 fs.writeFileSync(path.join(home,'config.json'),JSON.stringify({envs:{dev:{}},llm:{compactionMode:'auto',contextWindows:{wide:65536}}}));
 const W=require('../lib/webui');let server,base,broken=false,custom='',imports=[],models=[],separate=false,available=['small','wide'],denied=false,collision=false,alias=false,previousThreshold,contextTool;
 const settings={'chat.context_compaction.enable':false,'unrelated.value':'preserved'},presets=new Map();
@@ -21,7 +21,7 @@ test.before(async()=>{server=http.createServer(async(req,res)=>{let text='';for 
  });await new Promise(r=>server.listen(0,'127.0.0.1',r));base='http://127.0.0.1:'+server.address().port;});
 test.after(async()=>{await new Promise(r=>server.close(r));fs.rmSync(home,{recursive:true,force:true});});
 test('setup enables and verifies native compaction using only a partial config update',async()=>{
- const result=await W.setup({base,key:'fixture-admin',log:()=>{}});assert.equal(result.contextCompaction.enabled,true);assert.equal(settings['chat.context_compaction.token_threshold'],24576);assert.equal(settings['chat.context_compaction.token_cap'],49152);
+ const result=await W.setup({base,key:'fixture-admin',profile:'direct',log:()=>{}});assert.equal(result.contextCompaction.enabled,true);assert.equal(settings['chat.context_compaction.token_threshold'],24576);assert.equal(settings['chat.context_compaction.token_cap'],49152);
  assert.ok(Object.keys(imports[0]).every(k=>k.startsWith('chat.context_compaction.')||k.startsWith('chat.tool_search.')));assert.equal(settings['unrelated.value'],'preserved');assert.equal(settings['chat.tool_search.enable'],true);assert.equal(settings['chat.tool_search.defer_threshold'],0);
  assert.equal(models[0].params.compact_token_threshold,24576);assert.equal(models[1].params.compact_token_threshold,49152);assert.equal(models[0].params.temperature,0.2);assert.match(models[0].params.system,/^User instruction/);assert.equal(models[0].meta.custom,'kept');assert.deepEqual(models[0].access_control,{read:{group_ids:['team']}});
  assert.deepEqual(result.contextCompaction.alwaysLoaded,['find','result_read','tool_search','tool_describe','tool_execute','code','context_status','context_compact'],'32K windows defer specialized schemas too');
@@ -35,7 +35,7 @@ test('repeat setup raises stale thresholds, applies explicit thresholds, and kee
   previousThreshold=2000;
   const result=await W.setup({base,key:'fixture-admin',model:'small',log:()=>{}});
   assert.equal(models.at(-1).params.compact_token_threshold,24576);assert.equal(result.contextCompaction.thresholds[0].compactAt,24576);
-  const wide=await W.setup({base,key:'fixture-admin',model:'wide',log:()=>{}});assert.ok(wide.contextCompaction.alwaysLoaded.includes('pg_query'),'larger windows can retain the everyday set');
+  const wide=await W.setup({base,key:'fixture-admin',model:'wide',profile:'direct',log:()=>{}});assert.ok(wide.contextCompaction.alwaysLoaded.includes('pg_query'),'larger windows can retain the everyday set');
   fs.writeFileSync(file,JSON.stringify({envs:{dev:{}},llm:{compactAt:12000,compactionMode:'auto'}}));config.reload();previousThreshold=24576;
   await W.setup({base,key:'fixture-admin',model:'small',log:()=>{}});
   assert.equal(models.at(-1).params.compact_token_threshold,12000);assert.equal(models.at(-1).params.temperature,0.2);
@@ -63,7 +63,7 @@ test('different model access boundaries retain native per-chat summaries',async(
 test('one model selects a tool-free summary preset and keeps provider aliases',async()=>{
  const config=require('../lib/config'),file=path.join(home,'config.json'),original=fs.readFileSync(file,'utf8');fs.writeFileSync(file,JSON.stringify({envs:{dev:{}},llm:{contextWindows:{wide:8192}}}));config.reload();
  available=['wide'];alias=true;settings['chat.context_compaction.model']='';
- const result=await W.setup({base,key:'fixture-admin',model:'wide',log:()=>{}}),helper=presets.get(result.contextCompaction.summaryModel);
+ const result=await W.setup({base,key:'fixture-admin',model:'wide',profile:'direct',log:()=>{}}),helper=presets.get(result.contextCompaction.summaryModel);
  assert.equal(result.contextCompaction.summaryModel,result.contextCompaction.preparedSummaryModel);assert.equal(helper.base_model_id,'provider-base');assert.ok(helper.access_grants.some(g=>g.principal_id==='source-owner'));
  assert.deepEqual(result.contextCompaction.alwaysLoaded,['find','result_read','tool_search','tool_describe','tool_execute','code','context_status','context_compact']);
  alias=false;available=['small','wide'];fs.writeFileSync(file,original);config.reload();
@@ -107,7 +107,9 @@ test('Qwen profile keeps seven tools loaded and discovers the rest',async()=>{
  assert.equal(slim.length,7);
  assert.deepEqual(slim.map(s=>s.name).sort(),[...M.qwen].sort());
  assert.ok(M.pressure(slim,232000).windowPercent<1.2);
- const setup=await W.setup({base,key:'fixture-admin',model:'small',profile:'qwen',log:()=>{}});
+ const setup=await W.setup({base,key:'fixture-admin',model:'small',log:()=>{}});
+ assert.equal(setup.contextCompaction.toolBudget.initial.count,7);
+ assert.match(models.at(-1).params.system,/service_boundaries/);
  for(const name of M.qwen)assert.ok(setup.contextCompaction.alwaysLoaded.includes(name),name);
  assert.match(require('../lib/tool-profiles').instructions('qwen'),/service_boundaries/);
 });
