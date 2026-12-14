@@ -17,9 +17,174 @@
 .jsnap details{margin:8px 0}
 .jsnap summary{cursor:pointer}
 .jsnap .warn{background:var(--warn-bg);color:var(--warn);padding:10px}
+.jsnap .cl-method{margin:0;overflow-wrap:anywhere}
+.jsnap .cl-method>summary{padding:7px 8px 7px calc(8px + var(--level)*14px);background:var(--soft);border-block:1px solid var(--line);font-size:13px}
+.jsnap .cl-method>summary span{color:var(--muted);font-size:12px}
+.jsnap .cl-row{display:grid;grid-template-columns:52px 44px 44px 16px minmax(0,1fr);text-align:right;font:12px/21px ui-monospace,monospace;color:var(--muted)}
+.jsnap .cl-code.single .cl-row{grid-template-columns:52px 44px 16px minmax(0,1fr)}
+.jsnap .cl-row code{padding-left:calc(8px + var(--level)*14px);text-align:left;color:var(--fg);white-space:pre-wrap;tab-size:2;font:13px/21px ui-monospace,monospace}
+.jsnap .cl-row code,.jsnap .cl-note,.jsnap .cl-total{overflow-wrap:anywhere}
+.jsnap .cl-tag{font-weight:bold;font-size:11px;color:var(--accent)}
+.jsnap .cl-note{padding:4px 8px 6px 12px;border-left:3px solid var(--accent);font-size:13px}
+.jsnap .cl-note>code{display:block}
+.jsnap .cl-ref{margin:4px 0 4px 10%;max-width:90%;white-space:normal;overflow-wrap:anywhere;font-size:12px}
+.jsnap .cl-total{padding:6px;border-bottom:1px solid var(--line)}
+.jsnap #cl-view .effect{background:var(--accent-soft)}
+.jsnap #cl-view .plus{background:var(--add-bg);color:var(--add-fg)}
+.jsnap #cl-view .minus{background:var(--del-bg);color:var(--del-fg)}
+.jsnap #cl-view .hit{box-shadow:inset 0 0 0 2px var(--accent)}
+.jsnap #cl-options[hidden]{display:none}
+@media(max-width:600px){
+ .jsnap .cl-row{grid-template-columns:39px 33px 33px 10px minmax(0,1fr);font-size:10px}
+ .jsnap .cl-code.single .cl-row{grid-template-columns:39px 33px 10px minmax(0,1fr)}
+ .jsnap .cl-row code{padding-left:calc(4px + var(--level)*3px);font-size:11px}
+}
 </style>
 <div class="jsnap">
  <h1 data-title></h1>
+<style>
+.jsnap button.ef-column{padding:0;border:0;color:var(--accent);background:none;text-align:left;overflow-wrap:anywhere}
+.jsnap button.ef-column:hover,.jsnap button.ef-column[aria-expanded=true]{text-decoration:underline}
+.jsnap .ef-focus{padding:12px;background:var(--panel);border-bottom:1px solid var(--line)}
+.jsnap .ef-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin:0 0 12px}
+.jsnap .ef-head input{margin:4px 0 4px auto;padding:7px 10px;width:230px;font-size:13px;border:1px solid var(--line);background:var(--panel);color:var(--fg);border-radius:5px}
+.jsnap .ef-head button{background:none;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--muted);font-weight:600;padding:11px 3px}
+.jsnap .ef-head button[aria-pressed=true]{background:none;color:var(--accent);border-color:var(--accent)}
+.jsnap .ef-head button:hover,.jsnap .ef-group summary:hover{background:var(--hover);color:var(--accent)}
+.jsnap .ef-head :focus-visible,.jsnap summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.jsnap .ef-group{margin:20px 0 26px;line-height:1.45}
+.jsnap .ef-title{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin-bottom:8px}
+.jsnap .ef-title h2{font:600 16px/1.3 ui-monospace,monospace;margin:0}
+.jsnap .ef-title b{font-size:12px;color:var(--accent)}
+.jsnap .ef-title small{font-size:12px;color:var(--muted)}
+.jsnap .ef-row{display:grid;grid-template-columns: minmax(110px,1.1fr) repeat(2,minmax(0,2fr)) minmax(85px,1fr);align-items:baseline;gap:12px;padding:8px 10px;border-bottom:1px solid var(--line)}
+.jsnap .ef-row code{font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap}
+.jsnap .ef-row .prior{color:var(--del-fg)}
+.jsnap .ef-row .next{color:var(--add-fg);font-weight:600}
+.jsnap .ef-row small{color:var(--muted);font-size:12px}
+.jsnap .ef-row .observed{color:var(--accent);font-weight:600}
+.jsnap .ef-row .possible{color:var(--warn)}
+.jsnap .ef-row .added{color:var(--add-fg)}.jsnap .ef-row .removed{color:var(--del-fg)}
+.jsnap .ef-label{background:var(--soft);font-size:12px;font-weight:600;padding-block:5px}
+.jsnap .ef-group summary{color:var(--accent);padding:3px}
+.jsnap .ef-group .pair{margin:10px 0 15px}
+.jsnap .ef-group .pair pre{background:var(--soft);padding:8px}
+.jsnap .ef-group .pair b{display:block;margin:6px 0}
+.jsnap .ef-group .pair a{font-size:12px}
+.jsnap .ef-group details{margin:3px 0}
+.jsnap .ef-group details details{margin-left:10px}
+.jsnap .ef-group .ef-case{color:var(--muted);font-size:12px;font-weight:400;display:block}
+.jsnap #ef-summary{font-size:13px}
+.jsnap #ef-summary b{font-size:15px}
+.jsnap #ef-summary span{margin-left:8px}
+.jsnap #ef-source>summary{font-weight:600;border-top:1px solid var(--line);padding:12px 0}
+.jsnap #ef-source.single>summary{display:none}
+@media(max-width:650px){
+ .jsnap .ef-head{gap:6px}.jsnap .ef-head input{width:100%;margin-bottom:10px}
+ .jsnap .ef-row{grid-template-columns:1fr 1fr;gap:5px 12px;padding:9px 0}
+ .jsnap .ef-row small{grid-column:2;grid-row:1;text-align:right}
+ .jsnap .ef-label{display:none}
+ .jsnap .ef-row code:before{display:block;color:var(--muted);font:11px/1.6 system-ui}
+ .jsnap .ef-row .prior:before{content:'Before'}.jsnap .ef-row .next:before{content:'After'}
+ .jsnap #ef-summary span{display:block;margin:5px 0}
+}
+</style>
+<div id="ef-overview" hidden>
+<style>
+.jsnap #ff-branches{border-bottom:1px solid var(--line);padding-bottom:10px}
+.jsnap #ff-branches:empty{display:none}
+.jsnap #ff-branches button{max-width:100%;overflow-wrap:anywhere;white-space:normal;text-align:left}
+.jsnap #ff-branch-info:not(:empty){margin:8px 0 15px}
+.jsnap .ff-lane.neutral{background:var(--soft);color:var(--fg)}
+.jsnap .ft-neutral code{color:inherit}
+.jsnap .lit-controls{margin-top:8px}
+.jsnap .lit-controls button{font-size:12px;padding:4px 8px}
+.jsnap .lit summary{color:var(--accent);font-size:12px}
+.jsnap .lit .pair{margin:8px 0}
+.jsnap .lit section{min-width:0;padding:10px;background:var(--soft);font-size:12px}
+.jsnap .lit pre{padding:7px;background:var(--panel);white-space:pre-wrap;overflow-wrap:anywhere}
+.jsnap .lit-value{padding:7px 0;border-top:1px solid var(--line)}
+.jsnap .lit-value b{display:block}
+.jsnap .ft-outline .lit{display:none}
+.jsnap .ff-group{margin:22px 0 30px}
+.jsnap .ff-group .ef-title button:first-of-type{margin-left:auto}
+.jsnap .ff-entry{border-top:1px solid var(--line);padding:10px 0}
+.jsnap .ff-origin{color:var(--muted);font-size:12px;margin:0 0 5px}
+.jsnap .ff-origin b{color:var(--fg);margin-right:8px}
+.jsnap .ff-lane{display:grid;grid-template-columns:68px minmax(0,1fr);align-items:baseline;gap:6px;line-height:1.55;padding:6px 9px;margin:2px 0}
+.jsnap .ff-lane>div{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;min-width:0}
+.jsnap .ff-lane>div>*{max-width:100%;min-width:0}
+.jsnap .ff-lane.before{background:var(--del-bg);color:var(--del-fg)}
+.jsnap .ff-lane.after{background:var(--add-bg);color:var(--add-fg)}
+.jsnap .ff-lane a{color:inherit;text-decoration:underline;text-underline-offset:3px}
+.jsnap .ff-lane code{font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap}
+.jsnap .ff-side{font-size:12px;font-weight:600}
+.jsnap #ff-filter{margin-left:auto;font-size:13px}
+.jsnap #ff-filter input{vertical-align:middle}
+@media(max-width:650px){.jsnap .ff-group .ef-title button:first-of-type{margin-left:0}.jsnap .ff-lane{grid-template-columns:48px minmax(0,1fr);padding:6px}.jsnap #ff-filter{margin-left:0}}
+.jsnap .ft-controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:6px 0}
+.jsnap .ft-controls button{transition:none;font-size:13px;font-weight:550;padding:6px 10px}
+.jsnap #ft-options{margin-left:auto;display:flex;flex-wrap:wrap;gap:6px}
+.jsnap #ft-options[hidden]{display:none}
+.jsnap .ft-controls button:hover,.jsnap .ft-method>summary:hover{background:var(--accent-soft);color:var(--accent)}
+.jsnap #ft-tree{--step:22px;margin:12px 0 24px;line-height:1.55}
+.jsnap #ft-tree details{margin:0;min-width:0}
+.jsnap #ft-tree>details{border-top:1px solid var(--line);padding:5px 0}
+.jsnap .ft-method>summary{padding:5px 4px;line-height:1.65}
+.jsnap .ft-method>summary::marker{color:var(--accent)}
+.jsnap .ft-method>summary code{color:var(--fg);font-weight:650;font-size:13px}
+.jsnap .ft-method>summary b{color:var(--accent);margin-right:8px}
+.jsnap .ft-method>summary a,.jsnap .ft-method>summary span,.jsnap .ft-method small{font-size:12px;color:var(--muted)}
+.jsnap .ft-method>summary .ft-count{float:right;padding-left:6px}
+.jsnap .ft-method>summary .ft-repo{margin-left:6px;color:var(--accent)}
+.jsnap .ft-body{border-left:1px solid color-mix(in srgb,var(--accent) 32%,var(--line));margin-left:8px;padding-left:var(--step)}
+.jsnap .ft-body>details,.jsnap .ft-leaf,.jsnap .ft-change{position:relative}
+.jsnap .ft-body>details:before,.jsnap .ft-leaf:before,.jsnap .ft-change:before{content:"";position:absolute;left:calc(-1 * var(--step));width:calc(var(--step) - 3px);border-top:1px solid var(--line);top:15px}
+.jsnap .ft-deep>.ft-body{--step:5px;margin-left:1px}
+.jsnap .ft-line{display:grid;grid-template-columns:46px minmax(0,1fr);background:var(--soft);margin:1px 0;padding:3px 6px}
+.jsnap .ft-line code{white-space:pre-wrap;font:13px/1.6 ui-monospace,monospace}
+.jsnap .ft-line>:first-child{font-size:12px;color:inherit;opacity:.85}
+.jsnap .ft-line.plus{background:var(--add-bg);color:var(--add-fg)}
+.jsnap .ft-line.minus{background:var(--del-bg);color:var(--del-fg)}
+.jsnap .ft-change{padding:4px 0}
+.jsnap .ft-leaf{padding:4px 0 10px}
+.jsnap button.ft-destination,.jsnap button.ft-open{background:none;color:var(--accent);border:0;font:600 13px/1.5 system-ui;padding:2px 0;text-align:left;overflow-wrap:anywhere;max-width:100%}
+.jsnap button.ft-destination:hover,.jsnap button.ft-open:hover{text-decoration:underline}
+.jsnap .ft-effect{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.jsnap .ft-delta{font-size:13px;margin:3px 0}
+.jsnap .ft-delta b{font-weight:550;margin-right:6px}
+.jsnap .ft-delta code{font-size:13px;color:var(--del-fg)}
+.jsnap .ft-delta code+code{color:var(--add-fg);font-weight:600}
+.jsnap .ft-replay{color:var(--muted);font-size:12px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.jsnap .ft-outline .ft-line,.jsnap .ft-outline .ft-change,.jsnap .ft-outline .ft-delta,.jsnap .ft-outline .ft-replay{display:none}
+.jsnap .ft-outline .ft-leaf{padding:1px 0}
+.jsnap .ef-group:focus{outline:2px solid var(--accent);outline-offset:3px}
+@media(max-width:650px){
+ .jsnap #ft-tree{--step:9px}.jsnap .ft-body{margin-left:3px}
+ .jsnap .ft-deep>.ft-body{--step:2px;margin-left:0}
+ .jsnap #ft-options{margin-left:0}
+ .jsnap .ft-line{grid-template-columns:34px minmax(0,1fr);padding:3px}
+ .jsnap .ft-method>summary .ft-count{display:none}
+}
+</style>
+<div class="ft-controls" id="ff-branches" aria-label="Snapshot selection"></div>
+<div id="ff-branch-info" class="key"></div>
+<div class="ft-controls">
+ <button id="ft-methods">Call tree</button><button id="ft-fields">By destination</button><button id="ft-final">Final data flows</button><button id="ft-listing">Code listing</button>
+ <label id="ff-filter" hidden><input type="checkbox" id="ff-only"> Observed only</label>
+ <div id="ft-options"><button id="ft-outline">Methods only</button><button id="ft-fold">Collapse all</button><button id="ft-unfold">Expand all</button></div>
+</div>
+ <div class="lit-controls"><button id="lit-expand">Expand values</button> <button id="lit-collapse">Collapse values</button></div>
+ <div id="ef-head" class="ef-head"><input id="ef-search" type="search" aria-label="Search destinations, fields, SQL and methods" placeholder="Find a field, query or topic"></div>
+ <div id="ef-summary" aria-live="polite"></div>
+ <div id="ef-notice"></div>
+ <div id="ft-tree"></div>
+ <div id="ef-list"></div>
+ <div id="ff-list" hidden></div>
+ <div id="cl-options" class="ft-controls" hidden><button id="cl-fold">Collapse all</button><button id="cl-expand">Expand all</button><button id="cl-next">Next match</button><button id="cl-end">Jump to outputs</button></div>
+ <div id="cl-view" hidden></div>
+</div>
+<details id="ef-source"><summary>Explore call paths, source changes and snapshot details</summary>
  <div id="snap-cards" class="pair"></div>
  <div id="snap-limits"></div>
  <div id="snap-paths" class="stats"></div>
@@ -58,6 +223,7 @@
 <div id="snap-chart" class="tracks"></div>
 <div id="snap-inspector"></div>
  <h2>Source records</h2><div id="snap-items"></div>
+</details>
  <div id="snap-more"></div>
 </div>
 <script>
@@ -114,6 +280,316 @@
  if(pair){
    $('snap-observed').innerHTML=signals?'<details open><summary><b>Observed effects</b> · '+signals.cases+' replay cases · '+signals.total+' differing events'+(signals.limited?' · preview limited':'')+'</summary><p class="key">Generated HEAD and workspace runs · paired by case, destination and event position. Empty means the probe saw zero events.</p>'+signals.events.map(e=>'<details><summary>'+E(e.id+' · '+e.key+' · '+e.beforeCount+' → '+e.afterCount+' · event '+e.index)+'</summary>'+fields(e.before,e.after)+'</details>').join('')+'</details>':'<div class="key">No matching replay. Database rows, serialized messages and HTTP requests are unverified.</div>';
  }
+ function overview(){
+   if(!window.DTEffects){$('ef-source').open=true;$('ef-source').className='single';return;}
+   const combined=[...d.rows,...d.impacted||[]],sides=['before','after'];
+   let groups=window.DTEffects,source=combined,single=!pair;
+   $('ef-overview').hidden=false;
+   $('ef-notice').innerHTML=limits.length?'<p class="warn">'+limits.map(v=>E(v)).join('<br>')+'</p>':'';
+   const head=$('ef-head'),search=$('ef-search');
+   const tree=$('ft-tree'),list=$('ef-list'),final=$('ff-list'),listing=$('cl-view');
+   let selectedVersion=-1,match=0;
+   let filter='All',mode=groups.some(g=>g.refs.length)?'methods':'fields',outline=false;
+   const modes=['methods','fields','final','listing'];
+   for(const action of ['expand','collapse'])$('lit-'+action).onclick=()=>{
+     const panel=mode==='methods'?tree:mode==='fields'?list:mode==='listing'?listing:final;
+     if(mode==='methods'&&outline&&action==='expand')$('ft-outline').click();
+     for(const item of panel.querySelectorAll('details.lit')){
+       item.open=action==='expand';
+       if(item.open)for(let p=item.parentElement;p&&p!==panel;p=p.parentElement)if(p.tagName==='DETAILS')p.open=true;
+     }
+   };
+   for(const name of modes)$('ft-'+name).onclick=()=>{mode=name;show()};
+   $('ff-only').onchange=show;
+   $('ff-only').disabled=!signals;
+   $('ft-outline').onclick=()=>{
+     outline=!outline;tree.classList.toggle('ft-outline',outline);
+     $('ft-outline').textContent=outline?'Show excerpts':'Methods only';
+   };
+   for(const action of ['fold','unfold'])$('ft-'+action).onclick=()=>{
+     for(const branch of tree.querySelectorAll('details'))branch.open=action==='unfold';
+   };
+   function toDestination(event){
+     const button=event.target.closest('[data-destination]');
+     if(!button)return;
+     mode='fields';show();
+     const block=list.querySelector('[data-group="'+button.dataset.destination+'"]');
+     block.tabIndex=-1;block.focus({preventScroll:true});block.scrollIntoView({block:'start'});
+   };
+   tree.onclick=toDestination;
+   const titles=d.snapshots.map(s=>s.workspace?'work/'+s.workspace:s.branch||s.sha.slice(0,10));
+   function selectVersion(i){
+     selectedVersion=i;
+     single=!pair||i!==-1;
+     const branch=window.DTVersions?.[i],saved=d.versions?.[i],snap=d.snapshots[i<0?0:i];
+     groups=branch?.groups||window.DTEffects;
+     source=saved?.rows||branch?.rows||combined;
+     const info=$('ff-branch-info');
+     info.textContent='';
+     if(single){
+       const inventory=saved||d;
+       const replay={service:snap.service||d.replay?.service,branch:snap.analysis};
+       info.textContent=[snap.repo,titles[i<0?0:i],snap.sha?.slice(0,12),'source '+snap.sourceDigest.slice(0,10),
+         branch?.partial?'Only sites saved in this older comparison':source.length+' of '+inventory.total+' boundaries',
+         inventory.pathsLimited?'Caller preview limited':''].filter(Boolean).join(' · ');
+       if(branch?.partial||inventory.nextOffset!=null){
+         const more=document.createElement('pre');
+         more.textContent='joern_service('+JSON.stringify({...replay,...(!branch?.partial?{offset:inventory.nextOffset}:{})})+')';
+         info.append(more);
+       }
+     }
+     $('ef-source').hidden=$('snap-more').hidden=pair&&single;
+     const notes=pair&&single?[...(snap.warnings||[]),...(snap.truncated?['Projection truncated']:[])]:limits;
+     $('ef-notice').innerHTML=notes.length?'<p class="warn">'+notes.map(v=>E(v)).join('<br>')+'</p>':'';
+     for(const b of $('ff-branches').querySelectorAll('button'))b.setAttribute('aria-pressed',Number(b.dataset.version)===i);
+     for(const panel of [tree,list,final,listing])panel.replaceChildren();
+     search.value='';filter='All';$('ff-only').checked=false;
+     show();
+   }
+   if(pair)for(const i of [0,1,-1]){
+     const b=document.createElement('button');
+     b.dataset.version=i;
+     b.textContent=i<0?'Diff':(i?'After · ':'Before · ')+titles[i];
+     b.onclick=()=>selectVersion(i);
+     $('ff-branches').append(b);
+   }
+   const entry=v=>v?.frames?.find(f=>f.entry)?.entry;
+   const route=v=>{const b=entry(v);return b&&[b.method,b.path||b.topic||b.pattern].filter(Boolean).join(' ');};
+   function literalDetails(r){
+     const panes=(single?['after']:sides).map(side=>{
+       const v=r[side];
+       if(!v)return '<section class="key">No corresponding call</section>';
+       const bindings=Object.entries(v.inputs||{}).map(([k,value])=>{
+         const name=v.paramNames?.[Number(k.match(/^Argument (\d+)$/)?.[1])-1];
+         if(k==='Statement'&&v.sql&&value?.startsWith('"'))return '';
+         const source=v.sources?.[value];
+         return '<div class="lit-value"><b>'+E(name?':'+name+' · '+k:k)+'</b><code>'+E(value)+'</code>'+
+           (source?.expression?' ← <code>'+E(source.expression)+'</code><br>'+link(source):'')+'</div>';
+       }).join('');
+       const writes=(v.writes||[]).map(w=>'<div class="lit-value"><b>'+E(w.receiver+'.'+w.field)+
+         (w.columnName?' → '+E(w.columnName):' · Java field')+'</b><pre>'+E(w.code)+'</pre>'+link(w)+
+         (w.source?'<pre>'+E(w.value+' = '+w.source.expression)+'</pre>'+link(w.source):'')+
+         (w.declaration?'<br>Field · '+link(w.declaration):'')+'</div>').join('');
+       return '<section><b>'+E(single?titles[Math.max(0,selectedVersion)]:titles[side==='before'?0:1])+'</b><br>'+link(v)+
+         (v.code?'<pre>'+E(v.code)+'</pre>':'')+
+         (v.sql?'<b>'+E(v.queryKind||'SQL')+'</b><pre>'+E(v.sql)+'</pre>':'')+
+         (v.declaration?'Declaration · '+link(v.declaration)+'<br>':'')+
+         (v.sqlSource?'SQL constant · '+link(v.sqlSource)+'<br>':'')+bindings+
+         (writes?'<p class="key">Candidate assignments in source order. Execution and persistence are unverified.</p>'+writes:'')+
+         (v.incompleteWrites?'<p>Assignment preview limited.</p>':'')+'</section>';
+     });
+     return '<details class="lit"><summary>SQL, fields and argument values</summary><div class="pair">'+panes.join('')+'</div></details>';
+   }
+   function fieldView(g,column){
+     const panes=sides.map((side,i)=>{
+       const sql=g.queries.filter(q=>q.side===side&&q.columns.includes(column));
+       const items=sql.map(q=>{
+         const row=q.related!=null?d.sqlContext[q.related]:source[q.index];
+         const v=row[side];
+         return '<p><b>'+E(q.op.toUpperCase()+(q.writes.includes(column)?' · writes '+column:' · mentions '+column))+'</b>'+
+           E(row.handler||'')+'<br>'+link(v.declaration||v)+'</p><pre>'+E(v.sql||row.sql)+'</pre>'+
+           (q.functions.length?'<p>Functions in statement · '+E(q.functions.join(', '))+'</p>':'');
+       });
+       return '<section class="'+side+'"><b>'+E(titles[i])+' · '+sql.length+' sites</b>'+ (items.join('<hr>')||'No SQL reference retained for this field.')+'</section>';
+     });
+     return '<b>'+E(g.target+'.'+column)+'</b><div class="pair">'+panes.join('')+'</div><p class="key">References in retained SQL for this table. Calls inside database functions and triggers require separate evidence.</p>';
+   }
+   function evidence(g){
+     const rows=g.refs.map(i=>source[i]);
+     const refs=rows.map(r=>'<div class="pair">'+sides.map(side=>{
+       const v=r[side];
+       if(!v)return '<div class="key">No corresponding site</div>';
+       const frames=v.frames||[];
+       return '<section class="'+side+'"><div class="key">'+E(side==='before'?titles[0]:titles[1])+'</div><b>'+E(r.handler||v.type)+'</b>'+link(v)+
+         (v.declaration?'<br>Declaration · '+link(v.declaration):'')+
+         (v.sql?'<pre>'+E(v.sql)+'</pre>':'')+(v.code?'<pre>'+E(v.code)+'</pre>':'')+
+         Object.entries(v.sources||{}).map(([k,s])=>'<pre>'+E(k+' = '+s.expression)+'</pre>'+link(s)).join('')+
+         frames.map(f=>'<p>'+E(f.name||'')+'<br>'+link(f)+(f.site?.guard||f.site?.code?'<pre>'+E(f.site.guard||f.site.code)+'</pre>'+link(f.site):'')+'</p>').join('')+'</section>';
+     }).join('')+'</div>').join('');
+     const related=g.related.map(i=>{
+       const v=d.sqlContext[i];
+       return '<b>'+E(v.handler)+'</b><pre>'+E(v.sql)+'</pre>Before · '+link(v.before)+'<br>After · '+link(v.after);
+     }).join('<hr>');
+     const paths=sides.map(side=>{
+       const v=g[side];return '<section class="'+side+'"><b>'+E(titles[side])+'</b>'+
+         (v.functions.length?'<div>SQL functions</div><pre>'+E(v.functions.join(', '))+'</pre>':'')+
+         (v.handlers.length?'<div>Java methods</div><pre>'+E(v.handlers.join('\n'))+'</pre>':'')+'</section>';
+     }).join('');
+     const events=g.events.map(i=>signals.events[i]).map(e=>'<details><summary>'+E(e.id+' · event '+e.index+' · '+e.beforeCount+' → '+e.afterCount)+'</summary>'+fields(e.before,e.after)+'</details>').join('');
+     return rows.map(literalDetails).join('')+(refs?'<details><summary>'+(g.kind==='Postgres'?'SQL, functions and call paths':g.kind==='Kafka'?'Messages and call paths':'Requests and call paths')+' · '+rows.length+' '+(rows.length===1?'site':'sites')+'</summary><div class="pair">'+paths+'</div>'+refs+'</details>':'')+
+       (related?'<details><summary>Unchanged SQL mentioning these columns · '+g.related.length+'</summary>'+related+'</details>':'')+
+       (events?'<details><summary>Replay events · '+g.events.length+'</summary><p class="key">Matched by case, destination and position. A destination can have several call sites.</p>'+events+'</details>':'');
+   }
+   function standalone(g){
+     return '<div class="ef-group" data-group="'+groups.indexOf(g)+'"><div class="ef-title"><b>'+E(g.kind)+'</b><h2>'+E(g.target)+'</h2><button class="ft-open" data-tree="'+groups.indexOf(g)+'">View in tree</button></div>'+
+       g.refs.map(index=>{
+         const r=source[index],v=r.after;
+         const lines=g.lines.filter(l=>l.index===index&&l.b!=null&&l.field!=='Call');
+         return '<section><b>'+E([route(v),r.handler].filter(Boolean).join(' → '))+'</b><br>'+link(v)+
+           (v.declaration?'<br>Declaration · '+link(v.declaration):'')+
+           [v.sql,v.code].filter(Boolean).map(s=>'<pre>'+E(s)+'</pre>').join('')+
+           literalDetails(r)+lines.map(l=>'<div class="ft-delta ft-neutral"><b>'+E(l.field)+'</b><code>'+E(l.b)+'</code></div>').join('')+'</section>';
+       }).join('<hr>')+'</div>';
+   }
+   function block(g){
+     const routes=[...new Set(g.refs.flatMap(i=>sides.map(side=>route(source[i][side]))).filter(Boolean))];
+     const back=g.refs.length?'<button class="ft-open" data-tree="'+groups.indexOf(g)+'">View in tree</button>':'';
+     const title='<div class="ef-title"><b>'+E(g.kind)+'</b><h2>'+E(g.target)+'</h2><small>'+E(routes.join(' · '))+'</small>'+back+'</div>';
+     const label='<div class="ef-row ef-label"><span>Field or rule</span><span>Before</span><span>After</span><span>Evidence</span></div>';
+     const value=(v,css)=>'<code class="'+css+'">'+(v==null?'<span class="key">—</span>':E(String(v)))+'</code>';
+     const field=l=>l.column?'<button class="ef-column" data-column="'+E(l.column)+'" aria-expanded="false" title="Compare SQL references">'+E(l.field)+' ▸</button>':E(l.field);
+     const renderLine=l=>'<div class="ef-row"><strong>'+field(l)+'</strong>'+value(l.a,'prior')+value(l.b,'next')+'<small class="'+E(l.level.toLowerCase())+'">'+E(l.level)+(l.context?'<span class="ef-case">'+E(l.context)+'</span>':'')+'</small></div>';
+     const q=search.value.trim().toLowerCase();
+     const hit=l=>[l.a,l.b,l.field,l.context].some(v=>String(v??'').toLowerCase().includes(q));
+     const lines=q?[...g.lines].sort((a,b)=>Number(hit(b))-Number(hit(a))):g.lines;
+     return '<div class="ef-group" data-group="'+groups.indexOf(g)+'">'+title+label+lines.slice(0,6).map(renderLine).join('')+(lines.length>6?'<details><summary>Show '+(lines.length-6)+' more differences</summary>'+lines.slice(6).map(renderLine).join('')+'</details>':'')+'<div class="ef-focus" hidden></div>'+evidence(g)+'</div>';
+   }
+   function finalView(visible,q){
+     const only=$('ff-only').checked;
+     const html=[];
+     let observed=0,staticCount=0;
+     const arrow='<span class="ff-arrow" aria-hidden="true">→</span>';
+     for(const g of visible){
+       const groupIndex=groups.indexOf(g);
+       const match=[g.kind,g.target].join(' ').toLowerCase().includes(q);
+       const flows=g.flows.filter(f=>(!only||f.event!=null)&&(match||JSON.stringify([f,source[f.index]?.handler]).toLowerCase().includes(q)));
+       if(!flows.length)continue;
+       function lane(f,side){
+         const steps=f[side],v=source[f.index]?.[side],before=side==='before';
+         const label='<span class="ff-side" title="'+E(titles[before?0:1])+'">'+(before?'Before':'After')+'</span>';
+         const end='<strong>'+E(f.field)+'</strong>';
+         let content;
+         if(f.event!=null){
+           content=end+arrow+(steps===undefined?'<span class="key">Absent</span>':'<code>'+E(steps)+'</code>');
+         }else if(!steps)content='<span class="key">No corresponding output</span>';
+         else{
+           content=steps.map(s=>{
+             const write=s.write&&v?.writes?.find(w=>w.field===s.write);
+             const loc=write?(s.kind==='Assignment'?write.source:write):s.variable?v?.sources?.[s.variable]:v;
+             const url=loc&&DTSourceFlow.links(loc,META)[0]?.[1];
+             const code='<code>'+E(s.value)+'</code>';
+             const title=loc?s.kind+' · '+loc.file+':'+loc.line:s.kind;
+             return url?'<a href="'+E(url)+'" target="_blank" rel="noopener noreferrer" title="'+E(title)+'">'+code+'</a>':'<span title="'+E(title)+'">'+code+'</span>';
+           }).join(arrow)+arrow+end;
+         }
+         return '<div class="ff-lane '+(single?'neutral':side)+'">'+(single?'<span class="ff-side">Flow</span>':label)+'<div>'+content+'</div></div>';
+       }
+       const shown=new Set();
+       const entries=flows.map(f=>{
+         const replay=f.event!=null;
+         if(replay)observed++;else staticCount++;
+         const r=source[f.index],v=r?.after||r?.before;
+         const handler=r?.handler?.split(':')[0].split('.').slice(-2).join('.');
+         const context=replay?f.context:[route(v),handler].filter(Boolean).join(' → ');
+         const literals=!replay&&!shown.has(f.index)?literalDetails(r):'';
+         shown.add(f.index);
+         const status=v?.writes?.length?'Entity candidate':single?'Source':replay?'Observed':!f.before?'Added in code':!f.after?'Removed in code':'Source change';
+         return '<div class="ff-entry"><div class="ff-origin"><b>'+status+'</b> '+E(context||'')+'</div>'+(single?'':lane(f,'before'))+lane(f,'after')+literals+'</div>';
+       });
+       const actions='<button class="ft-open" data-destination="'+groupIndex+'">Inspect destination</button>'+(g.refs.length?'<button class="ft-open" data-tree="'+groupIndex+'">View in tree</button>':'');
+       html.push('<div class="ff-group"><div class="ef-title"><b>'+E(g.kind)+'</b><h2>'+E(g.target)+'</h2>'+actions+'</div>'+entries.slice(0,8).join('')+(entries.length>8?'<details><summary>Show '+(entries.length-8)+' more changes</summary>'+entries.slice(8).join('')+'</details>':'')+'</div>');
+     }
+     $('ef-summary').innerHTML='<b>'+observed+' observed · '+staticCount+' in code</b><span class="key">'+(signals?'Replay values belong to the destination. Source expressions show possible inputs.':'No matching replay. Showing source expressions only.')+(signals?.limited?' Replay preview limited.':'')+(d.offset||d.nextOffset!=null?' Current page only.':'')+'</span>';
+     if(single)$('ef-summary').textContent=staticCount+' output flows · static source expressions';
+     final.innerHTML=html.join('')||'<p>'+(only?'No matching observed output changes.':q?'No matching final outputs.':single?'No retained output expressions for this selection.':'No changed output expressions or observed values in this selection. Check the call tree for changed conditions and unresolved bindings.')+'</p>';
+   }
+   function jump(el){
+     if(!el)return;
+     for(let p=el;p&&p!==listing;p=p.parentElement)if(p.tagName==='DETAILS')p.open=true;
+     el.tabIndex=-1;el.focus({preventScroll:true});el.scrollIntoView({block:'center'});
+   }
+   listing.onclick=e=>{const b=e.target.closest('[data-jump]');if(b)jump($(b.dataset.jump))};
+   $('cl-end').onclick=()=>jump($('cl-outputs'));
+   $('cl-next').onclick=()=>{const hits=listing.querySelectorAll('.hit');jump(hits[match++%hits.length])};
+   for(const action of ['fold','expand'])$('cl-'+action).onclick=()=>{
+     for(const m of listing.querySelectorAll('.cl-method'))m.open=action==='expand';
+   };
+   function branchModel(i){
+     const branch=window.DTVersions?.[i],inventory=pair?d.versions?.[i]:d;
+     const m=DTListing.model(d.listings?.[i],inventory?.rows||branch?.rows||[],pair?branch.groups:window.DTEffects);
+     if(inventory?.nextOffset!=null||inventory?.offset||branch?.partial)m.limited=true;
+     return m;
+   }
+   function show(){
+     const byMethod=mode==='methods',isFinal=mode==='final';
+     for(const name of modes)$('ft-'+name).setAttribute('aria-pressed',mode===name);
+     $('ff-filter').hidden=single||!isFinal;final.hidden=!isFinal;
+     $('ft-options').hidden=tree.hidden=!byMethod;
+     list.hidden=mode!=='fields';
+     $('cl-options').hidden=listing.hidden=mode!=='listing';
+     if(!listing.hidden){
+       for(const b of head.querySelectorAll('button'))b.hidden=true;
+       if(!listing.childElementCount)listing.innerHTML=DTListing.render({
+         before:single?null:branchModel(0),after:branchModel(single?Math.max(0,selectedVersion):1),
+         escape:E,diffLines:dt.diffLines,links:DTSourceFlow.links,meta:META,literals:literalDetails
+       });
+       const q=search.value.trim().toLowerCase();
+       let count=0;match=0;
+       for(const row of listing.querySelectorAll('.cl-row,.cl-note,.cl-total,.cl-method>summary')){
+         if(row.classList.toggle('hit',!!q&&row.textContent.toLowerCase().includes(q)))count++;
+       }
+       $('cl-next').disabled=!count;
+       $('ef-summary').textContent=(single?titles[Math.max(0,selectedVersion)]:'− '+titles[0]+'   + '+titles[1])+(q?' · '+count+' matches':'');
+       return;
+     }
+     const subset=isFinal?groups.filter(g=>g.flows.some(f=>!$('ff-only').checked||f.event!=null)):groups;
+     for(const button of head.querySelectorAll('button')){
+       const kind=button.dataset.kind,n=subset.filter(g=>kind==='All'||g.kind===kind).length;
+       button.textContent=kind+' '+n;button.hidden=!n&&kind!=='All'&&kind!==filter;
+       button.setAttribute('aria-pressed',kind===filter);
+     }
+     const q=search.value.trim().toLowerCase();
+     if(isFinal)return finalView(subset.filter(g=>filter==='All'||g.kind===filter),q);
+     const found=groups.filter(g=>(filter==='All'||g.kind===filter)&&(!q||JSON.stringify([g,g.refs.map(i=>source[i]),g.related.map(i=>d.sqlContext[i])]).toLowerCase().includes(q)));
+     $('ef-summary').innerHTML='<b>'+found.length+' '+(found.length===1?'destination':'destinations')+'</b><span class="key">'+
+       (signals?'Replay · '+signals.cases+' cases · '+signals.total+' differing events'+(signals.limited?' · limited preview':''):'Source comparison only. No matching replay.')+
+       (d.nextOffset!=null||d.offset?' · Current page only':'')+'</span>';
+     const empty='<p>'+(groups.length?'No matches. Clear the search or select All.':'No Postgres, Kafka or REST effects identified on this page. Inspect source changes below.')+'</p>';
+     if(single)$('ef-summary').textContent=found.length+' destinations · static source paths';
+     if(byMethod&&single){
+       tree.innerHTML=found.length?DTSemanticTree.render(found,source,groups,E,META,true,literalDetails):'<p>No matching outbound paths.</p>';
+     }else if(byMethod){
+       tree.innerHTML=found.length?'<p class="key">Static call paths · − '+E(titles[0])+' &nbsp; + '+E(titles[1])+' · Conditions may affect the calls below.</p>'+DTSemanticTree.render(found,source,groups,E,META,false,literalDetails):empty;
+     }else list.innerHTML=found.map(single?standalone:block).join('')||empty;
+   }
+   for(const kind of ['All','Postgres','Kafka','REST']){
+     const count=groups.filter(g=>kind==='All'||g.kind===kind).length;
+
+     const b=document.createElement('button');b.dataset.kind=kind;b.textContent=kind+' '+count;b.onclick=()=>{filter=kind;show()};head.insertBefore(b,search);
+   }
+   final.onclick=list.onclick=event=>{
+     if(event.target.closest('[data-destination]'))return toDestination(event);
+     const back=event.target.closest('[data-tree]');
+     if(back){
+       mode='methods';show();
+       const target=tree.querySelector('[data-destination="'+back.dataset.tree+'"]');
+       if(target){
+         for(let p=target.parentElement;p&&p!==tree;p=p.parentElement)if(p.tagName==='DETAILS')p.open=true;
+         target.focus({preventScroll:true});target.scrollIntoView({block:'center'});
+       }
+       return;
+     }
+     const button=event.target.closest('.ef-column');
+     if(!button)return;
+     const group=button.closest('.ef-group'),focus=group.querySelector('.ef-focus');
+     const close=button.getAttribute('aria-expanded')==='true';
+     for(const b of group.querySelectorAll('.ef-column'))b.setAttribute('aria-expanded','false');
+     button.setAttribute('aria-expanded',!close);
+     focus.hidden=close;
+     if(!close){
+       focus.innerHTML=fieldView(groups[Number(group.dataset.group)],button.dataset.column);
+       button.closest('.ef-row').after(focus);
+     }
+   };
+   function openSelection(){
+     const parts=location.hash.match(/^#(before|after|diff)(?:\/(flows|tree|destinations|listing))?$/);
+     if(parts?.[2])mode={flows:'final',tree:'methods',destinations:'fields',listing:'listing'}[parts[2]];
+     selectVersion(pair&&parts?{before:0,after:1,diff:-1}[parts[1]]:-1);
+   }
+   search.oninput=show;openSelection();
+   window.addEventListener('hashchange',openSelection);
+ }
+ overview();
  const current=r=>r.after||r.before;
  const family=r=>({'db':'Database',kafka:'Kafka',http:'HTTP'})[current(r).type?.split('-')[0]]||'Code';
  const marks={changed:'∆',added:'+',removed:'−',potential:'?',detected:'•'};

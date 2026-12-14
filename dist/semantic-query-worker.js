@@ -1394,7 +1394,7 @@ var require_codegraph = __commonJS({
         return true;
       });
     }
-    module2.exports = { build, parseFile, blankStrings, segments, snake, baseType };
+    module2.exports = { build, parseFile, blankStrings, segments, snake, baseType, annoArgsOf };
   }
 });
 
@@ -1548,17 +1548,29 @@ var require_semantic_transport = __commonJS({
 // lib/semantic-repository.js
 var require_semantic_repository = __commonJS({
   "lib/semantic-repository.js"(exports2, module2) {
-    var { parseFile, snake } = require_codegraph();
-    var { balanced, annoArgs, sqlRefs, stringLiterals } = require_extract();
+    var { parseFile, snake, annoArgsOf } = require_codegraph();
+    var { balanced, annoArgs, sqlRefs, stringLiterals, splitTop } = require_extract();
     var spring = /^(?:Jpa|Crud|ListCrud|PagingAndSorting|ListPagingAndSorting|ReactiveCrud|R2dbc)Repository$/;
     function collect(facts, file, bytes) {
       if (!file.endsWith(".java")) return;
       const text = bytes.toString();
-      if (!/Repository\b|@(?:[\w.]+\.)?(?:Entity|Table|Query|NativeQuery)\b/.test(text)) return;
+      if (!/(?:String\s+\w+\s*=\s*"|Repository\b|@(?:[\w.]+\.)?(?:Entity|Table|Query|NativeQuery)\b)/.test(text)) return;
       const f = parseFile(file, text), lines = f.clean.split("\n");
       for (const c of f.classes) {
         const base = { owner: c.id, file, line: c.line };
+        const body = lines.slice(c.line - 1, c.endLine).join("\n");
+        for (const m of body.matchAll(/\b((?:(?:public|private|protected|static|final)\s+)*)String\s+(\w+)\s*=\s*(?=")/g)) {
+          if (c.kind !== "interface" && (!m[1].includes("static") || !m[1].includes("final"))) continue;
+          const start = m.index + m[0].length;
+          const literal = stringLiterals(body.slice(start, start + 16e3))[0];
+          if (!literal || literal.index || !/^\s*;/.test(body.slice(start + literal.end)) || !/^\s*(?:select|insert|update|delete|with|call|merge)\b/i.test(literal.value)) continue;
+          facts.push({ ...base, constant: m[2], sql: literal.value.trim(), line: c.line + body.slice(0, m.index).split("\n").length - 1 });
+        }
         if (c.annos.includes("Table") || c.annos.includes("Entity")) {
+          base.fields = c.fields.filter((x) => !x.static).slice(0, 128).map((field) => {
+            const column = field.annos.includes("Column") ? annoArgsOf(f.clean, field.line, "Column").name : void 0;
+            return { name: field.name, column, line: field.line, transient: field.annos.includes("Transient") };
+          });
           const prefix = lines.slice(0, c.line).join("\n").split(/\bclass\s+/).slice(0, -1).join("class ").split("}").pop();
           const annotation = [...prefix.matchAll(/@(?:[\w.]+\.)?Table\s*\(/g)].pop();
           const args = annotation && annoArgs(balanced(prefix, annotation.index + annotation[0].length - 1)?.inner);
@@ -1575,12 +1587,21 @@ var require_semantic_repository = __commonJS({
           const decl = lines.slice(m.startLine - 1, m.endLine).join("\n");
           const match = /@(?:[\w.]+\.)?(NativeQuery|Query)\s*\(/.exec(decl);
           const inner = match && balanced(decl, match.index + match[0].length - 1)?.inner;
-          const literal = inner && stringLiterals(inner)[0];
+          const options = splitTop(inner || "");
+          const value = (options.find((x) => /^value\s*=/.test(x)) || options[0] || "").replace(/^value\s*=\s*/, "").trim();
+          const literal = stringLiterals(value)[0];
           const query = { name: m.name, start: m.startLine, end: m.endLine };
-          if (literal && /^\s*(?:value\s*=\s*)?$/.test(inner.slice(0, literal.index)) && /^\s*(?:,|$)/.test(inner.slice(literal.end))) {
-            query.sql = literal.value.trim().slice(0, 2e3);
-            query.native = match[1] === "NativeQuery" || /\bnativeQuery\s*=\s*true\b/.test(inner);
+          query.native = match?.[1] === "NativeQuery" || /\bnativeQuery\s*=\s*true\b/.test(inner);
+          if (literal && literal.index === 0 && literal.end === value.length && literal.value.length <= 12e3) query.sql = literal.value.trim();
+          else if (/^[\w$]+(?:\.[\w$]+)*$/.test(value)) {
+            const parts = value.split(".");
+            query.constant = parts.pop();
+            const owner = parts.join(".");
+            query.constantOwner = owner ? f.imports[owner] || (owner.includes(".") ? owner : [c.pkg, owner].filter(Boolean).join(".")) : c.id;
           }
+          const signature = decl.slice(decl.lastIndexOf(m.name + "("));
+          const params = splitTop(balanced(signature, signature.indexOf("("))?.inner || "");
+          if (params.length === m.params.length) query.params = m.params.map((p, i) => /@(?:[\w.]+\.)?Param\s*\(\s*(?:value\s*=\s*)?"(\w+)"/.exec(params[i])?.[1] || p.name);
           queries.push(query);
         }
         if (parent || queries.length) facts.push({ ...base, queries, entityType: parent && entity && (f.imports[entity] || entity), pkg: c.pkg });
@@ -1599,7 +1620,12 @@ var require_semantic_repository = __commonJS({
         if (!r || target && (!target.abstract || target.file !== r.file)) return [];
         const named = r.queries.filter((q) => q.name === call.name);
         const matches = target ? named.filter((q) => target.line >= q.start && target.line <= q.end) : named;
-        const query = matches[0], entity = r.mapping;
+        let query = matches[0];
+        const entity = r.mapping;
+        if (query?.constant) {
+          const declarations = facts.filter((f) => f.owner === query.constantOwner && f.constant === query.constant);
+          if (declarations.length === 1) query = { ...query, sql: declarations[0].sql, source: declarations[0] };
+        }
         let refs = [], origin = "spring-data-derived";
         if (named.length) {
           if (matches.length !== 1 || !query.sql || !target) return [];
@@ -1625,7 +1651,7 @@ var require_semantic_repository = __commonJS({
             file: call.file,
             line: call.line,
             boundary: { table: parts.pop(), schema: parts.pop() },
-            repository: { origin, owner, method: call.name, file: r.file, line: query?.start || target?.line || r.line, sql: query?.sql, mapping: query?.native ? void 0 : entity || void 0 }
+            repository: { origin, owner, method: call.name, file: r.file, line: query?.start || target?.line || r.line, sql: query?.sql, params: query?.params || target?.parameters?.filter((p) => p.index > 0).sort((a, b) => a.index - b.index).map((p) => p.name), source: query?.source, mapping: query?.native ? void 0 : entity || void 0 }
           };
         });
       };
@@ -1876,6 +1902,615 @@ var require_semantic_path_context = __commonJS({
   }
 });
 
+// lib/column-lineage.js
+var require_column_lineage = __commonJS({
+  "lib/column-lineage.js"(exports2, module2) {
+    var ID = require_semantic_identity();
+    var norm = ID.norm;
+    var RESERVED = new Set("select from join inner left right full outer cross on where group order having limit offset returning set values into update insert delete using as and or not null true false case when then else end begin return perform distinct all union intersect except exists for each row language create function procedure replace view materialized table with recursive over partition by asc desc conflict do only lateral".split(" "));
+    var tableIndexes = /* @__PURE__ */ new WeakMap();
+    function tokens(sql) {
+      const out = [], re = /--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|[A-Za-z_][\w$]*|:=|::|<=|>=|<>|!=|\S/g;
+      let line = 1, last = 0;
+      for (const m of String(sql || "").matchAll(re)) {
+        line += sql.slice(last, m.index).split("\n").length - 1;
+        last = m.index;
+        const text = m[0];
+        if (/^(--|\/\*)/.test(text)) continue;
+        if (out.length >= 2e4) {
+          out.truncated = true;
+          break;
+        }
+        out.push({ text, word: /^"/.test(text) ? text.slice(1, -1).replace(/""/g, '"').toLowerCase() : text.toLowerCase(), literal: /^'/.test(text), quoted: /^"/.test(text), line, at: m.index });
+      }
+      return out;
+    }
+    function analyze(sql, catalog2, { schema, triggerTables = [] } = {}) {
+      sql = String(sql || "");
+      const clipped = sql.length > 256 * 1024;
+      if (clipped) sql = sql.slice(0, 256 * 1024);
+      const all = tokens(sql), hits = [], gaps = [], hitKeys = /* @__PURE__ */ new Set(), columnNames = /* @__PURE__ */ new Map();
+      if (clipped || all.truncated) gaps.push({ kind: "sql-analysis-limit", line: 1, detail: "Column analysis is limited to 256 Ki characters and 20000 tokens; remaining SQL was not analyzed." });
+      let tables = catalog2._revision ? tableIndexes.get(catalog2) : null;
+      if (!tables) {
+        tables = new Map((catalog2.tables || []).map((t) => [ID.qualified(t.schema, t.name), t]));
+        tableIndexes.set(catalog2, tables);
+      }
+      const resolve = (name) => {
+        name = norm(name);
+        if (tables.has(name)) return [name];
+        if (name.includes(".")) return [];
+        const preferred = [schema, "public"].filter(Boolean).map((s) => `${s.toLowerCase()}.${name}`).find((k) => tables.has(k));
+        return preferred ? [preferred] : [...tables.keys()].filter((k) => k.endsWith(`.${name}`));
+      };
+      let parts = [], cur = [];
+      for (const t of all) {
+        if (t.word === ";") {
+          if (cur.length) parts.push(cur);
+          cur = [];
+        } else cur.push(t);
+      }
+      if (cur.length) parts.push(cur);
+      const addGap = (kind, line, detail) => {
+        if (!gaps.some((g) => g.kind === kind && g.line === line && g.detail === detail)) gaps.push({ kind, line, detail });
+      };
+      for (const ts of parts) {
+        if (ts.some((t) => t.quoted && /[A-Z]|[^A-Za-z0-9_$]/.test(t.text.slice(1, -1)))) {
+          addGap("quoted-identifier-lineage-unsupported", ts.find((t) => t.quoted).line, "Case-sensitive or special quoted identifiers retain canonical identity; column parsing requires a SQL parser adapter.");
+          continue;
+        }
+        const refs = [], declarations = /* @__PURE__ */ new Set();
+        let update = null, insert = null;
+        for (let i = 0; i < ts.length; i++) {
+          const w = ts[i].word;
+          if (w === "execute") addGap("dynamic-sql", ts[i].line, "Runtime SQL requires observed queries or a reviewed resolver; string construction is not complete static lineage.");
+          if (w === "merge") addGap("unsupported-sql-merge", ts[i].line, "MERGE column effects require a parser/runtime adapter.");
+          if (!["from", "join", "update", "into", "using"].includes(w)) continue;
+          let j = i + 1;
+          if (ts[j]?.word === "only") j++;
+          if (!ts[j] || ts[j].literal || !/^\w+$/.test(ts[j].word)) continue;
+          let name = ts[j].word;
+          declarations.add(j);
+          if (ts[j + 1]?.word === "." && ts[j + 2]) {
+            name += "." + ts[j + 2].word;
+            declarations.add(j + 2);
+            j += 2;
+          }
+          if (ts[j + 1]?.word === "(" && w !== "into") continue;
+          const found = resolve(name);
+          if (!found.length) {
+            addGap("unresolved-relation", ts[i].line, name);
+            continue;
+          }
+          if (found.length > 1) addGap("ambiguous-relation", ts[i].line, name);
+          let a = j + 1;
+          if (ts[a]?.word === "as") a++;
+          const alias = ts[a] && !RESERVED.has(ts[a].word) && /^[\w$]+$/.test(ts[a].word) && !ts[a].literal ? ts[a].word : name.split(".").pop();
+          if (alias !== name.split(".").pop()) declarations.add(a);
+          for (const table of found) refs.push({ table, alias, word: w, index: i, name });
+          if (w === "update") update = found;
+          if (w === "into") insert = { tables: found, at: j + 1 };
+        }
+        for (const table of triggerTables) for (const alias of ["old", "new"]) refs.push({ table: norm(table), alias, word: "trigger", index: -1 });
+        const hasCol = (table, col) => {
+          if (!columnNames.has(table)) columnNames.set(table, new Set((tables.get(table)?.columns || []).map((c) => norm(c.name))));
+          return columnNames.get(table).has(col);
+        };
+        const emit = (table, column, access, t, extra = {}) => {
+          const k = `${table}|${column}|${access}|${t.line}|${t.at}`;
+          if (!hitKeys.has(k)) {
+            hitKeys.add(k);
+            hits.push({ key: k, table, column, access, line: t.line, offset: t.at, ...extra });
+          }
+        };
+        const insertCols = /* @__PURE__ */ new Set(), setTargets = /* @__PURE__ */ new Set();
+        const setStart = ts.findIndex((t) => t.word === "set");
+        if (setStart >= 0) {
+          let start = setStart + 1, paren = 0, cases = 0, assigned = false;
+          for (let j = start; j < ts.length; j++) {
+            const w = ts[j].word;
+            if (paren === 0 && cases === 0 && ["where", "returning", "from"].includes(w)) break;
+            if (w === "(") paren++;
+            if (w === ")") paren--;
+            if (w === "case") cases++;
+            if (w === "end" && cases) cases--;
+            if (w === "=" && paren === 0 && cases === 0 && !assigned) {
+              assigned = true;
+              const left = ts.slice(start, j);
+              if (left.length === 1 || left.length === 3 && left[1].word === ".") setTargets.add(j - 1);
+              else addGap("complex-set-target", ts[j].line, "Tuple/generated SET target requires a parser adapter.");
+            }
+            if (w === "," && paren === 0 && cases === 0) {
+              start = j + 1;
+              assigned = false;
+            }
+          }
+        }
+        if (insert && ts[insert.at]?.word !== "(") {
+          for (const table of insert.tables) for (const col of tables.get(table)?.columns || []) emit(table, norm(col.name), "write", ts[insert.at] || ts[0], { syntax: "implicit-insert-target" });
+          addGap("implicit-insert-columns", ts[0].line, "All relation columns are candidates; generated/default column effects require runtime verification.");
+        }
+        if (ts.some((t) => t.word === "delete")) for (const r of refs.filter((r2) => r2.word === "from").slice(0, 1)) for (const col of tables.get(r.table)?.columns || []) emit(r.table, norm(col.name), "write", ts[0], { syntax: "delete-row" });
+        if (insert && ts[insert.at]?.word === "(") {
+          let i = insert.at + 1;
+          for (; i < ts.length && ts[i].word !== ")"; i++) if (/^[\w$]+$/.test(ts[i].word)) {
+            insertCols.add(i);
+            for (const table of insert.tables) if (hasCol(table, ts[i].word)) emit(table, ts[i].word, "write", ts[i], { syntax: "insert-target" });
+          }
+        }
+        for (let i = 0; i < ts.length; i++) {
+          const t = ts[i], w = t.word;
+          if (w === "*" && ts[i - 1]?.word !== "(" && (ts[i - 1]?.word === "." && ts[i - 2] && ["select", "returning", ","].includes(ts[i - 3]?.word) || ["select", "returning", ",", "distinct", "all"].includes(ts[i - 1]?.word)) && ["from", "into", ",", ";"].includes(ts[i + 1]?.word || ";")) {
+            const qual2 = ts[i - 1]?.word === "." ? ts[i - 2]?.word : null;
+            const before2 = ts.slice(0, i).map((x) => x.word);
+            if (!before2.includes("select") && !before2.includes("returning")) continue;
+            const rr2 = qual2 ? refs.filter((r) => r.alias === qual2 || r.table === qual2) : refs.filter((r) => r.word !== "trigger");
+            for (const r of rr2) for (const col of tables.get(r.table)?.columns || []) emit(r.table, norm(col.name), "read", t, { syntax: "star-expansion" });
+            continue;
+          }
+          if (t.literal || ts[i - 1]?.word === ":" || declarations.has(i) || insertCols.has(i) || RESERVED.has(w) || !t.quoted && !/^[A-Za-z_][\w$]*$/.test(t.text)) continue;
+          if (ts[i + 1]?.word === "." || ts[i + 1]?.word === "(" || ts[i - 1]?.word === "as" || ts[i - 1]?.word === "::") continue;
+          const qual = ts[i - 1]?.word === "." ? ts[i - 2]?.word : null;
+          let rr = refs.filter((r) => hasCol(r.table, w) && (qual ? r.alias === qual || r.table === qual : r.word !== "trigger"));
+          rr = [...new Map(rr.map((r) => [r.table + "|" + (qual || ""), r])).values()];
+          if (!rr.length) continue;
+          const assignment = ["=", ":="].includes(ts[i + 1]?.word), setAt = ts.findIndex((x) => x.word === "set");
+          const before = ts.slice(0, i).map((x) => x.word), lastClause = [...before].reverse().find((x) => ["where", "on", "having", "select", "returning", "set", "values", "join", "from"].includes(x));
+          let access = lastClause === "where" || lastClause === "on" || lastClause === "having" ? "predicate" : "read";
+          if (qual === "new" && assignment) access = "write";
+          else if (assignment && setTargets.has(i)) {
+            rr = rr.filter((r) => update?.includes(r.table));
+            access = "write";
+          }
+          if (!qual && rr.length > 1) {
+            addGap("ambiguous-column", t.line, w);
+            access = "unknown";
+          }
+          for (const r of rr) emit(r.table, w, access, t, { syntax: qual === "old" || qual === "new" ? `trigger-${qual}` : access === "write" ? "set-target" : lastClause || "expression", ambiguous: !qual && rr.length > 1 || void 0 });
+        }
+        if (ts.some((t) => t.word === "with")) addGap("cte-or-nested-scope", ts.find((t) => t.word === "with").line, "Nested alias scopes require a SQL parser adapter; results are candidates.");
+        if (ts.filter((t) => t.word === "select").length > 1) addGap("nested-query-scope", ts.find((t) => t.word === "select").line, "Nested query scopes may shadow aliases.");
+      }
+      return { protocol: "dt.column-lineage/v1", hits: hits.map(({ key, ...h }) => h), gaps, coverage: { parser: "bounded-sql-lexer/v1", exhaustive: false, supported: ["select", "star", "update-set", "insert-columns", "where", "join-on", "returning", "trigger-old-new"], unsupported: ["dynamic-sql", "nested-alias-scopes", "merge", "runtime-generated-queries"] } };
+    }
+    function catalog(catalog2, env, emit = {}) {
+      const edges = [], gaps = [];
+      const edge = (e) => emit.edge ? emit.edge(e) : edges.push(e);
+      const gap = (g) => emit.gap ? emit.gap(g) : gaps.push(g);
+      for (const f of catalog2.functions || []) {
+        const user = ID.qualified(f.schema, f.name);
+        if (!/^(sql|plpgsql)$/.test(f.lang || "")) {
+          gap({ kind: "unsupported-function-language", db: catalog2.db, user, language: f.lang });
+          continue;
+        }
+        const r = analyze(f.body, catalog2, { schema: f.schema, triggerTables: (catalog2.triggers || []).filter((t) => norm(t.function) === user).map((t) => t.table) });
+        for (const h of r.hits) edge({ env, db: catalog2.db, revision: catalog2.syncedAt || null, target: `${h.table}.${h.column}`, targetKind: "column", user, userKind: f.kind || "function", role: h.access, access: h.access, where: `${user}:${h.line}`, line: h.line, source: "db", detail: h.syntax, syntax: h.syntax, ...h.ambiguous ? { ambiguous: true } : {} });
+        for (const g of r.gaps) gap({ ...g, db: catalog2.db, user, source: "db" });
+      }
+      for (const v of catalog2.tables || []) if (v.definition) {
+        const user = ID.qualified(v.schema, v.name), r = analyze(v.definition, catalog2, { schema: v.schema });
+        for (const h of r.hits) edge({ env, db: catalog2.db, revision: catalog2.syncedAt || null, target: `${h.table}.${h.column}`, targetKind: "column", user, userKind: v.kind, role: h.access, access: h.access, where: `${user}:${h.line}`, line: h.line, source: "db", detail: h.syntax });
+        for (const g of r.gaps) gap({ ...g, db: catalog2.db, user, source: "db" });
+      }
+      return { edges, gaps };
+    }
+    module2.exports = { tokens, analyze, catalog };
+  }
+});
+
+// lib/semantic-effects.js
+var require_semantic_effects = __commonJS({
+  "lib/semantic-effects.js"(exports2, module2) {
+    var { tokens } = require_column_lineage();
+    var identifier = (t) => t && (t.quoted || /^[a-z_][\w$]*$/i.test(t.text));
+    var name = (t) => t.quoted ? t.text.slice(1, -1).replaceAll('""', '"') : t.word;
+    function statement(site) {
+      const sql = site.sql;
+      if (!sql || sql.length > 12e3 || sql.endsWith("\u2026")) return;
+      const ts = tokens(sql);
+      if (site.queryKind) for (let n = 0; n < ts.length; n++) {
+        const t = ts[n], next = ts[n + 1];
+        if (!next || next.at !== t.at + 1) continue;
+        let index;
+        if (t.text === ":" && identifier(next)) {
+          const names = site.paramNames || [];
+          if (names.includes(next.text) && names.indexOf(next.text) === names.lastIndexOf(next.text)) index = names.indexOf(next.text) + 1;
+        } else if (t.text === "?" && /^\d$/.test(next.text)) {
+          const digits = /^\d+/.exec(sql.slice(next.at))[0];
+          index = Number(digits);
+          ts.splice(n + 1, digits.length);
+          t.text += digits;
+        } else continue;
+        if (t.text === ":") {
+          t.text += next.text;
+          ts.splice(n + 1, 1);
+        }
+        if (index) t.argument = site.inputs?.["Argument " + index];
+      }
+      if (ts.at(-1)?.text === ";") ts.pop();
+      if (!ts.length || ts.some((t) => t.text === ";" || t.text === "$" || t.text === "[")) return;
+      const op = ts[0].word;
+      let i = op === "update" ? 1 : op === "insert" && ts[1]?.word === "into" ? 2 : op === "delete" && ts[1]?.word === "from" ? 2 : op === "select" ? ts.findIndex((t) => t.word === "from") + 1 : 0;
+      if (!i || !identifier(ts[i])) return;
+      let table = name(ts[i++]);
+      if (ts[i]?.text === "." && identifier(ts[i + 1])) {
+        table += "." + name(ts[i + 1]);
+        i += 2;
+      }
+      if (ts[i]?.text === "(" && op !== "insert") return;
+      const args = site.inputs || {}, out = { op, table, fields: /* @__PURE__ */ new Map(), bindings: /* @__PURE__ */ new Map(), mentions: /* @__PURE__ */ new Set(), functions: /* @__PURE__ */ new Set() };
+      let depth = 0, parameter = 0;
+      for (let n = 0; n < ts.length; n++) {
+        const t = ts[n];
+        if (t.text === ")") depth--;
+        if (depth < 0) return;
+        t.depth = depth;
+        if (t.text === "(") depth++;
+        if (identifier(t)) {
+          out.mentions.add(name(t));
+          if (ts[n + 1]?.text === "(" && n !== i - 1 && !["values", "in", "where", "and", "or", "not", "as", "select", "returning", "set", "on", "case", "when", "then", "else", "exists"].includes(t.word))
+            out.functions.add((ts[n - 1]?.text === "." && identifier(ts[n - 2]) ? name(ts[n - 2]) + "." : "") + name(t));
+        }
+        if (t.text === "?") t.bind = ++parameter;
+      }
+      if (depth) return;
+      const positional = parameter === Object.keys(args).filter((k) => /^Parameter \d+$/.test(k)).length;
+      const bound = (t) => t.argument ?? (t.bind && positional ? args["Parameter " + t.bind] : void 0);
+      function text(list) {
+        if (!list.length) return;
+        let s = "", at = list[0].at;
+        for (const t of list) {
+          s += sql.slice(at, t.at) + (bound(t) ?? t.text);
+          at = t.at + t.text.length;
+        }
+        return s;
+      }
+      function write(field, list) {
+        out.fields.set(field, text(list));
+        out.bindings.set(field, list.map(bound).filter(Boolean));
+      }
+      const split = (a, b, d) => {
+        const parts = [];
+        for (let n = a; n <= b; n++) if (n === b || ts[n].depth === d && ts[n].text === ",") {
+          parts.push(ts.slice(a, n));
+          a = n + 1;
+        }
+        return parts;
+      };
+      const top = (word, start = i) => ts.findIndex((t, n) => n >= start && !t.depth && !t.quoted && t.word === word);
+      const where = top("where"), end = top("returning");
+      if (where >= 0) out.condition = text(ts.slice(where + 1, end < 0 ? void 0 : end));
+      if (op === "update") {
+        const set = top("set");
+        if (set < 0 || top("from") >= 0) return out;
+        for (const part of split(set + 1, where >= 0 ? where : end >= 0 ? end : ts.length, 0)) {
+          const eq = part.findIndex((t) => !t.depth && t.text === "=");
+          if ((eq === 1 || eq === 3 && part[1].text === ".") && identifier(part[eq - 1]) && part.length > eq + 1)
+            write(name(part[eq - 1]), part.slice(eq + 1));
+        }
+      } else if (op === "insert" && ts[i]?.text === "(") {
+        const close = top(")"), values = top("values");
+        if (close < i || values !== close + 1 || ts[values + 1]?.text !== "(") return out;
+        const last = top(")", values + 2);
+        if (last < 0 || last + 1 < ts.length && last + 1 !== end) return out;
+        const cols = split(i + 1, close, 1), vals = split(values + 2, last, 1);
+        if (cols.length === vals.length && cols.every((c) => c.length === 1 && identifier(c[0])))
+          cols.forEach(([col], n) => write(name(col), vals[n]));
+      }
+      return out;
+    }
+    var kinds = { "db-write": "Postgres", "db-read": "Postgres", "kafka-produce": "Kafka", "http-egress": "REST" };
+    function destination(v, stmt) {
+      if (!v || !kinds[v.type]) return;
+      const b = v.boundary || {}, kind = kinds[v.type];
+      const target = kind === "Postgres" ? (v.queryKind ? [b.schema, b.table].filter(Boolean).join(".") : stmt?.table) || b.table && [b.schema, b.table].filter(Boolean).join(".") : kind === "Kafka" ? b.topic || b.topicExpression || v.inputs?.Topic : b.path || b.pathExpression ? [b.method, (b.host || "") + (b.path || b.pathExpression)].filter(Boolean).join(" ") : v.inputs?.URL;
+      return { kind, target: target || "Unresolved \xB7 " + v.file + ":" + v.line };
+    }
+    var keys = (a, b) => /* @__PURE__ */ new Set([...Object.keys(a || {}), ...Object.keys(b || {})]);
+    function outputs(site, parsed) {
+      const result = /* @__PURE__ */ new Map();
+      if (!site) return result;
+      const inputs = site.inputs || {};
+      function add(field, expression, variables = [expression]) {
+        if (expression == null) return;
+        const steps = [], args = [...new Set(variables)];
+        if (args.length > 1) {
+          steps.push({ kind: "Arguments", value: args.map((v) => {
+            const item = Object.hasOwn(site.sources || {}, v) && site.sources[v];
+            return item?.expression ? v + " = " + item.expression : v;
+          }).join(", ") });
+        } else for (const variable of args) {
+          const origin = Object.hasOwn(site.sources || {}, variable) && site.sources[variable];
+          if (origin?.expression && origin.expression !== variable)
+            steps.push({ value: origin.expression, variable, kind: origin.caller ? "Caller" : "Assignment" });
+          if (variable !== expression) steps.push({ value: variable, kind: "Argument" });
+        }
+        steps.push({ value: expression, kind: "Output" });
+        result.set(field, steps);
+      }
+      if (site.type === "db-write" && parsed && ["insert", "update"].includes(parsed.op)) {
+        for (const [field, expr] of parsed.fields) add(field, expr, parsed.bindings.get(field));
+      }
+      if (!site.incompleteWrites) for (const w of site.writes || []) {
+        const key = w.columnName || w.field;
+        if (site.writes.filter((v) => (v.columnName || v.field) === key).length !== 1) continue;
+        const steps = [];
+        if (w.source?.expression) steps.push({ value: w.source.expression, kind: "Assignment", write: w.field });
+        steps.push({ value: w.value, kind: "Setter", write: w.field });
+        result.set(key, steps);
+      }
+      if (site.type === "kafka-produce" || site.type === "http-egress") {
+        for (const [key, expr] of Object.entries(inputs)) {
+          if (site.type === "kafka-produce" ? ["Key", "Value", "Record / message", "Partition", "Timestamp"].includes(key) : ["Body", "Entity", "Request / URL", "URL"].includes(key))
+            add(key, expr);
+        }
+      }
+      return result;
+    }
+    function finalFlows(g, index, a, b, left, right) {
+      const old = outputs(a, left), now = outputs(b, right);
+      const start = g.flows.length;
+      for (const field of /* @__PURE__ */ new Set([...old.keys(), ...now.keys()])) {
+        const before = old.get(field), after = now.get(field);
+        if (JSON.stringify(before) !== JSON.stringify(after)) g.flows.push({ field, index, before, after });
+      }
+      const site = a || b;
+      if (g.flows.length === start && (!a || !b) && site.type !== "db-read" && (left || right)?.op !== "select") {
+        const value = site.sql || site.code || site.type;
+        const step = [{ value, kind: "Site" }];
+        g.flows.push({ field: site.type === "db-write" ? "Write" : site.type === "kafka-produce" ? "Message" : "Request", index, before: a ? step : void 0, after: b ? step : void 0 });
+      }
+    }
+    function summarize(data) {
+      const groups = /* @__PURE__ */ new Map(), evidence = [...data.rows, ...data.impacted || []];
+      const group = ({ kind, target }) => {
+        const id = kind + " " + target;
+        if (!groups.has(id)) groups.set(id, { kind, target, lines: [], refs: [], events: [], queries: [], flows: [] });
+        return groups.get(id);
+      };
+      for (const [index, e] of (data.observations?.events || []).entries()) {
+        const [prefix, ...rest] = e.key.split(" "), kind = { table: "Postgres", kafka: "Kafka", http: "REST" }[prefix];
+        if (!kind) continue;
+        const g = group({ kind, target: rest.join(" ") });
+        g.events.push(index);
+        const context = e.id + " \xB7 event " + e.index;
+        const put = (field, a, b, column, final = true) => {
+          g.lines.push({ field, a, b, column, context, level: "Observed" });
+          if (final) g.flows.push({ field, event: index, before: a, after: b, context });
+        };
+        const prior = g.lines.length;
+        if (e.beforeCount !== e.afterCount) put(kind === "Kafka" ? "Messages" : kind === "REST" ? "Requests" : "Row changes", String(e.beforeCount), String(e.afterCount));
+        for (const k of keys(e.before, e.after)) {
+          if (e.before[k] === e.after[k]) continue;
+          const path = k.slice(1).split("/").map((x) => x.replaceAll("~1", "/").replaceAll("~0", "~"));
+          let column;
+          if (kind === "Postgres" && path[0] === "after" && path.length > 1) {
+            path.shift();
+            column = path[0];
+          }
+          put(path.join("."), e.before[k], e.after[k], column, kind !== "Postgres" || !k.startsWith("/before/") && k !== "/before");
+        }
+        if (prior === g.lines.length) put("Event", "Captured", "Changed outside visible fields", void 0, false);
+      }
+      for (const [index, r] of evidence.entries()) {
+        if (r.category !== "port") continue;
+        const sides = [r.before, r.after], sql = sides.map((v) => v?.sql && statement(v)), dest = sides.map((v, i) => destination(v, sql[i]));
+        for (const key of new Set(dest.filter(Boolean).map((x) => JSON.stringify(x)))) {
+          let add2 = function(field, x, y, column) {
+            if ((x ?? void 0) !== (y ?? void 0)) g.lines.push({ field, a: x, b: y, level, context, index, column });
+          };
+          var add = add2;
+          const g = group(JSON.parse(key)), [a, b] = sides.map((v, i) => JSON.stringify(dest[i]) === key ? v : null);
+          const left = a && sql[0], right = b && sql[1];
+          const level = r.change === "potential" ? "Possible" : !a ? "Added" : !b ? "Removed" : "Source";
+          const context = (r.handler || "").split(":")[0].split(".").slice(-2).join(".");
+          const prior = g.lines.length;
+          g.refs.push(index);
+          finalFlows(g, index, a, b, left, right);
+          if (g.kind === "Postgres") {
+            for (const column of new Set([...a?.writes || [], ...b?.writes || []].map((w) => w.columnName || w.field))) {
+              const values = (v) => v?.writes?.filter((w) => (w.columnName || w.field) === column).map((w) => w.source?.expression || w.value).join(" | ") || void 0;
+              const n = g.lines.length;
+              add2(column + " \xB7 entity", values(a), values(b), column);
+              if (g.lines.length !== n) g.lines.at(-1).level = "Possible";
+            }
+            add2("Statement", left?.op?.toUpperCase(), right?.op?.toUpperCase());
+            for (const field of /* @__PURE__ */ new Set([...left?.fields?.keys() || [], ...right?.fields?.keys() || []])) {
+              const x = left?.fields.get(field), y = right?.fields.get(field);
+              add2(field, x, y, field);
+              const first = a?.sources?.[x], last = b?.sources?.[y];
+              add2(field + (first?.caller || last?.caller ? " \xB7 caller input" : " \xB7 assignment"), first?.expression, last?.expression, field);
+            }
+            add2("WHERE", left?.condition, right?.condition);
+            if (g.lines.length === prior) add2("SQL", a?.sql, b?.sql);
+          }
+          if (g.kind !== "Postgres" || g.lines.length === prior) {
+            for (const k of keys(a?.inputs, b?.inputs)) {
+              if (k === "Statement" && a?.sql && b?.sql) continue;
+              const x = a?.inputs?.[k], y = b?.inputs?.[k];
+              add2(k, x, y);
+              if (g.kind !== "Postgres") add2(k + " \xB7 source", a?.sources?.[x]?.expression, b?.sources?.[y]?.expression);
+            }
+          }
+          const guards = (v) => (v?.frames || []).flatMap((f) => f.site?.guard ? [f.site.guard] : []).join(" \xB7 ") || void 0;
+          if (a && b) {
+            const owner = (v) => v.frames?.find((f) => f.site?.guard)?.name?.split(":")[0].split(".").slice(-2).join(".");
+            const n = g.lines.length;
+            add2("Caller condition", guards(a), guards(b));
+            if (g.lines.length !== n) {
+              const line = g.lines.at(-1);
+              line.context = owner(b) || owner(a) || context;
+              line.level = "Possible";
+              if (prior === n && right?.fields?.size === 1) {
+                line.column = [...right.fields.keys()][0];
+                line.field = line.column + " \xB7 caller condition";
+              }
+            }
+          }
+          if (prior === g.lines.length) add2("Call", a?.code, b?.code);
+          if (prior === g.lines.length) add2("Order", a?.sourceOrder, b?.sourceOrder);
+          if (prior === g.lines.length) {
+            const code = (v) => v?.frames?.find((f) => f.site?.code)?.site.code;
+            add2("Upstream code", code(a), code(b));
+          }
+          if (prior === g.lines.length) g.lines.push({ field: g.kind === "Postgres" ? (a || b).type === "db-read" ? "Read" : "Write" : "Call", a: a && (a.queryKind || context), b: b && (b.queryKind || context), level, context, index });
+        }
+      }
+      const order = ["Postgres", "Kafka", "REST"];
+      const result = [...groups.values()];
+      for (const g of result) {
+        g.columns = [...new Set(g.lines.map((l) => l.column).filter(Boolean))];
+        g.lines.sort((x, y) => Number(y.level === "Observed") - Number(x.level === "Observed") || Number(x.field === "Caller condition") - Number(y.field === "Caller condition"));
+        const seen = /* @__PURE__ */ new Set();
+        g.lines = g.lines.filter((line) => {
+          if (!/caller condition$/i.test(line.field)) return true;
+          const key = JSON.stringify([line.field, line.a, line.b, line.context]);
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+        g.related = [];
+        const references = (side) => {
+          const functions = /* @__PURE__ */ new Set(), handlers = /* @__PURE__ */ new Set();
+          for (const index of g.refs) {
+            const v = evidence[index][side];
+            if (!v) continue;
+            const parsed = v.sql && statement(v);
+            if (destination(v, parsed)?.target !== g.target) continue;
+            if (parsed) g.queries.push({ index, side, op: parsed.op, columns: g.columns.filter((c) => parsed.mentions.has(c)), writes: [...parsed.fields.keys()], functions: [...parsed.functions] });
+            for (const fn of parsed?.functions || []) functions.add(fn);
+            for (const frame of v.frames || []) if (frame.name) handlers.add(frame.name.split(":")[0].split(".").slice(-2).join("."));
+          }
+          return { functions: [...functions].sort(), handlers: [...handlers] };
+        };
+        g.before = references("before");
+        g.after = references("after");
+        if (g.kind !== "Postgres") continue;
+        for (const [i, v] of (data.sqlContext || []).entries()) {
+          if (v.target !== g.target || !g.columns.some((c) => v.columns.includes(c))) continue;
+          const parsed = statement(v);
+          g.related.push(i);
+          if (parsed) for (const side of ["before", "after"]) {
+            if (g.refs.some((j) => evidence[j][side]?.sql === v.sql && evidence[j][side]?.file === v[side]?.file && evidence[j][side]?.line === v[side]?.line)) continue;
+            g.queries.push({ related: i, side, op: parsed.op, columns: g.columns.filter((c) => v.columns.includes(c)), writes: [...parsed.fields.keys()], functions: [...parsed.functions] });
+          }
+        }
+      }
+      return result.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || Number(!!b.events.length) - Number(!!a.events.length) || a.target.localeCompare(b.target));
+    }
+    function branches(data) {
+      if (data.snapshots.length !== 2) return [];
+      return ["before", "after"].map((side, i) => {
+        const saved = data.versions?.[i];
+        const rows = saved?.rows || [...data.rows, ...data.impacted || []].filter((r) => r.category === "port" && r[side]).map((r) => ({ category: "port", handler: r.handler, change: "detected", after: r[side] }));
+        return { groups: summarize({ rows }), ...!saved ? { rows, partial: true } : {} };
+      });
+    }
+    module2.exports = { summarize, statement, destination, branches };
+  }
+});
+
+// lib/semantic-listing.js
+var require_semantic_listing = __commonJS({
+  "lib/semantic-listing.js"(exports2, module2) {
+    var fs = require("node:fs");
+    var path = require("node:path");
+    var crypto = require("node:crypto");
+    var zlib = require("node:zlib");
+    var sourcePath = (dir, file) => path.join(dir, "listing", crypto.createHash("sha256").update(file).digest("hex") + ".gz");
+    function retain(dir, file, bytes) {
+      const target = sourcePath(dir, file);
+      fs.mkdirSync(path.dirname(target), { recursive: true, mode: 448 });
+      fs.writeFileSync(target, zlib.gzipSync(bytes, { level: 1 }), { mode: 384 });
+    }
+    function listing(a, db, ports, locate, allowSource) {
+      const get = db.prepare("select raw from records where type='symbol' and id=?");
+      const body = db.prepare("select raw from records where method=? and type in ('call','guard','fact') order by line, id limit 501");
+      const parents = db.prepare("select c.method from targets t join records c on c.type='call' and c.id=t.call_id where t.target_id=? limit 65");
+      const entries = /* @__PURE__ */ new Set(), attached = /* @__PURE__ */ new Map(), pending = /* @__PURE__ */ new Set(), methods = [], files = /* @__PURE__ */ new Map();
+      let limited = false, size = 0, used = 0;
+      ports.forEach(({ method, detail }, index) => {
+        if (!attached.has(method)) attached.set(method, []);
+        attached.get(method).push(index);
+        if (["http-ingress", "kafka-consume", "scheduled"].includes(detail.type)) entries.add(method);
+      });
+      for (const id of attached.keys()) pending.add(id);
+      for (const id of pending) {
+        if (entries.has(id)) continue;
+        const incoming = parents.all(id);
+        if (incoming.length > 64) limited = true;
+        for (const p of incoming.slice(0, 64)) pending.add(p.method);
+        if (pending.size >= 512) {
+          limited = true;
+          break;
+        }
+      }
+      function source(m) {
+        if (!allowSource || !m.file || !Number.isInteger(m.line) || !Number.isInteger(m.endLine) || m.line < 1 || m.endLine < m.line) return;
+        if (!files.has(m.file)) {
+          if (used > 16e6) {
+            limited = true;
+            return;
+          }
+          try {
+            const file = sourcePath(a.dir, m.file);
+            if (!fs.lstatSync(file).isFile()) return;
+            const text = zlib.gunzipSync(fs.readFileSync(file), { maxOutputLength: 2097152 });
+            used += text.length;
+            files.set(m.file, text.toString("utf8").split(/\r?\n/));
+          } catch {
+            files.set(m.file, null);
+          }
+        }
+        const lines = files.get(m.file);
+        if (!lines || lines.length < m.endLine) return;
+        const slice = lines.slice(m.line - 1, m.endLine);
+        if (slice.length > 600 || slice.join("\n").length > 64e3) {
+          limited = true;
+          return;
+        }
+        return slice;
+      }
+      for (const id of pending) {
+        if (methods.length >= 512 || size > 18e5) {
+          limited = true;
+          break;
+        }
+        const raw = get.get(id);
+        if (!raw) {
+          limited = true;
+          continue;
+        }
+        const m = JSON.parse(raw.raw), loc = locate(m), lines = source(m), calls = [], fragments = [];
+        const records = body.all(id);
+        if (records.length > 500) limited = true;
+        for (const item of records.slice(0, 500)) {
+          const r = JSON.parse(item.raw);
+          if (!r.line) continue;
+          if (r.type === "call") {
+            if (r.targetsTruncated || r.targets?.length > 20) limited = true;
+            for (const target of (r.targets || []).slice(0, 20)) {
+              if (pending.size >= 1024 && !pending.has(String(target))) {
+                limited = true;
+                continue;
+              }
+              pending.add(String(target));
+              calls.push({ target: String(target), line: r.line, callback: r.callbackTargets?.includes(target) || void 0 });
+            }
+          }
+          const code = r.expression || r.code;
+          if (!lines && code) fragments.push({ line: r.line, code: code.slice(0, 1200), kind: r.type === "guard" ? "guard" : r.kind });
+        }
+        const method = { ...loc, id, name: m.fullName || m.name, lines, fragments, calls, ports: attached.get(id) || [], entry: entries.has(id) };
+        size += Buffer.byteLength(JSON.stringify(method));
+        methods.push(method);
+      }
+      return { methods, limited, excerpts: methods.some((m) => !m.lines) };
+    }
+    module2.exports = { listing, retain };
+  }
+});
+
 // lib/semantic-snapshot.js
 var require_semantic_snapshot = __commonJS({
   "lib/semantic-snapshot.js"(exports2, module2) {
@@ -1887,6 +2522,7 @@ var require_semantic_snapshot = __commonJS({
       if (r.repository) {
         detail.queryKind = r.repository.origin;
         detail.sql = r.repository.sql;
+        if (detail.sql && r.repository.params?.length === args.length) detail.paramNames = r.repository.params;
       } else if (r.portType.startsWith("db-") && args.length) {
         names = ["Statement"];
         if (c?.name === "update") for (let i = 1; i < args.length; i++) names.push("Parameter " + i);
@@ -1914,7 +2550,70 @@ var require_semantic_snapshot = __commonJS({
       const s = origin(a, r.file);
       return { repo: s.repo, sha: s.sha, file: s.file, line: r.line, column: r.column, workspace: s.repo === a.repo ? a.workspace : void 0, revisionKey: s.revisionKey };
     }
-    function* records(a, db, origin, counts, onlyPorts) {
+    function entityReader(a, db, origin) {
+      const read = db.prepare("select raw from records where type in ('call','fact') and method=? and line<=? order by line, json_extract(raw,'$.column') limit 1001");
+      return (port, call, detail, location) => {
+        if (!call || !/^save(?:AndFlush)?$/.test(port.repository?.method) || detail.sql) return;
+        const receiver = detail.inputs?.["Argument 1"];
+        if (!/^(?:this\.)?[\w$]+$/.test(receiver || "")) return;
+        const records2 = read.all(String(port.method), call.line);
+        if (records2.length > 1e3) {
+          location.incompleteWrites = true;
+          return;
+        }
+        const writes = [], values = /* @__PURE__ */ new Map(), mapping = port.repository.mapping;
+        let uncertain = false;
+        for (const { raw } of records2) {
+          const r = JSON.parse(raw);
+          if (r.line === call.line && !(r.column && call.column && r.column < call.column)) continue;
+          let field, value;
+          if (r.type === "fact" && r.kind === "transformation") {
+            const m = /^(?:[\w$.<>]+\s+)*([\w$.]+)\s*=(?!=)\s*(.+?);?$/s.exec(r.expression);
+            if (!m) continue;
+            if (m[1] === receiver) {
+              writes.length = 0;
+              uncertain = false;
+              continue;
+            }
+            if (!m[1].startsWith(receiver + ".")) {
+              values.set(m[1], values.has(m[1]) ? null : { ...locate(a, r, origin), expression: clip(m[2]) });
+              continue;
+            }
+            field = m[1].slice(receiver.length + 1);
+            value = m[2];
+            if (!/^[\w$]+$/.test(field)) continue;
+          } else if (r.type === "call" && /^set[A-Z]/.test(r.name)) {
+            const owner = r.arguments?.find((x) => x.index === 0)?.code || r.code?.split("(")[0].split(".").slice(0, -1).join(".");
+            const args = r.arguments?.filter((x) => x.index > 0);
+            if (owner !== receiver || args?.length !== 1) continue;
+            field = r.name.slice(3).replace(/^[A-Z](?![A-Z])/, (v) => v.toLowerCase());
+            value = args[0].code;
+          } else continue;
+          const meta = mapping?.fields?.find((x) => x.name === field);
+          if (meta?.transient) continue;
+          if (writes.length >= 80) {
+            uncertain = true;
+            break;
+          }
+          writes.push({
+            ...locate(a, r, origin),
+            receiver,
+            field,
+            columnName: meta?.column,
+            value: clip(value),
+            source: values.get(value) || void 0,
+            code: r.code || r.expression,
+            declaration: meta && locate(a, { file: mapping.file, line: meta.line }, origin)
+          });
+        }
+        if (uncertain) location.incompleteWrites = true;
+        if (writes.length) {
+          location.writes = writes;
+          detail.entityValues = writes.map(({ field, columnName, value, source }) => [field, columnName, value, source?.expression]);
+        }
+      };
+    }
+    function* records(a, db, origin, counts, onlyPorts, bindings) {
       db.function("source_key", { deterministic: true }, (file) => {
         const s = origin(a, file);
         return JSON.stringify([s.repo, s.file]);
@@ -1925,6 +2624,7 @@ var require_semantic_snapshot = __commonJS({
     WHERE r.type IN (${onlyPorts ? "'port'" : "'port','symbol','guard','fact','call'"})
     ORDER BY rank,src,handler,r.name,r.line,json_extract(r.raw,'$.column'),r.id`;
       const call = db.prepare("select raw from records where type='call' and id=?");
+      const writes = entityReader(a, db, origin);
       let previous, occurrence = 0;
       for (const { raw, src, handler, rank } of db.prepare(sql).iterate()) {
         const r = JSON.parse(raw);
@@ -1935,6 +2635,25 @@ var require_semantic_snapshot = __commonJS({
         const location = locate(a, c || r, origin);
         if (r.repository?.file) location.declaration = locate(a, r.repository, origin);
         const detail = r.type === "symbol" ? { signature: r.fullName, bodyDigest: r.bodyDigest, returns: r.returnType } : r.type === "port" ? effect(r, c) : r.type === "fact" ? { code: r.expression, kind: r.kind } : r.type === "guard" ? { guard: r.expression, kind: r.kind } : { signature: r.methodFullName, code: r.code, dispatch: r.dispatch };
+        if (r.type === "port" && r.repository) {
+          if (r.repository.source) location.sqlSource = locate(a, r.repository.source, origin);
+          writes(r, c, detail, location);
+        }
+        if (r.type === "port" && detail.inputs?.Statement && !detail.sql) {
+          const site = { ...location, inputs: { Statement: detail.inputs.Statement } };
+          bindings({ method: String(r.method) }, site);
+          const source = site.sources?.[detail.inputs.Statement];
+          if (source && /^"[^"]*"$/.test(source.expression)) {
+            try {
+              const literal = JSON.parse(source.expression);
+              if (typeof literal === "string") {
+                detail.sql = literal;
+                location.declaration = source;
+              }
+            } catch {
+            }
+          }
+        }
         counts[r.type] = (counts[r.type] || 0) + 1;
         yield { key: [rank, src, handler || "", r.name || "", occurrence], method: String(r.caller || r.method || r.id), category: r.type, detail, location, handler };
       }
@@ -1979,7 +2698,8 @@ var require_semantic_snapshot = __commonJS({
       });
       return [...pairs, ...right.filter((r) => !used.has(r)).map((r) => [null, r])];
     }
-    function tracer(a, db, origin, changes, limits) {
+    function tracer(a, db, origin, changes, limits, single = false) {
+      const excerpts = single && db.prepare("select raw from records where method=? and type in ('guard','fact') order by line, id limit 6");
       const callers = db.prepare(`select c.raw from targets t join records c on c.type='call' and c.id=t.call_id where t.target_id=? limit 17`);
       const method = db.prepare("select raw from records where type='symbol' and id=?");
       const entry = db.prepare("select raw from records where type='port' and method=? and json_extract(raw,'$.portType') in ('http-ingress','kafka-consume') limit 1");
@@ -1997,7 +2717,20 @@ var require_semantic_snapshot = __commonJS({
           const m = method.get(key);
           if (!m) continue;
           const r = JSON.parse(m.raw), start = entry.get(key);
-          const frame = { ...locate(a, via || r, origin), name: clip(r.fullName), callback, site: changes.get(key), entry: start && JSON.parse(start.raw).boundary };
+          const frame = {
+            ...locate(a, via || r, origin),
+            name: clip(r.fullName),
+            callback,
+            site: changes.get(key),
+            declarationLine: r.line,
+            call: via?.code?.slice(0, 480),
+            params: r.parameters?.filter((p) => p.index > 0).slice(0, 12).map((p) => p.name).join(", ").slice(0, 200),
+            entry: start && JSON.parse(start.raw).boundary
+          };
+          if (single) frame.excerpts = excerpts.all(key).map(({ raw }) => {
+            const item = JSON.parse(raw);
+            return { line: item.line, kind: item.kind, category: item.type, code: item.expression?.slice(0, 320) };
+          });
           const next = [frame, ...path];
           const rank = (next.some((f) => f.site) ? 100 : 0) + (start ? 50 : 0) + next.length;
           if (rank > score) {
@@ -2017,18 +2750,71 @@ var require_semantic_snapshot = __commonJS({
         return best;
       };
     }
+    function assignments(a, db, origin, limits) {
+      const symbol = db.prepare("select raw from records where type='symbol' and id=?");
+      const caller = db.prepare("select c.raw from targets t join records c on c.type='call' and c.id=t.call_id where t.target_id=? limit 2");
+      const read = db.prepare("select raw from records where type='fact' and method=? and line<=? limit 401");
+      return (record, site) => {
+        if (!site?.inputs) return;
+        const variables = new Set(Object.values(site.inputs).filter((v) => /^[a-zA-Z_$][\w$]*$/.test(v)));
+        if (!variables.size) return;
+        const found = /* @__PURE__ */ new Map(), rows = read.all(record.method, site.line);
+        if (rows.length > 400) {
+          limits.partial = true;
+          return;
+        }
+        for (const { raw } of rows) {
+          const f = JSON.parse(raw);
+          if (f.kind !== "transformation" || f.textTruncated) continue;
+          const m = /^(?:[\w$.<>]+\s+)*([a-zA-Z_$][\w$]*)\s*=(?!=)\s*(.+?);?$/s.exec(f.expression);
+          if (!m || !variables.has(m[1])) continue;
+          found.set(m[1], found.has(m[1]) ? null : { ...locate(a, f, origin), expression: clip(m[2]) });
+        }
+        if (!site.inputs.Statement || Object.keys(site.inputs).length > 1) {
+          const params = JSON.parse(symbol.get(record.method)?.raw || "null")?.parameters || [];
+          const incoming = params.filter((p) => p.index > 0 && variables.has(p.name) && !found.has(p.name));
+          if (incoming.length) {
+            const parents = caller.all(record.method);
+            if (parents.length === 1) {
+              const c = JSON.parse(parents[0].raw);
+              if (!c.targetsTruncated && c.targets?.length === 1 && !c.callbackTargets?.length) for (const p of incoming) {
+                const arg = c.arguments?.find((x) => x.index === p.index);
+                if (arg?.code) found.set(p.name, { ...locate(a, c, origin), expression: clip(arg.code), caller: true });
+              }
+            }
+          }
+        }
+        const unique = [...found].filter(([, v]) => v);
+        if (unique.length) site.sources = Object.fromEntries(unique);
+      };
+    }
     function snapshot(analyses, databases, origin, args) {
       const pair = analyses.length === 2, counts = analyses.map(() => ({})), changes = {}, rows = [];
-      const sides = databases.map((db, i) => records(analyses[i], db, origin, counts[i], !pair));
+      const limits = {}, bindings = databases.map((db, i) => assignments(analyses[i], db, origin, limits));
+      const sides = databases.map((db, i) => records(analyses[i], db, origin, counts[i], !pair, bindings[i]));
       if (!pair) for (const { type, n } of databases[0].prepare("select type,count(*) n from records where type!='port' group by type").all()) counts[0][type] = n;
       let left = pair ? sides[0].next().value : null, right = sides.at(-1).next().value, total = 0;
       const offset = args.offset || 0, limit = 200;
-      const sites = analyses.map(() => /* @__PURE__ */ new Map()), unchanged = [], limits = {};
-      const project = (r) => r && { ...r.location, ...Object.fromEntries(Object.entries(r.detail).map(([k, v]) => [k, clip(v)])) };
-      const pending = [];
+      const sites = analyses.map(() => /* @__PURE__ */ new Map()), unchanged = [];
+      const project = (r) => r && { ...r.location, ...Object.fromEntries(Object.entries(r.detail).filter(([k]) => k !== "entityValues").map(([k, v]) => [k, k === "sql" ? v : clip(v)])) };
+      const pending = [], sqlContext = [], selected = [], inventories = analyses.map(() => []);
       function compare(before, after) {
         const { category, handler } = after || before;
         if (before && after && JSON.stringify(before.detail) === JSON.stringify(after.detail)) {
+          if (category === "port" && after.detail.sql) {
+            const { statement, destination } = require_semantic_effects();
+            const parsed = statement(after.detail);
+            if (parsed && sqlContext.length < 500) {
+              sqlContext.push({
+                target: destination(after.detail, parsed).target,
+                columns: [...parsed.mentions].slice(0, 128),
+                handler: clip(handler),
+                sql: clip(after.detail.sql),
+                before: before.location,
+                after: after.location
+              });
+            } else if (parsed) limits.partial = true;
+          }
           if (category === "port" && !/ingress|consume/.test(after.detail.type)) {
             if (unchanged.length < 4e3) unchanged.push([before, after]);
             else limits.partial = true;
@@ -2049,7 +2835,10 @@ var require_semantic_snapshot = __commonJS({
         if (total++ < offset || rows.length >= limit) return;
         const row = { category, handler: clip(handler), change, before: project(before), after: project(after) };
         rows.push(row);
-        if (category === "port") pending.push([row, before, after]);
+        if (category === "port") {
+          pending.push([row, before, after]);
+          if (!pair) selected.push(after);
+        }
       }
       while (left || right) {
         const cmp = order(left, right), first = cmp <= 0 ? left : right;
@@ -2057,10 +2846,12 @@ var require_semantic_snapshot = __commonJS({
           const same = (r2) => r2 && order({ ...r2, key: [...r2.key.slice(0, -1), first.key.at(-1)] }, first) === 0;
           const l = [], r = [];
           while (same(left)) {
+            if (inventories[0].length < limit) inventories[0].push(left);
             l.push(left);
             left = sides[0].next().value;
           }
           while (same(right)) {
+            if (pair && inventories[1].length < limit) inventories[1].push(right);
             r.push(right);
             right = sides.at(-1).next().value;
           }
@@ -2071,8 +2862,10 @@ var require_semantic_snapshot = __commonJS({
           if (cmp >= 0) right = sides.at(-1).next().value;
         }
       }
-      const trace = databases.map((db, i) => tracer(analyses[i], db, origin, sites[i], limits));
+      const trace = databases.map((db, i) => tracer(analyses[i], db, origin, sites[i], limits, !pair));
       for (const [row, l, r] of pending) {
+        if (l) bindings[0](l, row.before);
+        if (r) bindings.at(-1)(r, row.after);
         if (l) row.before.frames = trace[0](l.method);
         if (r) row.after.frames = trace.at(-1)(r.method);
       }
@@ -2084,10 +2877,39 @@ var require_semantic_snapshot = __commonJS({
           limits.partial = true;
           break;
         }
-        impacted.push({ category: "port", handler: r.handler, change: "potential", before: { ...project(l), frames: before }, after: { ...project(r), frames: after } });
+        const row = { category: "port", handler: r.handler, change: "potential", before: { ...project(l), frames: before }, after: { ...project(r), frames: after } };
+        bindings[0](l, row.before);
+        bindings[1](r, row.after);
+        impacted.push(row);
       }
+      const versions = pair ? inventories.map((ports, i) => {
+        const state = {}, walk = tracer(analyses[i], databases[i], origin, /* @__PURE__ */ new Map(), state, true);
+        const rows2 = [];
+        let bytes = 0;
+        for (const port of ports) {
+          const after = project(port);
+          bindings[i](port, after);
+          after.frames = walk(port.method);
+          const row = { category: "port", handler: clip(port.handler), change: "detected", before: null, after };
+          bytes += Buffer.byteLength(JSON.stringify(row));
+          if (bytes > 3e6 && rows2.length) break;
+          rows2.push(row);
+        }
+        const total2 = counts[i].port || 0;
+        return { rows: rows2, total: total2, nextOffset: rows2.length < total2 ? rows2.length : null, pathsLimited: !!state.partial };
+      }) : void 0;
+      const listings = analyses.map((a, i) => require_semantic_listing().listing(
+        a,
+        databases[i],
+        pair ? inventories[i].slice(0, versions[i].rows.length) : selected,
+        (r) => locate(a, r, origin),
+        args.listingSource === true
+      ));
       return {
+        listings,
+        versions,
         impacted,
+        sqlContext,
         pathsLimited: !!limits.partial,
         counts,
         changes,
@@ -2158,7 +2980,7 @@ var require_semantic_query_engine = __commonJS({
     var crypto = require("crypto");
     var readline = require("readline");
     var { DatabaseSync } = require("node:sqlite");
-    var INDEX_VERSION = "dt.semantic.navigation/v3";
+    var INDEX_VERSION = "dt.semantic.navigation/v4";
     var digest = (value) => crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
     var bounded = (value, fallback, min, max) => Number.isInteger(value) ? Math.max(min, Math.min(max, value)) : fallback;
     var identity = (a, symbol) => require_semantic_identity().code(a.repo, a.revisionKey || a.sha, symbol);

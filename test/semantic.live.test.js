@@ -30,6 +30,15 @@ test('real Joern service/library/TS flows, editable evidence, retained commits a
     javaSymbols=await T.call('semantic_search',{revisionSet:java.revisionSet,limit:100});for(const repo of ['P/orders','P/ledger','P/storage'])assert.ok(javaSymbols.results.some(n=>n.repo===repo),JSON.stringify(javaSymbols));
     const chain=await settle('semantic_query',{revisionSet:java.revisionSet,operation:'paths',from:{name:'onOrder',kind:'method'},to:{name:'write',kind:'method'},mode:'reachability',maxHops:12,waitMs:30000});assert.ok(chain.results.some(p=>p.nodes?.some(n=>n.repo==='P/ledger')&&p.nodes?.some(n=>n.repo==='P/storage')),JSON.stringify(chain));
   });
+  await t.test('retained native query arguments and earlier setters expand in the branch inventory',async()=>{
+    const inventory=await require('../lib/semantic-query').query({operation:'snapshot',listingSource:true},[{...S.load(java.analyses[0].id),ports:[]}]);
+    assert.ok(inventory.listings[0].methods.some(m=>m.name.includes('persistRow')&&m.lines?.some(line=>line.includes('repository.save(row)'))));
+    const writes=inventory.rows.filter(r=>r.handler?.includes('persistRow')).map(r=>r.after);
+    const group=require('../lib/semantic-effects').summarize(inventory).find(g=>g.target==='sales.order_rows');
+    assert.ok(group,JSON.stringify(writes));
+    assert.ok(group.flows.some(f=>f.field==='state_code'&&f.after.some(step=>step.value==='"READY"')),JSON.stringify(writes));
+    assert.ok(group.flows.some(f=>f.field==='state_code'&&f.after.some(step=>step.value==='"SENT"')),JSON.stringify(writes));
+  });
   await t.test('Spring transport endpoints resolve to retained composite CPG calls',async()=>{
     const paths=(from,to,mode='reachability')=>settle('semantic_query',{revisionSet:java.revisionSet,operation:'paths',mode,from,to,format:'full',waitMs:30000});
     const from={kind:'http-ingress',method:'POST',route:'/api/orders'};

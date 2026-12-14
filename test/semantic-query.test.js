@@ -381,3 +381,138 @@ test('effect pairing reports reordered writes even when their calls are identica
  assert.equal(d.rows[0].after.sourceOrder,2);
  assert.equal(d.rows[0].after.boundary.topic,'begin');
 });
+
+test('retained assignments distinguish changes to an unchanged SQL binding and preserve matching readers',async()=>{
+ const build=(commit,logic)=>analysis('P/check',sha(commit),[
+  symbol(1,'save','Library.save'),symbol(2,'read','Library.read'),
+  {type:'fact',id:'4',method:'1',file:'src/App.java',line:5,kind:'transformation',expression:'String state = '+logic},
+  {...call(9,1,null,'JdbcTemplate.update'),line:8,name:'update',arguments:[{index:1,code:'"update sales.orders set state = ?"'},{index:2,code:'state'}]},
+  {type:'port',portType:'db-write',call:'9',method:'1',id:'jdbc',file:'src/App.java',line:8},
+  {...call(10,2,null,'JdbcTemplate.query'),line:19,name:'query',arguments:[{index:1,code:'"select state from sales.orders"'}]},
+  {type:'port',portType:'db-read',call:'10',method:'2',id:'read',file:'src/App.java',line:19}
+ ]);
+ const diff=await Q.query({operation:'snapshot'},[build('a','oldState(order)'),build('b','newState(order)')]);
+ const [g]=require('../lib/semantic-effects').summarize(diff);
+ assert.equal(g.lines[0].field,'state · assignment');assert.equal(g.lines[0].a,'oldState(order)');assert.equal(g.lines[0].b,'newState(order)');
+ assert.equal(g.lines[0].level,'Possible');
+ assert.ok(g.related.some(i=>diff.sqlContext[i].handler==='Library.read'));
+});
+
+test('one retained caller supplies the changed argument to a library method with SQL in a local variable',async()=>{
+ const build=(commit,value)=>analysis('P/check',sha(commit),[
+  symbol(1,'route','Order.route'),symbol(2,'set','Lib.set'),
+  {...call(3,1,2,'Lib.set'),arguments:[{index:1,code:value}],code:'set('+value+')'},
+  {type:'fact',id:'4',method:'2',file:'src/App.java',line:5,kind:'transformation',expression:'String sql = "update sales.orders set total = ?"'},
+  {...call(9,2,null,'JdbcTemplate.update'),line:8,name:'update',arguments:[{index:1,code:'sql'},{index:2,code:'amount'}]},
+  {type:'port',portType:'db-write',call:'9',method:'2',id:'jdbc',file:'src/App.java',line:8}
+ ]);
+ const diff=await Q.query({operation:'snapshot'},[build('a','price'),build('b','priceWithTax')]);
+ const [g]=require('../lib/semantic-effects').summarize(diff);
+ assert.equal(g.target,'sales.orders');assert.equal(g.lines[0].field,'total · caller input');
+ assert.equal(g.lines[0].a,'price');assert.equal(g.lines[0].b,'priceWithTax');
+});
+
+test('both branch inventories retain unchanged sites and read their conditions independently of the diff',async()=>{
+ const build=(commit,condition)=>analysis('P/check',sha(commit),[
+  symbol(1,'save','Order.save'),
+  {type:'guard',id:'4',method:'1',file:'src/App.java',line:5,kind:'IF',expression:condition},
+  {type:'port',portType:'kafka-produce',method:'1',id:'p',file:'src/App.java',line:8,boundary:{topic:'stable'}}
+ ]);
+ const a=build('a','oldReady'),b=build('b','newReady');
+ const diff=await Q.query({operation:'snapshot'},[a,b]);
+ for(const [i,analysis] of [a,b].entries()){
+   const single=await Q.query({operation:'snapshot'},[analysis]);
+   assert.deepEqual(diff.versions[i].rows,single.rows);
+   assert.equal(diff.versions[i].rows[0].after.frames[0].excerpts[0].code,i?'newReady':'oldReady');
+   assert.equal(diff.versions[i].rows[0].after.frames[0].site,undefined);
+ }
+ const same=await Q.query({operation:'snapshot'},[a,a]);
+ assert.equal(same.total,0);
+ assert.deepEqual(same.versions.map(v=>v.total),[1,1]);
+ assert.equal(same.versions[0].rows[0].after.boundary.topic,'stable');
+});
+
+test('save retains earlier entity setters, field mappings and literal candidates on each pinned side',async()=>{
+ const build=(commit,state,extra=[])=>{
+   const facts=[],R=require('../lib/semantic-repository');
+   R.collect(facts,'src/Orders.java',`package p;
+interface Orders extends JpaRepository<Order, Long> {}`);
+   R.collect(facts,'src/Order.java',`package p;
+@Entity
+@Table(name="orders",schema="sales")
+class Order {
+ @Column(name="state_code")
+ String state;
+ @Transient String draft;
+}`);
+   const set=(n,obj,key,value)=>({...call(n,1,null,'p.Order.set'+key),line:n,name:'set'+key,code:obj+'.set'+key+'('+value+')',arguments:[{index:0,code:obj},{index:1,code:value}]});
+   const a=analysis('P/orders',sha(commit),[symbol(1,'write','p.App.write'),
+    set(2,'order','State','"discarded"'),
+    {type:'fact',id:'3',method:'1',file:'src/App.java',line:3,kind:'transformation',expression:'order = new Order()'},
+    {type:'fact',id:'4',method:'1',file:'src/App.java',line:4,kind:'transformation',expression:'String state = '+state},
+    set(5,'order','State','state'),set(6,'other','State','"wrong"'),set(7,'order','Draft','"draft"'),
+    ...extra.map(v=>set(8,'order','State',v)),
+    {...call(9,1,null,'p.Orders.save:p.Order(p.Order)'),line:9,name:'save',code:'orders.save(order)',arguments:[{index:1,code:'order'}]},
+    set(10,'order','State','"late"')]);
+   fs.writeFileSync(path.join(a.dir,'repositories.json'),JSON.stringify(facts));
+   return a;
+ };
+ const before=build('a','"PENDING"'),after=build('b','"READY"');
+ const d=await Q.query({operation:'snapshot'},[before,after]);
+ const port=d.rows.find(r=>r.category==='port');
+ assert.equal(port.after.writes.length,1);assert.equal(port.after.writes[0].line,5);
+ assert.equal(port.after.writes[0].columnName,'state_code');
+ assert.equal(port.after.writes[0].source.expression,'"READY"');
+ const [g]=require('../lib/semantic-effects').summarize(d);
+ assert.equal(g.flows[0].field,'state_code');
+ assert.equal(g.flows[0].before[0].value,'"PENDING"');
+ const multiple=await Q.query({operation:'snapshot'},[build('c','"B"',['"C"'])]);
+ assert.equal(multiple.rows[0].after.writes.length,2);
+ assert(!require('../lib/semantic-effects').summarize(multiple)[0].flows.some(f=>f.field==='state_code'));
+});
+
+test('native SQL constants preserve named, numbered and quoted bindings',async()=>{
+ const facts=[],R=require('../lib/semantic-repository');
+ R.collect(facts,'src/Queries.java',`package p;
+class Queries {
+ static final String UPDATE = "update sales.orders set state = :next, note = ':next', total = ?2 where id = ?3";
+}`);
+ R.collect(facts,'src/Orders.java',`package p;
+interface Orders extends JpaRepository<Order, Long> {
+ @Query(nativeQuery=true, value=Queries.UPDATE)
+ int write(@Param("next") String state, int price, Long id);
+}`);
+ const a=analysis('P/orders',sha('a'),[symbol(1,'run','p.App.run'),symbol(3,'write','p.Orders.write',{owner:'p.Orders',file:'src/Orders.java',abstract:true}),
+   {...call(5,1,3,'p.Orders.write'),name:'write',arguments:['"DONE"','amount','order.id'].map((code,i)=>({index:i+1,code}))}]);
+ fs.writeFileSync(path.join(a.dir,'repositories.json'),JSON.stringify(facts));
+ const d=await Q.query({operation:'snapshot'},[a]);
+ const site=d.rows[0].after;
+ assert.equal(site.sqlSource.file,'src/Queries.java');
+ assert.deepEqual(site.paramNames,['next','price','id']);
+ const parsed=require('../lib/semantic-effects').statement(site);
+ assert.deepEqual([...parsed.fields],[['state','"DONE"'],['note',"':next'"],['total','amount']]);
+ assert.equal(parsed.condition,'id = order.id');
+});
+
+test('listing retains both callers and reads exact uploaded source only when enabled',async()=>{
+ const a=analysis('P/check',sha('a'),[
+  symbol(1,'http','Api.http'),symbol(3,'listen','Consumer.listen'),symbol(5,'save','Common.save'),
+  call(8,1,5,'Common.save'),{...call(9,3,5,'Common.save'),line:3},
+  {...call(10,5,null,'JdbcTemplate.update'),line:6,name:'update',code:'jdbc.update(sql)'},
+  {type:'port',portType:'db-write',call:'10',method:'5',id:'jdbc',file:'src/App.java',line:6}
+ ]);
+ require('../lib/semantic-listing').retain(a.dir,'src/App.java',Buffer.from('save();\nreturn;\nsave();\nreturn;\n// retained\njdbc.update(sql);\n// outside'));
+ for(const listingSource of [false,true]){
+  const d=await Q.query({operation:'snapshot',listingSource},[a]);
+  const {methods,excerpts}=d.listings[0];
+  assert.equal(excerpts,!listingSource);
+  assert.deepEqual(methods.filter(m=>m.calls.some(c=>c.target==='5')).map(m=>m.name).sort(),['Api.http','Consumer.listen']);
+  const writer=methods.find(m=>m.name==='Common.save');
+  assert.deepEqual(writer.ports,[0]);
+  if(listingSource)assert.deepEqual(writer.lines,['// retained','jdbc.update(sql);']);
+  else{
+   assert(!JSON.stringify(methods).includes('// retained'));
+   assert.equal(writer.fragments[0].code,'jdbc.update(sql)');
+  }
+ }
+});
