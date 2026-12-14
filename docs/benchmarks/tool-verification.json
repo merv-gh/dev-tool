@@ -846,6 +846,7 @@
       "integrationReferences": [
         "test/boundaries-qwen.live.test.js",
         "test/reproduction.live.test.js",
+        "test/semantic.live.test.js",
         "test/template.live.test.js"
       ]
     },
