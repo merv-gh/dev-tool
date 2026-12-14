@@ -78,8 +78,12 @@ test('real Joern service/library/TS flows, editable evidence, retained commits a
     assert.notEqual(next.revisionSet,java.revisionSet);
     if(process.env.DT_EXPECT_JVM_REUSE==='1'){
       assert.equal(next.analyses[0].jvm,'reused');
-      assert.deepEqual(next.analyses[0].incremental,{files:9,rebuilt:1,reused:8});
+      const files=[orders,ledger,storage].flatMap(r=>git(r.dir,['ls-files','--','*.java']).split('\n').filter(Boolean)).length;
+      assert.deepEqual(next.analyses[0].incremental,{files,rebuilt:1,reused:files-1});
     }
+    const retained=[java,next].map(result=>({...S.load(result.analyses[0].id),ports:[]}));
+    const diff=await require('../lib/semantic-query').query({operation:'snapshot'},retained);
+    assert.ok(diff.rows.some(r=>r.category==='guard'&&r.before?.guard.includes('id <= 0')&&r.after?.guard.includes('id <= 17')),JSON.stringify(diff.changes));
     const guard=async revisionSet=>settle('semantic_query',{revisionSet,operation:'paths',mode:'controlflow',from:{kind:'method',name:'onOrder'},to:{kind:'call',name:'persist'},waitMs:30000});
     for(const [revisionSet,limit] of [[next.revisionSet,17],[java.revisionSet,0]]){
       const result=await guard(revisionSet);
