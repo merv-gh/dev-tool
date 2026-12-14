@@ -1,6 +1,6 @@
 {
   "protocol": "dt.release-inventory/v1",
-  "sourceDigest": "b2465dfa69a3b7273c1cdacfe0926e69686c0cd1f348d79250bad0f7f02b271a",
+  "sourceDigest": "2a3bc7b399a32d9a1283731d25786ccd9df6a88755e44c6ee961fa043fe19884",
   "tools": [
     {
       "name": "find",
@@ -1269,6 +1269,7 @@
         "test/files-delete.test.js",
         "test/flows.live.test.js",
         "test/javacheck.live.test.js",
+        "test/javacheck.test.js",
         "test/person-mutations.test.js",
         "test/task-harness.test.js",
         "test/task-model-evaluation.test.js",

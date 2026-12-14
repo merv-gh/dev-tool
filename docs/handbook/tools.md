@@ -7520,7 +7520,7 @@ Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) 
 
 ### workspace_read
 
-Read copyable workspace source with its line range, or list a folder. line_numbers=true adds display prefixes; never copy those prefixes into workspace_write content. Prefer exact find/replace edits for small fixes.
+Read path for one file or directory. Use paths for up to 16 files, 80 lines each by default. Pass the returned batch revision to workspace_write with the same paths. Missing files have null revisions. line_numbers=true adds display prefixes; never copy those prefixes into workspace_write content. Prefer exact find/replace edits for small fixes.
 
 Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) · Origin: built-in
 
@@ -7534,9 +7534,18 @@ Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) 
       "type": "string",
       "description": "Workspace id"
     },
+    "paths": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "maxItems": 16,
+      "description": "For multiple files supply all paths in one call."
+    },
     "path": {
       "type": "string",
-      "description": "File or folder path"
+      "description": "Single file or folder only"
     },
     "from": {
       "type": "integer",
@@ -7558,8 +7567,7 @@ Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) 
     }
   },
   "required": [
-    "workspace",
-    "path"
+    "workspace"
   ]
 }
 ```
@@ -7570,7 +7578,7 @@ Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) 
 
 ### workspace_write
 
-Write a file in a workspace: the whole content (new test files), or edits [{find, replace}] where each find must be unique. Exact first, then equivalent line breaks, escaped newlines and block indentation. Set exact=true per edit for literal matching and replacement. The change shows up in workspace_patch. A Java file is compiled right away against its module's classpath: the answer has compile.errors with their lines, compile.fixed (what was fixed in the file already: missing imports and static imports, throws Exception on tests, @MockBean/@MockitoBean for this Spring Boot, javax -> jakarta) and compile.suggestions (ready edits to choose from, e.g. which of several classes to import). Ambiguous imports are suggestions only, ranked with project and configured internal packages first, with reasons. Read compile before the next step; a file with errors does not need a test run to find them. check=false skips the check; fix=false checks but leaves the file as written (the fixes come as suggestions).
+Write one path with content or edits. For several files use files:[{path,find,replace},{path,content}] or edits per file. Use one expected_revision from workspace_read(paths) for the same set, or one per existing file. Without a revision batch content only creates new files. All files are validated before saving. Unique edits tolerate line breaks and block indentation unless exact=true. Review compile errors, fixes and suggestions after saving. Check workspace_patch for the diff.
 
 Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) · Origin: built-in
 
@@ -7584,9 +7592,62 @@ Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) 
       "type": "string",
       "description": "Workspace id"
     },
+    "files": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "find": {
+            "type": "string"
+          },
+          "replace": {
+            "type": "string"
+          },
+          "edits": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "find": {
+                  "type": "string"
+                },
+                "replace": {
+                  "type": "string"
+                },
+                "exact": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "find",
+                "replace"
+              ]
+            }
+          },
+          "expected_revision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    },
     "request_id": {
       "type": "string",
-      "description": "Optional idempotency key for selected saves. Retry the identical request with the same id."
+      "description": "Retry an identical selected save with the same id."
     },
     "binding": {
       "type": "string",
@@ -7619,15 +7680,14 @@ Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) 
           "find",
           "replace"
         ]
-      },
-      "description": "Replacements, applied in order"
+      }
     },
     "expected_revision": {
       "type": [
         "string",
         "null"
       ],
-      "description": "SHA256 from workspace_read. Required on a selected checkout. Use null to create."
+      "description": "File or batch revision from workspace_read. Null creates only."
     },
     "check": {
       "type": "boolean",
@@ -7645,8 +7705,7 @@ Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) 
     }
   },
   "required": [
-    "workspace",
-    "path"
+    "workspace"
   ]
 }
 ```

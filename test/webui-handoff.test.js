@@ -110,3 +110,49 @@ test('open reuses a unique remote checkout across chats without resetting it, fr
   });
   await A.run(actor('third'),()=>assert.rejects(W.open(opts),{code:'DT_WORKSPACE_CONFLICT'}));
 });
+
+test('one multi-file receipt survives a retry and detects edits from another WebUI chat',async()=>{
+  const a=chat('batch-a','casey'),b=chat('batch-b','casey');
+  const workspace=(await invoke(a,'workspace_create',{name:'batch'})).id;
+  await invoke(a,'workspace_resume',{workspace});
+  const paths=['first.txt','second.txt'];
+  const files=paths.map(path=>({path,content:'before'}));
+  await invoke(a,'workspace_write',{workspace,files});
+  const read=await invoke(a,'workspace_read',{workspace,paths});
+  const save={workspace,files:paths.map(path=>({path,find:'before',replace:'after'})),expected_revision:read.revision,request_id:'save-group'};
+  const result=await invoke(a,'workspace_write',save);
+  assert.equal(result.receipt.files.length,2);
+  assert.equal((await invoke(a,'workspace_write',save)).current,true);
+  await invoke(b,'workspace_resume',{workspace});
+  const next=await invoke(b,'workspace_read',{workspace,paths});
+  assert.equal(next.revision,result.revision);
+  await invoke(b,'workspace_write',{workspace,path:paths[0],expected_revision:result.files[0].revision,content:'newer'});
+  const retry=await invoke(a,'workspace_write',save);
+  assert.ok(retry.replayed&&!retry.current);
+  await invoke(a,'workspace_write',{workspace,files,expected_revision:next.revision},409);
+  assert.deepEqual((await invoke(a,'workspace_read',{workspace,paths})).files.map(f=>f.text),['newer','after']);
+});
+
+test('batch edit without copied hashes is pinned to one chat, selection and read snapshot',async()=>{
+  const a=chat('implicit-a','ellis'),b=chat('implicit-b','ellis');
+  const workspace=(await invoke(a,'workspace_create',{name:'pinned'})).id;
+  const paths=['first.txt','second.txt'];
+  const files=paths.map(path=>({path,content:'before'}));
+  await invoke(a,'workspace_resume',{workspace});
+  await invoke(a,'workspace_write',{workspace,files});
+  await invoke(b,'workspace_resume',{workspace});
+  const save={workspace,files:paths.map(path=>({path,find:'before',replace:'after'}))};
+  await invoke(a,'workspace_read',{workspace,paths});
+  await invoke(b,'workspace_write',save,400);
+  await invoke(a,'workspace_write',{workspace,files},409);
+  await invoke(a,'workspace_write',{workspace,files:save.files.slice(1)},400);
+  await invoke(a,'workspace_resume',{workspace});
+  await invoke(a,'workspace_write',save,400);
+  await invoke(a,'workspace_read',{workspace,paths});
+  await invoke(b,'workspace_read',{workspace,paths});
+  const wrote=await invoke(a,'workspace_write',{...save,request_id:'pair'});
+  assert.equal(wrote.files.length,2);
+  assert.ok((await invoke(a,'workspace_write',{...save,request_id:'pair'})).replayed);
+  await invoke(b,'workspace_write',save,409);
+  assert.deepEqual((await invoke(b,'workspace_read',{workspace,paths})).files.map(f=>f.text),['after','after']);
+});

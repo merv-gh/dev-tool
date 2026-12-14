@@ -294,3 +294,24 @@ test('concurrent warm compiler requests keep Unicode filenames and settle indepe
   assert.ok(answers.every(x=>x.ok),JSON.stringify(answers));
   for (const name of ['Заказ','客户']) assert.ok(fs.existsSync(path.join(root,name+'.class')));
 });
+
+test('batch checks use each module classpath even for duplicate qualified names', {skip:!JDK && 'no JDK'}, async()=>{
+  const W=require('../lib/workspace'), J=require('../lib/javacheck'), T=require('../lib/tools');
+  const {id:workspace}=await W.create({name:'distinct-modules'});
+  const root=W.checkId(workspace).path, modules=['orders','payment'];
+  const paths=modules.map(m=>m+'/src/main/java/example/Entry.java');
+  for(const module of modules)W.write(workspace,module+'/build.gradle',{content:"plugins { id 'java' }\n"});
+  const state=Object.fromEntries(modules.map(m=>[m,{classpath:[buildJar()],processorpath:[],
+    sources:[path.join(root,m,'src/main/java')],buildHash:J.buildHash(root)}]));
+  fs.writeFileSync(path.join(home,'cache','work',workspace+'.check.json'),JSON.stringify(state));
+  const content='package example; public class Entry { public int value(){ return 12; } }\n';
+  const external='payment/src/main/java/example/Consumer.java';
+  W.write(workspace,external,{content:'package example; public class Consumer { int run(Entry entry) { return entry.value(); } }'});
+  const save=await T.call('workspace_write',{workspace,files:paths.map(path=>({path,content}))});
+  assert.deepEqual(save.compile.modules.map(c=>[c.module,c.ok,c.checked]),[['orders',true,1],['payment',true,2]],JSON.stringify(save.compile));
+  assert.deepEqual(save.compile.modules[0].otherModuleCallers,[{file:external,module:'payment'}]);
+  const bad=await T.call('workspace_write',{workspace,expected_revision:save.revision,
+    files:paths.map((path,i)=>({path,find:'return 12;',replace:i?'return unknown();':'return 42;'}))});
+  assert.deepEqual(bad.compile.modules.map(m=>m.ok),[true,false]);
+  assert.equal(bad.compile.modules[1].errors[0].file,paths[1]);
+});

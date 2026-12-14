@@ -18271,7 +18271,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "b2465dfa69a3b7273c1cdacfe0926e69686c0cd1f348d79250bad0f7f02b271a",
+      sourceDigest: "2a3bc7b399a32d9a1283731d25786ccd9df6a88755e44c6ee961fa043fe19884",
       machines: [
         {
           id: "IO.atomic-file",
@@ -20945,7 +20945,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/workspace.js",
-              line: 356,
+              line: 396,
               snippet: "const lifecycle = require('./state-machine').create(require('./lifecycles').workspacePush);"
             }
           ],
@@ -21235,7 +21235,7 @@ var require_self_model_catalog = __commonJS({
             },
             {
               file: "lib/workspace.js",
-              line: 495,
+              line: 535,
               snippet: "function preparations(){return opening ||= new(require('./keyed-work').KeyedWork)(require('./lifecycles').preparation,{retainTick:false});}"
             }
           ],
@@ -54083,8 +54083,8 @@ var require_model_tools = __commonJS({
       scenario_run: "For automatic JVM checks pass workspace alone. Compare generated positive and negative cases against HEAD. Supply package only for an existing packaged scenario. Poll with job.",
       workspace_open: "Open a writable checkout by service or project and repo. Reuse preserves local edits. Check id and revision.",
       test_run: "Run workspace tests. Omit tests for all, scope=diff for affected. files writes first. For JVM changes use behavior=true (automatic HEAD comparison) and coverage=true. Poll with job only.",
-      workspace_read: "Read checkout source and its revision before editing. Use the same workspace and path for writes.",
-      workspace_write: "Save in the selected checkout. Use expected_revision from workspace_read, null for a new file. Give content or unique edits. Line breaks and block indentation adapt unless exact=true per edit.",
+      workspace_read: 'For multiple files make ONE call {"workspace":"ID","paths":["A","B"]}. Use path only for a single file.',
+      workspace_write: 'After a selected batch read, save the same files in ONE call {"workspace":"ID","files":[{"path":"A","find":"old","replace":"new"},{"path":"B","find":"old","replace":"new"}]}. Whole files: content with expected_revision (null to create). Single file: path and edits.',
       workspace_resume: "Resume across chats. Inspect choices, select workspace by id, then use workspace_patch for live changes.",
       change_investigate: "For control-flow bugs use repos, target=source path and joern=true, or target=entry method and sink=call name for paired Joern dataflow and controlflow. Trace callers and possible effects before editing. Use repos=PROJECT/repo for indexed sources or workspace=checkout ID and target=exact path. Poll running jobs with the same arguments plus job.",
       code: "Execute JavaScript with await tools.NAME(args). Use tools.tool_describe({name}) for contracts. Return only needed facts and evidence links. Never expose secrets.",
@@ -54100,7 +54100,7 @@ var require_model_tools = __commonJS({
       "test_run.files": "Write before testing. Read existing file revisions first.",
       "test_run.fixture_runtime": "Owned local lease. Mutually exclusive with db, ddl_path and fixture_path.",
       "test_run.coverage": "Measure changed JVM lines and branches.",
-      "workspace_write.expected_revision": "Current file revision or null to create.",
+      "workspace_write.expected_revision": "File or batch revision, null to create.",
       "change_investigate.joern": "Require exact Java analysis.",
       "code.code": "JavaScript with explicit return."
     };
@@ -61478,7 +61478,7 @@ ${fs3.readFileSync(f, "utf8")}`).join("\n"));
       const files = /* @__PURE__ */ new Set();
       for (const [from, to] of graph.edges || []) {
         const cls = String(to).split("#")[0];
-        if (!ids.has(cls)) continue;
+        if (!ids.has(cls) || ids.has(String(from).split("#")[0])) continue;
         const c = graph.classes.find((x) => from === x.id || String(from).startsWith(`${x.id}#`));
         if (c && !rels.includes(c.file) && /\.java$/.test(c.file)) files.add(c.file);
         if (files.size >= max) break;
@@ -61531,7 +61531,13 @@ ${fs3.readFileSync(f, "utf8")}`).join("\n"));
       ];
       if (st.release && st.javaMajor && st.release <= st.javaMajor) options.push("--release", String(st.release));
       if (st.javaMajor >= 21) options.push("-proc:full");
-      const users = usersOf(graph, root, java);
+      const users = [], otherModuleCallers = [];
+      for (const file of usersOf(graph, root, java)) {
+        const module3 = require_testrun().plan(root, [file]).module;
+        if (module3 === p.module) users.push(file);
+        else otherModuleCallers.push({ file, module: module3 });
+      }
+      const followUp = otherModuleCallers.length ? { otherModuleCallers, next: "Run test_run for callers in other modules." } : {};
       const fixed = [], original = /* @__PURE__ */ new Map();
       let r, errors = [], suggestions = [], alsoBroken = [], firstErrors = null;
       try {
@@ -61566,9 +61572,9 @@ ${fs3.readFileSync(f, "utf8")}`).join("\n"));
             const now = fs3.readFileSync(path3.join(root, f), "utf8");
             offered.push({ file: f, why: `clear fixes, not applied (fix=false): ${fixed.filter((x) => x.startsWith(`${f}: `)).map((x) => x.slice(f.length + 2)).join("; ")}`, edits: editsBetween(text, now) });
           }
-          return { ok: false, ms: Date.now() - started, compileMs: r.ms, checked: java.length + users.length, errors: firstErrors, suggestions: [...offered, ...suggestions.map((x) => ({ ...x, afterFixes: true }))], ...alsoBroken.length ? { alsoBroken: alsoBroken.slice(0, 10) } : {} };
+          return { ...followUp, ok: false, ms: Date.now() - started, compileMs: r.ms, checked: java.length + users.length, errors: firstErrors, suggestions: [...offered, ...suggestions.map((x) => ({ ...x, afterFixes: true }))], ...alsoBroken.length ? { alsoBroken: alsoBroken.slice(0, 10) } : {} };
         }
-        return { ok: !errors.length && !alsoBroken.filter((e) => users.includes(e.file)).length, ms: Date.now() - started, compileMs: r.ms, checked: java.length + users.length, errors, ...fixed.length ? { fixed } : {}, ...suggestions.length ? { suggestions } : {}, ...alsoBroken.length ? { alsoBroken: alsoBroken.slice(0, 10) } : {} };
+        return { ...followUp, ok: !errors.length && !alsoBroken.filter((e) => users.includes(e.file)).length, ms: Date.now() - started, compileMs: r.ms, checked: java.length + users.length, errors, ...fixed.length ? { fixed } : {}, ...suggestions.length ? { suggestions } : {}, ...alsoBroken.length ? { alsoBroken: alsoBroken.slice(0, 10) } : {} };
       } finally {
         if (!autofix) for (const [f, text] of original) W.write(id, f, { content: text });
       }
@@ -69094,7 +69100,8 @@ var require_task_investigation = __commonJS({
       (run.investigations ||= {})[key(workspace, target)] = pin;
     }
     function check(run, name, args) {
-      const files = name === "test_run" ? args.files : ["workspace_write", "workspace_delete"].includes(name) ? [args] : null;
+      const batch = name === "workspace_write" && Array.isArray(args.files);
+      const files = name === "test_run" || batch ? args.files : ["workspace_write", "workspace_delete"].includes(name) ? [args] : null;
       if (!Array.isArray(files) || !files.length || !args.workspace) return;
       const workspace = args.workspace, meta = W.checkId(workspace);
       let digest;
@@ -69102,7 +69109,8 @@ var require_task_investigation = __commonJS({
         const { full, rel } = W.resolvePath(meta, file.path);
         if (!production(rel) || !require("node:fs").existsSync(full)) continue;
         const pin = run.investigations?.[key(workspace, rel)];
-        if (!pin || pin.turn >= run.counts.modelCalls || pin.revision !== file.expected_revision || pin.digest !== (digest ??= W.reindex(workspace).sourceDigest))
+        const expected = batch && args.expected_revision && file.expected_revision === void 0 ? W.read(workspace, rel, { from: 1, to: 1 }).revision : file.expected_revision;
+        if (!pin || pin.turn >= run.counts.modelCalls || pin.revision !== expected || pin.digest !== (digest ??= W.reindex(workspace).sourceDigest))
           throw D.invalid("Before changing existing JVM source, call change_investigate with " + JSON.stringify({ workspace, target: rel }) + " and inspect the returned callers, outbound effects and gaps in a separate turn. Read the current file revision before saving.", "DT_TASK_GATES", 409);
       }
     }
@@ -69718,7 +69726,7 @@ For service inventory use service_boundaries. Search cached find and published p
     async function callTool(r, name, args) {
       const scope = authority(r);
       A.checkTool(name);
-      if (name === "workspace_write" && args.expected_revision === void 0 || name === "test_run" && args.files?.some((f) => f.expected_revision === void 0))
+      if (name === "workspace_write" && args.files === void 0 && args.expected_revision === void 0 || name === "test_run" && args.files?.some((f) => f.expected_revision === void 0))
         throw invalid("Read first and supply expected_revision for every file, or null for a new file", "DT_ARGUMENT_INVALID");
       if (name === "test_run" && args.job) throw invalid("Task tests wait for their own job. Start a fresh run for publication proof.", "DT_ARGUMENT_INVALID");
       if (name === "test_run") args = { ...args, behavior: true, coverage: args.coverage ?? true };
@@ -70259,6 +70267,113 @@ var require_workspace_edits = __commonJS({
   }
 });
 
+// lib/workspace-batch.js
+var require_workspace_batch = __commonJS({
+  "lib/workspace-batch.js"(exports2, module2) {
+    var crypto = require("node:crypto");
+    var path3 = require("node:path");
+    var { invalid } = require_durable_private_store();
+    var limit = 16;
+    function revision(id, files) {
+      const versions = files.map((f) => [f.path, f.revision]).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+      return "batch-" + crypto.createHash("sha256").update(JSON.stringify([id, versions])).digest("hex").slice(0, 24);
+    }
+    function checkPaths(paths) {
+      const seen = /* @__PURE__ */ new Set();
+      for (const file of paths) {
+        if (!file || path3.isAbsolute(file) || path3.win32.isAbsolute(file) || file.split(/[\\/]/).includes(".."))
+          throw invalid("Use relative workspace file paths without ..");
+        const key = path3.normalize(file).normalize("NFC").toLowerCase();
+        if (seen.has(key)) throw invalid("Duplicate batch path " + file + ". Put all replacements for one file in edits.");
+        seen.add(key);
+      }
+    }
+    function read(a) {
+      const W = require_workspace();
+      if (a.path !== void 0) throw invalid("Choose path or paths, not both.");
+      checkPaths(a.paths);
+      const files = a.paths.map((file) => {
+        try {
+          const { id, entries, ...result } = W.read(a.workspace, file, {
+            from: a.from,
+            to: a.to ?? (a.all ? Number.MAX_SAFE_INTEGER : (a.from || 1) + 79),
+            lineNumbers: a.line_numbers === true
+          });
+          if (entries) throw invalid("Use path for a directory. Expected a file at " + file);
+          return result;
+        } catch (error) {
+          if (error.code !== "DT_WORKSPACE_FILE_MISSING") throw error;
+          return { path: W.resolvePath(W.checkId(a.workspace), file).rel, revision: null, missing: true };
+        }
+      });
+      const token = revision(a.workspace, files);
+      if (!a.all) for (const file of files) {
+        if (!file.missing) delete file.revision;
+        if (!file.line_numbers) delete file.line_numbers;
+      }
+      return {
+        id: a.workspace,
+        revision: token,
+        files,
+        next: "Use one workspace_write with this revision as expected_revision and files [{path,find,replace}] for the same paths. Use content for a new file."
+      };
+    }
+    function normalize(a) {
+      if (["path", "content", "edits", "find", "replace"].some((k) => a[k] !== void 0))
+        throw invalid("Use files alone. Put each path and change inside files.");
+      checkPaths(a.files.map((f) => f.path));
+      return a.files.map((file, i) => {
+        const { path: path4, content, edits, find, replace, expected_revision } = file;
+        const flat = find !== void 0 || replace !== void 0;
+        const label = "files[" + i + "] " + path4;
+        if (Number(content !== void 0) + Number(edits !== void 0) + Number(flat) !== 1 || flat && (!find || replace === void 0) || edits && !edits.length)
+          throw invalid(label + ": provide content, find and replace, or a non-empty edits array.");
+        if (a.expected_revision === void 0 && expected_revision === void 0 && content === void 0)
+          throw invalid(label + ": read the paths first and pass expected_revision for the batch or each existing file.");
+        const expected = expected_revision === void 0 && a.expected_revision == null ? null : expected_revision;
+        if (a.expected_revision === null && expected !== null) throw invalid(label + ": null batch revision only creates files.");
+        return { path: path4, content, edits: flat ? [{ find, replace }] : edits, expected_revision: expected };
+      });
+    }
+    async function save(a) {
+      const W = require_workspace();
+      const files = normalize(a);
+      const written = W.writeBatch(a.workspace, files, a.expected_revision);
+      const checks = [];
+      if (a.check !== false) {
+        const root = W.checkId(a.workspace).path;
+        const groups = /* @__PURE__ */ new Map();
+        for (const { path: file } of written) {
+          if (!/\.(java|kt)$/.test(file)) continue;
+          const module3 = require_testrun().plan(root, [file]).module;
+          if (!groups.has(module3)) groups.set(module3, []);
+          groups.get(module3).push(file);
+        }
+        for (const [module3, paths] of groups) {
+          const result = await require_javacheck().check(a.workspace, paths, { fix: a.fix }).catch((e) => ({ skipped: e.message }));
+          if (result) checks.push({ module: module3, ...result });
+        }
+      }
+      const results = written.map(({ id, ...file }) => {
+        if (checks.length && file.path.endsWith(".java")) {
+          const current = W.read(id, file.path, { from: 1, to: 1 });
+          file.revision = current.revision;
+          file.lines = current.lines;
+          file.bytes = require("node:fs").statSync(W.resolvePath(W.checkId(id), file.path).full).size;
+        }
+        return file;
+      });
+      return {
+        id: a.workspace,
+        revision: revision(a.workspace, results),
+        files: results,
+        ...checks.length ? { compile: checks.length === 1 ? checks[0] : { modules: checks } } : {}
+      };
+    }
+    module2.exports = { limit, read, revision, save };
+  }
+});
+
 // lib/workspace.js
 var require_workspace = __commonJS({
   "lib/workspace.js"(exports2, module2) {
@@ -70526,21 +70641,25 @@ ${BUILD_OUTPUT.join("\n")}
       }
       return { id, path: r, revision, from, to: end, lines, ...!lineNumbers ? { line_numbers: false } : {}, text: range.join("") };
     }
-    function prepareWrite(id, rel, { content, edits, expected_revision } = {}) {
-      require_task_harness().assertWorkspaceWrite(id);
-      const m = checkId(id);
-      const { full, rel: r } = resolvePath(m, rel);
+    function prepareWrite(id, rel, { content, edits, expected_revision } = {}, snapshot) {
+      if (!snapshot) require_task_harness().assertWorkspaceWrite(id);
+      const m = snapshot ? snapshot.meta : checkId(id);
+      const { full, rel: r } = snapshot || resolvePath(m, rel);
       if (!edits?.length && /\.java$/i.test(r) && typeof content === "string" && /^\s*\d+ {2,}\S/.test(content) && content.split("\n").filter((line) => /^\s*\d+ {2}/.test(line)).length >= 3) throw Object.assign(new Error("Java content contains display line-number prefixes. The source was preserved. Use edits with exact find/replace, or workspace_read with line_numbers:false and write plain source."), { code: "DT_WORKSPACE_NUMBERED_CONTENT" });
       let text;
       const adjustedEdits = [];
-      const existed = fs3.existsSync(full);
+      const existed = snapshot ? snapshot.before !== null : fs3.existsSync(full);
       if (expected_revision !== void 0) {
-        const current = existed ? crypto.createHash("sha256").update(fs3.readFileSync(full)).digest("hex") : null;
-        if (current !== expected_revision) throw Object.assign(new Error("Workspace file changed; reload and reconcile this draft before saving with expected_revision"), { code: "DT_WORKSPACE_CONFLICT", statusCode: 409 });
+        const current = snapshot ? snapshot.revision : existed ? crypto.createHash("sha256").update(fs3.readFileSync(full)).digest("hex") : null;
+        if (current !== expected_revision) throw require_durable_private_store().invalid(
+          "Workspace file changed; reload and reconcile this draft before saving with expected_revision",
+          "DT_WORKSPACE_CONFLICT",
+          409
+        );
       }
       if (edits && edits.length) {
         if (!existed) throw new Error(`no file ${r} to edit (give content to create it)`);
-        text = fs3.readFileSync(full, "utf8");
+        text = snapshot ? snapshot.before.toString("utf8") : fs3.readFileSync(full, "utf8");
         for (const [i, e] of edits.entries()) {
           const result = require_workspace_edits().applyEdit(text, e, i, r);
           text = result.text;
@@ -70573,21 +70692,60 @@ ${BUILD_OUTPUT.join("\n")}
     function write(id, rel, options) {
       return exclusive(id, () => install(prepareWrite(id, rel, options)));
     }
-    function writeBatch(id, files) {
-      return exclusive(id, () => installBatch(id, files));
+    function writeBatch(id, files, expected) {
+      return exclusive(id, () => installBatch(id, files, expected));
     }
-    function installBatch(id, files) {
-      const prepared = files.map((f) => prepareWrite(id, f.path, f));
-      const names = prepared.map((f) => f.full);
+    function installBatch(id, files, expected) {
+      if (!files.length) return [];
+      require_task_harness().assertWorkspaceWrite(id);
+      const m = checkId(id);
+      const snapshots = files.map((file) => {
+        const { full, rel } = resolvePath(m, file.path);
+        const stat = fs3.existsSync(full) ? fs3.statSync(full) : null;
+        if (stat && !stat.isFile()) throw new Error("Expected a regular file at " + rel);
+        const before = stat ? fs3.readFileSync(full) : null;
+        const revision = before === null ? null : crypto.createHash("sha256").update(before).digest("hex");
+        return { meta: m, rel, full, before, revision, mode: stat && stat.mode & 511 };
+      });
+      const names = snapshots.map((f) => f.full);
       if (names.some((n, i) => names.some((other, j) => i !== j && (other === n || other.startsWith(n + path3.sep)))))
         throw new Error("Duplicate or overlapping workspace paths");
-      return prepared.map(install);
+      if (expected != null && require_workspace_batch().revision(id, snapshots.map((f) => ({ path: f.rel, revision: f.revision }))) !== expected)
+        throw require_durable_private_store().invalid("Batch changed or paths differ. Read the same paths again and reconcile before saving. No files written.", "DT_WORKSPACE_CONFLICT", 409);
+      const prepared = files.map((file, i) => {
+        try {
+          return prepareWrite(id, file.path, file, snapshots[i]);
+        } catch (error) {
+          error.message = "files[" + i + "] " + file.path + ": " + error.message;
+          throw error;
+        }
+      });
+      touch(id, { dirty: true });
+      const written = [];
+      try {
+        for (const file of prepared) written.push(install(file, true));
+        return written;
+      } catch (error) {
+        const failed = [];
+        for (const old of snapshots.slice(0, written.length).reverse()) {
+          try {
+            if (old.before === null) fs3.unlinkSync(old.full);
+            else require_atomic_file().atomicFile(old.full, old.before, { mode: old.mode });
+          } catch {
+            failed.push(old.rel);
+          }
+        }
+        error.message = "Failed saving " + prepared[written.length].r + ": " + error.message + (failed.length ? ". Rollback incomplete. Check workspace_patch for " + failed.join(", ") : ". No file changes retained.");
+        throw error;
+      }
     }
-    function install({ id, m, full, r, text, existed, adjustedEdits }) {
+    function install({ id, m, full, r, text, existed, adjustedEdits }, batch = false) {
       require_atomic_file().atomicFile(full, text, { mode: existed ? fs3.statSync(full).mode & 511 : void 0 });
-      m.dirty = true;
-      m.usedAt = (/* @__PURE__ */ new Date()).toISOString();
-      writeJson(metaFile(id), m);
+      if (!batch) {
+        m.dirty = true;
+        m.usedAt = (/* @__PURE__ */ new Date()).toISOString();
+        writeJson(metaFile(id), m);
+      }
       return { id, path: r, created: !existed, ...adjustedEdits.length ? { adjustedEdits } : {}, revision: crypto.createHash("sha256").update(text).digest("hex"), bytes: Buffer.byteLength(text), lines: text.split(/\r\n|[\r\n\u2028\u2029]/).length };
     }
     function remove(id, rel, options) {
@@ -78948,7 +79106,7 @@ var require_workspace_selection = __commonJS({
         delete input.binding;
       }
       if (name === "workspace_editor" && (!args.action || args.action === "list")) delete input.workspace;
-      if (name === "workspace_write" && args.expected_revision === void 0)
+      if (name === "workspace_write" && args.files === void 0 && args.expected_revision === void 0)
         throw conflict("Read the file and pass expected_revision, or null to create it.");
       if (name === "test_run" && args.files?.some((f) => f.expected_revision === void 0))
         throw conflict("Each test_run file needs expected_revision, or null for a new file.");
@@ -78964,17 +79122,34 @@ var require_workspace_selection = __commonJS({
           const prior = s.read(key);
           if (prior) {
             if (prior.digest !== digest) throw conflict("Request id already used for a different save.");
-            const file = await checkout(selected.project, "workspace_read", { workspace: selected.workspace, path: input.path, from: 1, to: 1 }, selected.workspace);
+            const read = Array.isArray(input.files) ? { paths: input.files.map((f) => f.path) } : { path: input.path };
+            const file = await checkout(selected.project, "workspace_read", { workspace: selected.workspace, ...read, from: 1, to: 1 }, selected.workspace);
             if (!prior.receipt) throw conflict("Uncertain save. Read the current file and reconcile before a new request.");
             return { id: selected.workspace, ...prior.receipt, receipt: prior.receipt, replayed: true, current: file.revision === prior.receipt.revision };
           }
           s.write(key, { digest });
         }
+        if (name === "workspace_write" && Array.isArray(input.files) && input.expected_revision === void 0) {
+          const pin = s.read("batch-read");
+          if (pin && pin.binding === target.binding && pin.workspace === target.workspace && pin.project === target.project && input.files.length === pin.paths.length && input.files.every((f) => f && pin.paths.includes(f.path) && f.expected_revision === void 0 && (f.content === void 0 || pin.missing.includes(f.path)))) {
+            input.expected_revision = pin.revision;
+          }
+        }
         const result = await checkout(selected.project, name, input, selected.workspace);
+        if (name === "workspace_read" && Array.isArray(input.paths) && target.binding) {
+          s.write("batch-read", {
+            ...target,
+            revision: result.revision,
+            paths: result.files.map((f) => f.path),
+            missing: result.files.filter((f) => f.missing).map((f) => f.path)
+          });
+          result.next = "For these same paths use workspace_write with files [{path,find,replace}]. The read revision is checked automatically. Pass expected_revision explicitly to replace an entire existing file.";
+        }
         if (name === "workspace_editor" && Array.isArray(result.workspaces))
           return { ...result, workspaces: result.workspaces.filter((w) => w.id === selected.workspace), destination: target };
         if (name === "workspace_write" || name === "workspace_editor" && args.action === "save") {
-          const receipt = { ...target, path: result.path, revision: result.revision, bytes: result.bytes, at: (/* @__PURE__ */ new Date()).toISOString() };
+          const saved = name === "workspace_write" && Array.isArray(input.files) ? { files: result.files.map(({ path: path4, revision, bytes, created }) => ({ path: path4, revision, bytes, created })) } : { path: result.path, bytes: result.bytes };
+          const receipt = { ...target, ...saved, revision: result.revision, at: (/* @__PURE__ */ new Date()).toISOString() };
           try {
             if (key) s.write(key, { digest, receipt });
             s.write("last", receipt);
@@ -81428,6 +81603,15 @@ var require_tools_code = __commonJS({
       const bool = (description, def = false) => ({ type: "boolean", default: def, description });
       const list = (description) => ({ type: "array", items: { type: "string" }, description });
       const CHECK = { check: bool("Compile the written Java files right away", true), fix: bool("Apply the clear compile fixes to the files (false: offer them as suggestions)", true) };
+      const batch = require_workspace_batch();
+      const string = { type: "string" };
+      const edits = { type: "array", items: { type: "object", properties: { find: string, replace: string, exact: { type: "boolean" } }, required: ["find", "replace"] } };
+      const files = { type: "array", minItems: 1, maxItems: batch.limit, items: {
+        type: "object",
+        additionalProperties: false,
+        properties: { path: string, content: string, find: string, replace: string, edits, expected_revision: { type: ["string", "null"] } },
+        required: ["path"]
+      } };
       const repos = { description: "Index keys: PROJECT/repo, name, glob, workspace id or immutable revisionKey from code_index; comma separated. Empty: latest fetched repos.", type: "string" };
       const R = () => require_results();
       const keysOf = (spec) => {
@@ -81677,21 +81861,35 @@ var require_tools_code = __commonJS({
         {
           name: "workspace_read",
           group: "code",
-          description: "Read copyable workspace source with its line range, or list a folder. line_numbers=true adds display prefixes; never copy those prefixes into workspace_write content. Prefer exact find/replace edits for small fixes.",
-          input: { workspace: str("Workspace id"), path: str("File or folder path"), from: int("First line", 1), to: int("Last line"), line_numbers: bool("Add display line-number prefixes (plain source by default)", false) },
-          required: ["workspace", "path"],
-          run: (a) => require_workspace().read(a.workspace, a.path, { from: a.from || 1, to: a.to ?? (a.all ? Number.MAX_SAFE_INTEGER : void 0), lineNumbers: a.line_numbers === true })
+          description: "Read path for one file or directory. Use paths for up to 16 files, 80 lines each by default. Pass the returned batch revision to workspace_write with the same paths. Missing files have null revisions. line_numbers=true adds display prefixes; never copy those prefixes into workspace_write content. Prefer exact find/replace edits for small fixes.",
+          input: { workspace: str("Workspace id"), paths: { type: "array", items: string, minItems: 1, maxItems: batch.limit, description: "For multiple files supply all paths in one call." }, path: str("Single file or folder only"), from: int("First line", 1), to: int("Last line"), line_numbers: bool("Add display line-number prefixes (plain source by default)", false) },
+          required: ["workspace"],
+          run: (a) => {
+            if (a.paths !== void 0) return batch.read(a);
+            if (!a.path) throw require_durable_private_store().invalid("Give path for one file or paths for a batch.");
+            return require_workspace().read(a.workspace, a.path, { from: a.from || 1, to: a.to ?? (a.all ? Number.MAX_SAFE_INTEGER : void 0), lineNumbers: a.line_numbers === true });
+          }
         },
         {
           name: "workspace_write",
           logArgs: ["workspace", "path", "expected_revision"],
           group: "code",
-          description: "Write a file in a workspace: the whole content (new test files), or edits [{find, replace}] where each find must be unique. Exact first, then equivalent line breaks, escaped newlines and block indentation. Set exact=true per edit for literal matching and replacement. The change shows up in workspace_patch. A Java file is compiled right away against its module's classpath: the answer has compile.errors with their lines, compile.fixed (what was fixed in the file already: missing imports and static imports, throws Exception on tests, @MockBean/@MockitoBean for this Spring Boot, javax -> jakarta) and compile.suggestions (ready edits to choose from, e.g. which of several classes to import). Ambiguous imports are suggestions only, ranked with project and configured internal packages first, with reasons. Read compile before the next step; a file with errors does not need a test run to find them. check=false skips the check; fix=false checks but leaves the file as written (the fixes come as suggestions).",
-          input: { workspace: str("Workspace id"), request_id: str("Optional idempotency key for selected saves. Retry the identical request with the same id."), binding: str("Selection revision from workspace_resume or workspace_read.destination.binding"), path: str("File path"), content: str("Whole file content"), edits: { type: "array", items: { type: "object", properties: { find: { type: "string" }, replace: { type: "string" }, exact: { type: "boolean" } }, required: ["find", "replace"] }, description: "Replacements, applied in order" }, expected_revision: { type: ["string", "null"], description: "SHA256 from workspace_read. Required on a selected checkout. Use null to create." }, ...CHECK },
-          required: ["workspace", "path"],
-          // compiled at once against the module's classpath: errors with their lines, clear fixes applied (imports,
-          // throws Exception, @MockBean/@MockitoBean), the rest offered as ready edits
+          description: "Write one path with content or edits. For several files use files:[{path,find,replace},{path,content}] or edits per file. Use one expected_revision from workspace_read(paths) for the same set, or one per existing file. Without a revision batch content only creates new files. All files are validated before saving. Unique edits tolerate line breaks and block indentation unless exact=true. Review compile errors, fixes and suggestions after saving. Check workspace_patch for the diff.",
+          input: {
+            workspace: str("Workspace id"),
+            files,
+            request_id: str("Retry an identical selected save with the same id."),
+            binding: str("Selection revision from workspace_resume or workspace_read.destination.binding"),
+            path: str("File path"),
+            content: str("Whole file content"),
+            edits,
+            expected_revision: { type: ["string", "null"], description: "File or batch revision from workspace_read. Null creates only." },
+            ...CHECK
+          },
+          required: ["workspace"],
           run: (a) => require_workspace().exclusive(a.workspace, async () => {
+            if (a.files !== void 0) return batch.save(a);
+            if (!a.path) throw require_durable_private_store().invalid("Give path for one file or files for a batch.");
             const w = require_workspace().write(a.workspace, a.path, { content: a.content, edits: a.edits, expected_revision: a.expected_revision });
             if (a.check === false) return w;
             const compile = await require_javacheck().check(a.workspace, [w.path], { fix: a.fix }).catch((e) => ({ skipped: e.message }));
@@ -87534,7 +87732,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "b2465dfa69a3b7273c1cdacfe0926e69686c0cd1f348d79250bad0f7f02b271a";
+      if (true) return "2a3bc7b399a32d9a1283731d25786ccd9df6a88755e44c6ee961fa043fe19884";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");

@@ -273,6 +273,8 @@ test('change worker must see checkout-specific impact before edits, including in
   return {id,revision:write.revision};
  });
  P.checkpoint({id:task.id,expected_revision:task.revision,workspaces:[workspace]});
+ const notes={path:'notes.txt',content:'checked'};
+ const batch=A.run(scope,()=>require('../lib/workspace-batch').read({workspace,paths:[file,notes.path]}));
  const edit={path:file,content:'package shop;\npublic class Orders { public void place() { return; } }',expected_revision:revision};
  brain=payload=>{
   const count=payload.messages.filter(m=>m.role==='assistant').length;
@@ -280,9 +282,9 @@ test('change worker must see checkout-specific impact before edits, including in
    call('blind','workspace_write',{workspace,...edit,check:false}),
    call('inline','test_run',{workspace,files:[edit]}),
    call('probe','change_investigate',{workspace,target:file}),
-   call('batch','workspace_write',{workspace,...edit,check:false})
+   call('batch','workspace_write',{workspace,files:[notes,{path:file,content:edit.content}],expected_revision:batch.revision,check:false})
   ]);
-  if(count===1)return response([call('save','workspace_write',{workspace,...edit,check:false})]);
+  if(count===1)return response([call('save','workspace_write',{workspace,files:[notes,{path:file,content:edit.content}],expected_revision:batch.revision,check:false})]);
   return response('Done.');
  };
  const run=await H.start({task:task.id,mode:'change',title:'Review spring',goal:'Inspect callers then change place',repositories:['LOCAL/orders'],allow_model:true});
@@ -291,5 +293,6 @@ test('change worker must see checkout-specific impact before edits, including in
  for(const k of ['blind','inline','batch'])assert.equal(replies[k]?.code,'DT_TASK_GATES',JSON.stringify(replies));
  assert.ok(replies.probe.graphRevision);
  assert.ok(replies.save.revision);
+ assert.equal(A.run(scope,()=>W.read(workspace,notes.path,{lineNumbers:false})).text,notes.content);
  assert.equal(A.run(scope,()=>W.read(workspace,file,{lineNumbers:false})).text,edit.content);
 }));

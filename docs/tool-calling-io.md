@@ -132,3 +132,36 @@ An unresolved endpoint returns `ready:false`, an explicit error, retained method
 | A missing method could look like an empty map with zero counts | Failed selection, method candidates, optional suggested retry, and no answer summary |
 
 See the [Joern/Qwen evaluation](code-joern-reliability.md) for actual paired output sizes, before/after examples, model failures, raw transcripts and the limits of the measured interfaces.
+
+## Editing multiple workspace files
+
+Use one `workspace_read` for the paths you want to save together. Include new files too. A missing file is recorded as absent.
+
+```json
+{"workspace":"w1","paths":["src/Price.java","test/PriceTest.java","notes.txt"]}
+```
+
+On a selected checkout, use `workspace_write` in the same chat with just `workspace` and `files`. The server uses the most recent batch read for that selection and checks the revision before saving. This shortcut covers unique edits and files that were absent at read time. Switching selections or changing the path set requires a new read.
+
+For an explicit save, copy the returned `revision` once into `workspace_write.expected_revision`. Use this form when replacing any existing file with `content`, or without a selected checkout. The following example changes two files and creates the third.
+
+```json
+{
+  "workspace":"w1",
+  "expected_revision":"batch-<copy from read>",
+  "files":[
+    {"path":"src/Price.java","find":"return amount + 1;","replace":"return amount;"},
+    {"path":"test/PriceTest.java","find":"assertEquals(11, price(10));","replace":"assertEquals(10, price(10));"},
+    {"path":"notes.txt","content":"Price preserves the supplied amount.\n"}
+  ]
+}
+```
+
+- A group covers 1–16 distinct paths in any order. The revision covers full file contents even when the read shows only the first 80 lines per file. Use `from` and `to` for another range or `all:true` for full reads with individual revisions.
+- Put several replacements in one file's `edits` array. Use `exact:true` inside an edit to require literal matching. Use `content` only for complete files.
+- If you already have individual revisions, put `expected_revision` on each existing file instead of supplying a batch revision. Without a revision, batch `content` can only create files.
+- A stale revision, duplicate path or unmatched edit rejects the batch before writes. An installation error triggers rollback of earlier files. A process crash can interrupt installation. Check `workspace_patch` after an interrupted save.
+- On a selected checkout, set a unique `request_id` to retry an identical save without applying it again. A replay with `current:false` means the saved group has since changed. Read again before editing.
+- Compile checks run after saving, grouped by module. Review errors and fixes. Compilation failure leaves the files available for correction. Use the returned revision for the next save of the same paths.
+
+Run `node dev/check-workspace-batch.js` with local Ollama and `qwen3.5:2b` to test a two-file edit in a disposable checkout. Add `--production` to expose all production schemas during inference. The test only executes reads and writes to its two fixture files.
