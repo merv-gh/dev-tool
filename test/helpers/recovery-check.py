@@ -94,7 +94,58 @@ async def malformed_history():
     assert "tool_calls" not in reduced[0] and "no recorded result" in reduced[0]["content"]
 
 
+async def compaction():
+    source = "goal: do not push\n" + "工具 result\n" * 2500 + "latest decision"
+    form = dict(model="summary", stream=False, tools=[{"name":"write"}], tool_choice="auto",
+                messages=[dict(role="user",content=source)], metadata=dict(task="context_compaction",user_id="u"))
+    request = NS(state=NS())
+    pieces = []
+    calls = []
+
+    class BadInput(Exception):
+        status_code = 400
+        detail = "Invalid request"
+
+    async def send(request, form_data, user):
+        assert form_data.pop("model") == "summary" and user.id == "u"
+        assert not form_data["stream"] and not any(k in form_data for k in ("tools","tool_choice"))
+        assert form_data.pop("metadata") == form["metadata"]
+        prompt = form_data["messages"].pop()["content"]
+        calls.append(len(prompt))
+        if len(calls) == 1:
+            raise BadInput()
+        if len(prompt)>5200:
+            return generic
+        before, fragment = prompt.split("\nHistory fragment:\n")
+        if pieces:
+            assert before.endswith("checkpoint " + str(len(pieces)))
+        pieces.append(fragment)
+        return NS(status_code=200,body=json.dumps({"choices":[dict(finish_reason="stop",
+                  message=dict(content="checkpoint " + str(len(pieces))))]}).encode())
+
+    result = await recover(send,request,form,user)
+    assert "".join(pieces) == source and len(pieces) > 2
+    assert result["choices"][0]["message"]["content"] == "checkpoint " + str(len(pieces))
+    assert form["messages"][0]["content"] == source and not vars(request.state)
+    for error in (generic, NS(status_code=429,body=generic.body),
+                  NS(status_code=400,body=b'{"error":{"param":"model","message":"Invalid request"}}'),
+                  {"choices":[dict(finish_reason="length",message=dict(content="partial"))]},
+                  {"choices":[dict(finish_reason="stop",message=dict(content="",reasoning_content="private"))]},
+                  {"choices":[dict(finish_reason="stop",message=dict(content="partial",tool_calls=[{}]))]}):
+        calls.clear()
+        async def fail(**kwargs):
+            calls.append(1)
+            return error
+        try:
+            await recover(fail,request,form,user)
+        except RuntimeError:
+            assert 1 < len(calls) <= 6 if error is generic else len(calls) == 1
+        else:
+            raise AssertionError("Never return an incomplete checkpoint to native WebUI")
+
+
 async def main():
+    await compaction()
     await malformed_history()
     for err in (NS(status_code=401,body=overflow.body),NS(status_code=200,body=overflow.body),
                 NS(status_code=400,body=b'{"error":{"message":"invalid tools"}}'),NS(status_code=429,body=overflow.body)):
@@ -105,7 +156,7 @@ async def main():
     assert await scenario(chat="other")==(overflow,1,0)
     assert await scenario(chat="temp")==(overflow,1,0)
     assert await scenario(short=True)==(overflow,1,0)
-    assert await scenario(fail=True)==(overflow,2,0)
+    assert await scenario(fail=True)==(overflow,4,0)
     result,calls,writes=await scenario(again=True)
     assert result==overflow and calls==4 and not writes
     result,calls,writes=await scenario()

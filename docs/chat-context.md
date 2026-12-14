@@ -212,7 +212,18 @@ previous turn on the same branch and model reporting at least 90% prompt usage
 and at least one byte of current messages per configured token. These are
 heuristics. A specific parameter error stays visible without a retry.
 
-The same model summarizes older text in up to 16 bounded requests without tools.
+The adapter also handles the summary request itself, including automatic
+compaction, the Compact button and queued `context_compact` actions. If the
+provider reports overflow or a bare “Invalid request” on that text-only task,
+the adapter sends smaller fragments to the same summary model without tools.
+Each accepted checkpoint accompanies the next fragment. Rejected fragments
+shrink down to 2,048 characters, with at most 48 follow-up calls in total.
+An incomplete, empty or failed summary stops compaction before WebUI can
+save a transcript excerpt as a successful checkpoint. Existing checkpoints
+stay in place. The disposable fixture can simulate this with
+`CONTEXT_TEST_SUMMARY_LIMIT=13000` in the manual 262K check.
+
+For a rejected chat turn, the chat model summarizes older text with the same bounded retries.
 The latest user instruction, system and developer prompts and the last tool batch
 stay intact. The adapter retries only inference. It reuses the shortened prefix
 on matching follow-ups without rerunning the tool pipeline. After acceptance,

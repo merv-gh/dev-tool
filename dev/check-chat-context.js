@@ -9,7 +9,8 @@ async function main(){
  try{
   assert.equal((await request(model,'/v1/models')).data[0].id,'context-fixture');
   const recovery=process.env.CONTEXT_TEST_RECOVERY, malformed=recovery==='malformed', noUsage=recovery==='no-usage', generic=recovery==='generic'||noUsage, rejectAt=noUsage?5:generic?0:recovery===undefined||malformed?undefined:Number(recovery);
-  await request(model,'/reset',{rejectAt,generic,malformed});
+  const summaryLimit=Number(process.env.CONTEXT_TEST_SUMMARY_LIMIT)||undefined;
+  await request(model,'/reset',{rejectAt,generic,malformed,summaryLimit});
   const tools=await request(dt,'/api/tools?profile=context-fixture');assert.ok(tools.some(t=>t.name==='context_payload'),'Not the disposable source fixture');
   token=(await request(webui,'/api/v1/auths/signin',{email:'',password:''})).token;assert.ok(token);
   assert.ok((await request(webui,'/api/models')).data.some(m=>m.id==='context-fixture'),'Not the disposable Open WebUI model');
@@ -68,7 +69,11 @@ async function main(){
    }
    assert.equal(result?.compacted,true,'the explicit Compact action still works');
    const after=await request(model,'/stats'),checkpoint=await request(webui,'/api/v1/chats/'+chat.id);
-   assert.equal(after.summaries,1,'only the explicit action invokes the summarizer');
+   if(summaryLimit){
+    assert.ok(after.summaryRejections>0&&after.summaries>=2,'rejected compaction was split and completed');
+    assert.ok(after.requests.filter(r=>!r.stream).every(r=>r.toolSchemaBytes===2),'no tools during compaction');
+    assert.ok(Object.values(checkpoint.chat.history.messages).some(m=>(m.contextSummary||m.context_summary)===after.summaryTexts.at(-1)),'saved the final provider checkpoint');
+   }else assert.equal(after.summaries,1,'only the explicit action invokes the summarizer');
    assert.ok(Object.values(checkpoint.chat.history.messages).some(m=>m.contextSummary||m.context_summary),'manual checkpoint is saved');
    assert.ok(checkpoint.chat.history.messages[histories[0].id],'manual compaction keeps full stored history');
    assert.equal((await request(dt,'/api/tool/context_payload_count',{})).result-before,12,'manual compaction never replays tools');
