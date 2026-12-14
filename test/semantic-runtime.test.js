@@ -17,7 +17,7 @@ if(args.includes('--script')){
  const out=get('out');
  if(get('enrichedPath')){
   fs.copyFileSync(get('cpgPath'),get('enrichedPath'));
-  fs.writeFileSync(out,[{type:'meta',protocol:'dt.semantic.projection/v1',version:1,language:'JAVASRC',overlays:['ossdataflow'],capabilities:{calls:true,dataFlow:true}},{type:'symbol',id:'1',kind:'method',name:'create',fullName:'Orders.create:java.lang.String(java.lang.String)',signature:'java.lang.String(java.lang.String)',file:'Orders.java',line:1,endLine:5,parameters:[{id:'2',name:'id',type:'java.lang.String',index:1}],returnId:'3'},{type:'port',id:'out',portType:'kafka-produce',method:'1',file:'Orders.java',line:3,boundary:{topic:'joern.orders'}},{type:'summary',counts:{symbol:1,port:1},truncated:false,gaps:[]}].map(JSON.stringify).join('\\n')+'\\n');
+  fs.writeFileSync(out,[{type:'meta',protocol:'dt.semantic.projection/v1',version:1,language:'JAVASRC',overlays:['ossdataflow'],capabilities:{calls:true,dataFlow:true}},{type:'symbol',id:'1',kind:'method',name:'create',bodyDigest:require('crypto').createHash('sha256').update(fs.readFileSync(get('cpgPath'))).digest('hex'),fullName:'Orders.create:java.lang.String(java.lang.String)',signature:'java.lang.String(java.lang.String)',file:'Orders.java',line:1,endLine:5,parameters:[{id:'2',name:'id',type:'java.lang.String',index:1}],returnId:'3'},{type:'port',id:'out',portType:'kafka-produce',method:'1',file:'Orders.java',line:3,boundary:{topic:'joern.orders'}},{type:'summary',counts:{symbol:1,port:1},truncated:false,gaps:[]}].map(JSON.stringify).join('\\n')+'\\n');
  }else fs.writeFileSync(out,JSON.stringify({type:'summary',truncated:false,gaps:[]})+'\\n');
 }else{
  const out=args[args.indexOf('--output')+1],source=args.find(a=>!a.startsWith('-')&&fs.existsSync(a)&&fs.statSync(a).isDirectory());
@@ -72,11 +72,14 @@ test('cancellation drains the actual running process tree and prevents a queued 
 test('client publishes immutable revisions, reuses matching cache and retains old generation after failed reparse', async () => {
   fs.writeFileSync(path.join(home,'config.json'),JSON.stringify({envs:{dev:{}},semantic:{url,token,waitMs:30000}}));require('../lib/config').reload();
   const CI=require('../lib/codeindex'),S=require('../lib/semantic-code'),source=path.join(home,'source');fs.mkdirSync(source);fs.writeFileSync(path.join(source,'Orders.java'),'class Orders { String create(String id) { return id; } }');
+  fs.writeFileSync(path.join(source,'Listener.java'),'class Listener { @KafkaListener(topics="inbox") void handle(String value) {} }');
   fs.writeFileSync(path.join(source,'OrderRepo.java'),'interface OrderRepo extends JpaRepository<Order, Long> {}');
   const one=CI.build(source,'P/orders',{project:'P',repo:'orders',sha:'1'.repeat(40)});
   const built=await S.index({revisionKey:one.revisionKey,waitMs:30000});assert.equal(built.ready,true,JSON.stringify(built));assert.equal(built.analyses.length,1);
   const declarations=path.join(S.load(built.analyses[0].id).dir,'repositories.json');
   assert.equal(JSON.parse(fs.readFileSync(declarations,'utf8'))[0].entityType,'Order');
+  const transports=JSON.parse(fs.readFileSync(path.join(path.dirname(declarations),'transports.json'),'utf8'));
+  assert.equal(transports[0].methods[0].ports[0].boundary.topic,'inbox');
   const T=require('../lib/tools'),query=await T.call('semantic_query',{analysis:built.analyses[0].id,operation:'flowmap',from:{name:'create'},waitMs:30000,format:'full'});
   assert.ok(query.job);const observed=await T.call('semantic_query',{job:query.job,waitMs:30000,format:'full'});assert.equal(observed.job,query.job);assert.equal(observed.state,'done');
   await assert.rejects(T.call('semantic_query',{}),e=>e.code==='DT_ARGUMENT_INVALID'&&/operation/.test(e.message));
@@ -238,4 +241,76 @@ test('service queries prefer the composite over duplicate standalone library gen
   const standalone=publish(lib,'2026-01-02');
   assert.deepEqual(S.resolve({service:'shop'}).map(m=>m.id),[id]);
   assert.equal(S.resolve({analysis:standalone})[0].id,standalone);
+});
+
+test('Joern service snapshots pin two Git branches and dirty workspace contents, replay without fetching and preserve aliases',async t=>{
+ fs.writeFileSync(path.join(home,'config.json'),JSON.stringify({envs:{dev:{}},semantic:{url,token,waitMs:30000}}));require('../lib/config').reload();
+ const G=require('../lib/git'),T=require('../lib/tools'),CI=require('../lib/codeindex'),S=require('../lib/semantic-code');
+ const root=path.join(home,'service-remote'),repo='P/snap',service='snap-service';
+ fs.mkdirSync(root);
+ const git=(...args)=>require('child_process').execFileSync('git',['-C',root,...args],{encoding:'utf8'}).trim();
+ git('init','-q','-b','master');
+ const commit=text=>{fs.writeFileSync(path.join(root,'Orders.java'),text);git('add','.');git('-c','user.name=Test','-c','user.email=test@example.com','commit','-qm','version');return git('rev-parse','HEAD');};
+ const sha=commit('class Orders { int oldValue; }');
+ const initial=CI.build(root,repo,{project:'P',repo:'snap',sha});
+ git('checkout','-qb','feature/test');const head=commit('class Orders { int newValue; }');
+ const write=require('../lib/util').writeJson;
+ write(path.join(require('../lib/passport').DIR,service,'passport.json'),{service,repo:{project:'P',repo:'snap',sha},codeIndex:initial.revisionKey});
+ const fetchRef=G.fetchRef;
+ let fetches=0;
+ t.mock.method(G,'fetchRef',async(project,slug,ref,opts)=>{fetches++;return fetchRef(project,slug,ref,{...opts,url:root});});
+ const done=async(name,args)=>{
+   const start=await T.call(name,args);
+   const r=await T.call(name,{job:start.job,waitMs:30000});
+   assert.equal(r.state,'done',JSON.stringify(r.error));assert.ok(r.view);return r;
+ };
+ const first=await done('joern_service',{service,branch:'master'});
+ assert.equal(first.snapshots[0].sha,sha);
+ const before=first.snapshots[0].analysis;
+ const separate=await done('joern_service',{service,branch:'feature/test'});
+ const after=separate.snapshots[0].analysis;
+ assert.notEqual(before,after);
+ assert.equal(fetches,2);
+ for(const branch of [before,after]){
+   const reopened=await done('joern_service',{service,branch});
+   assert.equal(reopened.snapshots[0].analysis,branch);
+   assert.equal(reopened.snapshots[0].reused,true);
+ }
+ const pair=await done('joern_compare',{service,before,after});
+ assert.equal(pair.snapshots[1].sha,head);assert.equal(pair.changes.changed,1);
+ assert.equal(CI.load(repo).revisionKey,initial.revisionKey);
+ assert.equal(S.list({repo}).total,0);
+ assert.equal(S.resolve({repo}).length,0);
+ const replay=await done('joern_compare',pair.replay);
+ assert.deepEqual(replay.changes,pair.changes);assert.equal(fetches,2);
+ const id='snapshot-work',dir=path.join(home,'work',id);
+ fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,'Orders.java'),'class Orders { int draft; }');
+ write(path.join(home,'cache/work',id+'.json'),{id,path:dir,project:'P',repo:'snap',sha,owner:A.owner(),createdAt:new Date().toISOString(),dirty:true});
+ const dirty=await done('joern_compare',{service,before,workspace:id});
+ assert.equal(dirty.snapshots[1].sha,sha);assert.equal(dirty.snapshots[1].workspace,id);
+ assert.notEqual(dirty.snapshots[1].sourceDigest,dirty.snapshots[0].sourceDigest);
+ const O=require('../lib/semantic-observations'),previous=process.env.DT_SEMANTIC_VALUES;
+ process.env.DT_SEMANTIC_VALUES='1';
+ t.after(()=>{if(previous===undefined)delete process.env.DT_SEMANTIC_VALUES;else process.env.DT_SEMANTIC_VALUES=previous;});
+ const report=(nonce,digest,n)=>({nonce,digest,report:{version:1,nonce,cases:[{id:'p',action:{method:'submit',input:[1],returned:1},quietMs:500,
+   effects:{'table sales.orders':[{op:'insert',before:null,after:{state:n}}]}}]}});
+ const analysis={libraryGraphComplete:true,revisionSet:dirty.snapshots[1].revisionSet,sourceDigest:O.digest(dir)};
+ O.save(id,{base:{analysis,required:['table sales.orders']},candidate:{head:sha}},
+   report('left',initial.sourceDigest,'draft'),report('right',analysis.sourceDigest,'view-only-sentinel'));
+ fs.writeFileSync(path.join(dir,'Orders.java'),'class Orders { int later; }');
+ const mapped=await done('joern_service',{service,branch:before,target:'create'});
+ assert.equal(mapped.views.length,1);
+ const traced=await done('joern_compare',{...dirty.replay,target:'create',sink:'kafka:joern.orders'});
+ assert.equal(traced.views.length,1,JSON.stringify(traced.warnings));
+ const R=require('../lib/results');
+ assert.equal(R.load(R.referenceId(traced.views[0].view)).view,'semantic-path-trace');
+ fs.writeFileSync(path.join(home,'config.json'),JSON.stringify({envs:{dev:{}}}));require('../lib/config').reload();
+ const frozen=await done('joern_compare',dirty.replay);
+ assert.equal(frozen.snapshots[1].sourceDigest,dirty.snapshots[1].sourceDigest);
+ assert.equal(frozen.observedDifferences,1);
+ assert(!JSON.stringify(frozen).includes('view-only-sentinel'));
+ assert(JSON.stringify(R.load(R.referenceId(frozen.view)).data.observations).includes('view-only-sentinel'));
+ const list=await T.call('joern_service',{service,list:true});
+ assert.equal(list.snapshots.length,3);assert.ok(list.runs.some(run=>run.after===dirty.replay.after));
+ assert.equal(fetches,2);
 });

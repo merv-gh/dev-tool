@@ -407,6 +407,20 @@
       <label for="smRevision">Source revision</label><input id="smRevision" placeholder="Full SHA for port edits; ref resolved once for indexing">
       <label for="smAnalysis">Retained analysis</label><input id="smAnalysis" placeholder="Select an analysis below or paste its exact id">
     </div><div class="row"><button id="smList">List retained analyses</button><button id="smPorts">Read passport ports</button><button id="smIndex">Prepare indexing</button><button id="smFlowMap">Map entries to exits</button><span class="hint">Environment follows the Admin selector.</span></div></div>
+    <div class="sm-admin-scope card" id="smSnapshots">
+      <h3>Joern snapshots</h3>
+      <p class="hint">Use the service or repository above. Build a full Java graph, or select a saved analysis ID to reopen it. Leave entry and sink empty for a structural comparison.</p>
+      <div class="grid-form">
+        <label for="smBase">Branch or saved analysis</label><input id="smBase" list="smSaved" placeholder="Default branch">
+        <label for="smAfter">Compare with branch or analysis</label><input id="smAfter" list="smSaved" placeholder="feature/orders">
+        <label for="smWork">Or uncommitted workspace</label><input id="smWork" placeholder="Workspace ID">
+        <label for="smTarget">Entry (optional)</label><input id="smTarget" placeholder="submitOrder or POST /orders">
+        <label for="smSink">Sink (optional)</label><input id="smSink" placeholder="send or kafka:orders.created">
+      </div>
+      <datalist id="smSaved"></datalist>
+      <div class="row"><button id="smBuildSnapshot">Open baseline</button><button id="smBuildCandidate">Open candidate</button><button id="smCompareSnapshot">Compare</button><button id="smListSnapshot">Saved snapshots</button></div>
+      <div id="smSavedRows" class="sm-admin-retained"></div>
+    </div>
     <div id="smAdminMessage" class="hint" role="status" aria-live="polite"></div>
     <div id="smRetained" class="sm-admin-retained"></div>
     <div id="smPortEditor" class="sm-admin-ports" hidden><div class="rt-heading"><div><h2>Effective ports & passport metadata</h2><p class="hint" id="smPortRevision"></p></div><div class="row"><button id="smMetadataEdit">Edit passport metadata</button><button id="smPortAdd">Prepare new port</button></div></div><div id="smPortRows"></div></div>

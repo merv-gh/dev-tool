@@ -24,6 +24,9 @@ Live
   dt kafka <topic> [--n 5]                 last n messages
   dt consul [service]                      services, or instances + /version
   dt tool [name] ['{"json":"args"}']        call any agent tool (list without name)
+  dt joern <service> [branch]              build a saved Java CPG, or use --list to find saved analysis IDs
+      [--compare branch | --workspace id]  compare against another branch or uncommitted checkout
+      [--target entry] [--sink call]       also save an entry map or trace (accepts kafka:topic and "POST /path")
   dt doctor [--repo PROJECT/slug] [--deep]  why fetching repos or running tests fails here, with fixes
   dt showcase <service> [Class#method] [--envs a,b] [--ref branch] [--test-file Test.java]
                                            health, versions, passport, impact, a test run on master: one page
@@ -186,6 +189,19 @@ const commands = {
     const r = await S.run({ service, target, envs: opts.envs, ref: opts.ref, test, log: (l) => console.error(l) });
     if (!r.ok) process.exitCode = 1;
     return S.summary(r);
+  },
+  async joern(opts) {
+    const [service,branch,extra]=opts._;
+    if(!service||extra||opts.compare&&opts.workspace)throw Error('Use dt joern SERVICE [BRANCH] [--compare BRANCH | --workspace ID]');
+    const compare=!!(opts.compare||opts.workspace&&branch);
+    const name=compare?'joern_compare':'joern_service';
+    const args=opts.list?{service,list:true}:{service,...(compare?{before:branch||'HEAD',after:opts.compare}:{branch}),workspace:opts.workspace,target:opts.target,sink:opts.sink};
+    const call=input=>require('./lib/tools').call(name,JSON.parse(JSON.stringify(input)),{source:'cli'});
+    let result=await call(args);
+    if(result.state==='running')console.error('Joern job '+result.job);
+    while(result.state==='running')result=await call({job:result.job,waitMs:30000});
+    if(result.error)process.exitCode=1;
+    return result;
   },
   async tool(opts) {
     const [name, json] = opts._;

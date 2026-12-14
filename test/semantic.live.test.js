@@ -30,6 +30,17 @@ test('real Joern service/library/TS flows, editable evidence, retained commits a
     javaSymbols=await T.call('semantic_search',{revisionSet:java.revisionSet,limit:100});for(const repo of ['P/orders','P/ledger','P/storage'])assert.ok(javaSymbols.results.some(n=>n.repo===repo),JSON.stringify(javaSymbols));
     const chain=await settle('semantic_query',{revisionSet:java.revisionSet,operation:'paths',from:{name:'onOrder',kind:'method'},to:{name:'write',kind:'method'},mode:'reachability',maxHops:12,waitMs:30000});assert.ok(chain.results.some(p=>p.nodes?.some(n=>n.repo==='P/ledger')&&p.nodes?.some(n=>n.repo==='P/storage')),JSON.stringify(chain));
   });
+  await t.test('Spring transport endpoints resolve to retained composite CPG calls',async()=>{
+    const paths=(from,to,mode='reachability')=>settle('semantic_query',{revisionSet:java.revisionSet,operation:'paths',mode,from,to,format:'full',waitMs:30000});
+    const from={kind:'http-ingress',method:'POST',route:'/api/orders'};
+    const to={kind:'kafka-produce',topic:'orders.created',argument:2};
+    const route=await paths(from,to);
+    assert.ok(route.results.some(p=>p.nodes[0].repo==='P/orders'&&p.nodes.at(-1).repo==='P/ledger'),JSON.stringify(route.gaps));
+    const data=await paths(from,to,'dataflow');
+    assert.ok(data.results.some(p=>p.kind==='data-flow'),JSON.stringify(data.gaps));
+    const delivery=await paths({kind:'kafka-consume',topic:'orders.retry'},{kind:'http-egress',method:'POST',route:'/audit'});
+    assert.ok(delivery.results.length,JSON.stringify(delivery.gaps));
+  });
   await t.test('real Java value reaches transitive library call argument after CPG reopening',async()=>{
     const flow=await settle('semantic_query',{revisionSet:java.revisionSet,operation:'slice',mode:'dataflow',from:{kind:'method',name:'onOrder'},to:{kind:'call',name:'write'},waitMs:30000});assert.ok(flow.results.some(p=>p.kind==='data-flow'&&p.nodes.length>=2),JSON.stringify(flow));assert.equal(flow.proof.feasibility,'unknown');
     const guards=await settle('semantic_query',{revisionSet:java.revisionSet,operation:'assertions',target:{kind:'method',name:'onOrder'},waitMs:30000});assert.ok(guards.results.some(g=>g.expression?.includes('id <= 0')));assert.ok(guards.results.every(g=>g.status!=='must_hold'));

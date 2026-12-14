@@ -54,3 +54,5 @@
 .sf .sf-group,.sf .sf-class{overflow:visible}
 .sf .sf-group>*,.sf .sf-class>*{position:sticky;left:10px;width:fit-content;max-width:100%}
 .sf .sf-group .sf-kicker{box-sizing:border-box}
+.sf-endpoints{display:flex;align-items:baseline;flex-wrap:wrap;gap:8px;margin:10px 0;overflow-wrap:anywhere}
+.sf-endpoints>div{background:var(--soft);border:1px solid var(--line);border-radius:6px;padding:7px 10px;max-width:100%;box-sizing:border-box}

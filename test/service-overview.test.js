@@ -113,3 +113,25 @@ test('file discovery traces only a unique local call and exposes alternatives wi
  const result=await investigation.flow({...args,target:'Batch.java'});
  assert.deepEqual(result.paths.controlflow.map(p=>p.nodes[0].file),['Batch.java']);
 });
+
+test('chat requests paired HTTP and Kafka paths with typed selectors and retains the boundary labels',async t=>{
+ const CI=require('../lib/codeindex'),T=require('../lib/tools'),investigation=require('../lib/change-investigate');
+ const dir=path.join(home,'transport'),repos='P/transport',sha='a'.repeat(40);
+ fs.mkdirSync(dir);
+ fs.writeFileSync(path.join(dir,'App.java'),'class App {}');
+ const index=CI.build(dir,repos,{project:'P',repo:'transport',sha});
+ const selectors=[],transportEndpoints={from:[{portType:'http-ingress',boundary:{method:'POST',path:'/orders'}}],to:[{portType:'kafka-produce',boundary:{topic:'orders'}}]};
+ t.mock.method(T,'call',async(name,args)=>{
+   if(name==='semantic_index')return {state:'done',ready:true,revisionSet:'pin',analyses:[{sha,sourceDigest:index.sourceDigest}]};
+   selectors.push([args.from,args.to]);
+   return {state:'done',transportEndpoints,results:[]};
+ });
+ const result=await investigation.flow({repos,target:'POST /orders',sink:'kafka:orders'});
+ const R=require('../lib/results');
+ assert.deepEqual(result.transportEndpoints,transportEndpoints);
+ assert.deepEqual(R.load(R.referenceId(result.view)).data.transportEndpoints,transportEndpoints);
+ assert.deepEqual(selectors[0],[{kind:'http-ingress',method:'POST',route:'/orders'},{kind:'kafka-produce',topic:'orders'}]);
+ assert.deepEqual(selectors[1],selectors[0]);
+ await investigation.flow({repos,target:'kafka:order.created',sink:'GET /orders/{id}'});
+ assert.deepEqual(selectors[2],[{kind:'kafka-consume',topic:'order.created'},{kind:'http-egress',method:'GET',route:'/orders/{id}'}]);
+});

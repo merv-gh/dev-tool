@@ -703,7 +703,7 @@ var require_extract = __commonJS({
         stats: { files: files.length, sourceFiles: code.length, ms: Date.now() - started }
       };
     }
-    module2.exports = { extract, walk, parseYaml, parseProperties, parsePom, parseGradle, gradleVars, gradleResolve, sqlRefs, sqlCalls, stripComments, splitTop, balanced, annoArgs, methodAfter, stringLiterals, loadConfig, resolver };
+    module2.exports = { extract, walk, parseYaml, parseProperties, parsePom, parseGradle, gradleVars, gradleResolve, sqlRefs, sqlCalls, stripComments, splitTop, balanced, annoArgs, annotations, methodAfter, stringLiterals, loadConfig, resolver };
   }
 });
 
@@ -872,7 +872,7 @@ var require_codegraph = __commonJS({
       return out;
     }
     var TYPE_RE = /(?<![\w$.@])(class|interface|enum|record|object|@interface)\s+([A-Za-z_$][\w$]*)/g;
-    function parseFile(rel, text) {
+    function parseFile(rel, text, { headers = false } = {}) {
       const kt = /\.kts?$/.test(rel);
       const clean = X.stripComments(text);
       const s = blankStrings(clean);
@@ -995,7 +995,12 @@ var require_codegraph = __commonJS({
           c.ctorParams.push(...t.ctor);
         }
         if (t.body) {
-          for (const seg of segments(s, t.body[0] + 1, t.body[1], kt)) member(c, seg, s, clean, lineOf, kt, t.name);
+          if (headers) c.header = clean.slice(t.start, t.nameAt);
+          for (const seg of segments(s, t.body[0] + 1, t.body[1], kt)) {
+            const before = c.methods.length;
+            member(c, seg, s, clean, lineOf, kt, t.name);
+            if (headers && c.methods.length > before) c.methods.at(-1).header = clean.slice(seg.start, seg.start + seg.header.length);
+          }
         }
         const lombokCtor = t.annos.some((a) => LOMBOK_CTOR.has(a));
         const bean = BEAN.has(c.role) || t.annos.some((a) => /^(Service|Component|Repository|Controller|RestController|Configuration)$/.test(a));
@@ -1393,6 +1398,153 @@ var require_codegraph = __commonJS({
   }
 });
 
+// lib/semantic-transport.js
+var require_semantic_transport = __commonJS({
+  "lib/semantic-transport.js"(exports2, module2) {
+    var { annotations } = require_extract();
+    var verbs = { GetMapping: "GET", PostMapping: "POST", PutMapping: "PUT", PatchMapping: "PATCH", DeleteMapping: "DELETE", RequestMapping: null };
+    var names = ["KafkaListener", ...Object.keys(verbs)];
+    var kafka = /^(?:KafkaTemplate|KafkaOperations|ReactiveKafkaProducerTemplate|RoutingKafkaTemplate|ReplyingKafkaTemplate)$/;
+    var rest = /^(?:RestTemplate|RestOperations|RestClient|WebClient)$/;
+    var literal = (x) => typeof x === "string" && !/[#$]\{/.test(x) ? x : void 0;
+    var expression = (x) => x?.expr || x;
+    var route = (base, path) => ("/" + base + "/" + path).replace(/\/{2,}/g, "/").replace(/\/$/, "") || "/";
+    function annotated(code) {
+      return annotations(code.replace(/@(?:[\w$]+\.)+/g, "@"), names);
+    }
+    function entries(a, bases = [""]) {
+      const args = a.args;
+      if (a.name === "KafkaListener") {
+        const topics = args.topics || args.value || [void 0];
+        return topics.slice(0, 64).map((t) => ({ portType: "kafka-consume", boundary: {
+          topic: literal(t),
+          topicExpression: literal(t) ? void 0 : expression(t),
+          pattern: expression(args.topicPattern?.[0]),
+          group: expression(args.groupId?.[0])
+        } }));
+      }
+      const methods = verbs[a.name] ? [verbs[a.name]] : args.method?.map((x) => expression(x).split(".").pop()) || ["ANY"];
+      const paths = args.path || args.value || [""];
+      const out = [];
+      for (const base of bases) for (const path of paths) for (const method of methods) {
+        if (out.length >= 64) return out;
+        const known = literal(base) != null && literal(path) != null;
+        out.push({ portType: "http-ingress", boundary: {
+          method,
+          path: known ? route(base, path) : void 0,
+          pathExpression: known ? void 0 : [expression(base), expression(path)].filter(Boolean).join("/")
+        } });
+      }
+      return out;
+    }
+    function collect(facts, file, bytes) {
+      if (!file.endsWith(".java")) return;
+      const text = bytes.toString();
+      if (!/KafkaListener|KafkaTemplate|KafkaOperations|ReactiveKafkaProducerTemplate|Mapping\b|RestTemplate|RestOperations|WebClient|RestClient/.test(text)) return;
+      const f = require_codegraph().parseFile(file, text, { headers: true });
+      for (const c of f.classes) {
+        const prefix = annotated(c.header || "").find((a) => a.name === "RequestMapping")?.args;
+        const bases = prefix?.path || prefix?.value || [""];
+        const feign = c.annos.includes("FeignClient");
+        const fields = c.fields.map((v) => [v.name, v.type?.split("<")[0].split(".").pop()]).filter(([, type]) => kafka.test(type) || rest.test(type));
+        const methods = [];
+        for (const m of c.methods) {
+          const params = m.params.map((v) => [v.name, v.type?.split("<")[0].split(".").pop()]);
+          const ports = annotated(m.header || "").filter((a) => m.annos.includes(a.name)).flatMap((a) => entries(a, bases));
+          if (ports.length || fields.length || params.some(([, type]) => kafka.test(type) || rest.test(type)))
+            methods.push({ name: m.name, start: m.startLine, line: m.line, params, ports });
+        }
+        if (methods.length || fields.length || feign) facts.push({ file, owner: c.id, fields, methods, feign });
+      }
+    }
+    function outgoing(call, type) {
+      const first = call.arguments?.find((a) => a.index === 1)?.code?.trim();
+      const quoted = first?.match(/^"([^"\\]*)"$/)?.[1];
+      if (kafka.test(type)) {
+        const send = ["send", "sendDefault", "sendAndReceive"].includes(call.name);
+        const record = first?.match(/^new\s+[\w.]*ProducerRecord\s*(?:<[^>]*>)?\s*\(\s*"([^"]+)"/)?.[1];
+        const topic = send && call.name !== "sendDefault" ? literal(quoted ?? record) : void 0;
+        return { portType: send ? "kafka-produce" : "kafka-operation", boundary: {
+          operation: call.name,
+          topic,
+          topicExpression: send && !topic && call.name !== "sendDefault" ? first : void 0,
+          defaultTopic: call.name === "sendDefault" || void 0
+        } };
+      }
+      if (rest.test(type)) {
+        const method = call.name.match(/^(get|post|put|delete|patch|head|options)(?:For\w+)?$/i)?.[1]?.toUpperCase();
+        if (method || ["exchange", "execute", "retrieve"].includes(call.name)) {
+          const verb = call.arguments?.find((a) => a.index === 2)?.code?.match(/\bHttpMethod\.(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)$/)?.[1];
+          return { portType: "http-egress", boundary: { method: method || verb, path: literal(quoted) } };
+        }
+      }
+    }
+    function enrich(db, put, facts) {
+      const classes = new Map(facts.map((c) => [c.file + "#" + c.owner, c])), methods = /* @__PURE__ */ new Map();
+      const native = /* @__PURE__ */ new Map();
+      const key = (p) => [p.portType, p.call ? "c" + p.call : "m" + p.method].join(":");
+      for (const row of db.prepare("select raw from records where type='port'").iterate()) {
+        const p = JSON.parse(row.raw);
+        if (!/^(kafka|http)-/.test(p.portType) || p.boundary) continue;
+        const k = key(p);
+        if (!native.has(k)) native.set(k, []);
+        native.get(k).push(p);
+      }
+      const remove = db.prepare("delete from records where type='port' and id=?");
+      function replace(k, ports, source) {
+        const old = native.get(k) || [];
+        for (const p of old) remove.run(String(p.id));
+        native.delete(k);
+        const seen = /* @__PURE__ */ new Set();
+        for (const port of ports) {
+          const signature = JSON.stringify(port);
+          if (seen.has(signature)) continue;
+          seen.add(signature);
+          const id = old[seen.size - 1]?.id || "transport:" + k + ":" + seen.size;
+          const p = { ...old[0], ...source, ...port, type: "port", id, gaps: old[0]?.gaps || ["Static endpoint only. Deployment and payload binding are unverified."] };
+          put.run("port", String(id), "", "", "", p.file, p.line || 0, String(p.method), JSON.stringify(p));
+        }
+      }
+      if (classes.size) for (const row of db.prepare("select raw from records where type='symbol'").iterate()) {
+        const m = JSON.parse(row.raw), c = classes.get(m.file + "#" + m.owner);
+        if (!c) continue;
+        const candidates = c.methods.filter((v) => v.name === m.name && v.start <= m.line && m.line <= v.line);
+        const decl = candidates.length === 1 ? candidates[0] : null;
+        methods.set(String(m.id), { c, decl });
+        if (c.feign) {
+          replace("http-ingress:m" + m.id, [], {});
+          continue;
+        }
+        for (const type of ["kafka-consume", "http-ingress"]) {
+          const ports = decl?.ports.filter((p) => p.portType === type);
+          if (ports?.length) replace(type + ":m" + m.id, ports, { file: m.file, line: m.line, method: m.id, code: m.name });
+        }
+      }
+      const calls = classes.size ? "select raw from records where type='call' and name not like '<%'" : "select raw from records where type='call' and (full_name like '%Kafka%' or full_name like '%Rest%' or full_name like '%WebClient%')";
+      for (const row of db.prepare(calls).iterate()) {
+        const call = JSON.parse(row.raw), owner = call.methodFullName?.split(":")[0].split(".").at(-2);
+        const receiver = (call.arguments?.find((a) => a.index === 0)?.code || call.code?.split("(")[0].split(".").slice(0, -1).join("."))?.trim();
+        const local = methods.get(String(call.caller));
+        let type = owner;
+        if (local && /^(?:this\.)?[\w$]+$/.test(receiver || "") && (!owner || /<|unknown/i.test(owner))) {
+          const field = receiver.split(".").pop();
+          type = new Map([...local.c.fields, ...receiver.startsWith("this.") ? [] : local.decl?.params || []]).get(field);
+        }
+        const target = call.targets?.length === 1 ? methods.get(String(call.targets[0])) : null;
+        const out = outgoing(call, type);
+        const ports = target?.c.feign ? target.decl?.ports.filter((p) => p.portType === "http-ingress").map((p) => ({ ...p, portType: "http-egress" })) : out ? [out] : [];
+        if (ports?.length) replace(ports[0].portType + ":c" + call.id, ports, { method: call.caller, call: call.id, file: call.file, line: call.line, code: call.code });
+      }
+      for (const [k, old] of native) {
+        if (old[0].call) continue;
+        const ports = old.flatMap((p) => annotated(p.code || "").flatMap((a) => entries(a))).filter((p) => p.portType === old[0].portType);
+        if (ports.length) replace(k, ports, {});
+      }
+    }
+    module2.exports = { collect, enrich };
+  }
+});
+
 // lib/semantic-repository.js
 var require_semantic_repository = __commonJS({
   "lib/semantic-repository.js"(exports2, module2) {
@@ -1724,6 +1876,233 @@ var require_semantic_path_context = __commonJS({
   }
 });
 
+// lib/semantic-snapshot.js
+var require_semantic_snapshot = __commonJS({
+  "lib/semantic-snapshot.js"(exports2, module2) {
+    var clip = (v) => typeof v === "string" && v.length > 2200 ? v.slice(0, 2200) + "\u2026" : v;
+    function effect(r, c) {
+      const detail = { type: r.portType, boundary: r.boundary, code: c?.code || r.code };
+      const args = (c?.arguments || []).filter((a) => a.index > 0).sort((a, b) => a.index - b.index).map((a) => a.code);
+      let names = [];
+      if (r.repository) {
+        detail.queryKind = r.repository.origin;
+        detail.sql = r.repository.sql;
+      } else if (r.portType.startsWith("db-") && args.length) {
+        names = ["Statement"];
+        if (c?.name === "update") for (let i = 1; i < args.length; i++) names.push("Parameter " + i);
+        if (/^"[^"]*"$/.test(args[0])) {
+          try {
+            detail.sql = JSON.parse(args[0]);
+          } catch {
+          }
+          if (detail.sql) {
+            const tables = require_extract().sqlRefs(detail.sql).map((t) => t.table);
+            if (tables.length && !r.boundary) detail.boundary = { table: tables.join(", ") };
+          }
+        }
+      } else if (r.portType === "kafka-produce" && ["send", "sendDefault"].includes(c?.name)) {
+        const topic = c.name === "send" ? ["Topic"] : [];
+        const fields = [[], ["Value"], ["Key", "Value"], ["Partition", "Key", "Value"], ["Partition", "Timestamp", "Key", "Value"]];
+        names = args.length === 1 && topic.length ? ["Record / message"] : [...topic, ...fields[args.length - topic.length] || []];
+      } else if (r.portType === "http-egress" && /RestTemplate\./.test(c?.methodFullName)) {
+        names = c.name === "exchange" ? ["Request / URL", "Method", "Entity"] : /^(post|put)/.test(c.name) ? ["URL", "Body"] : ["URL"];
+      }
+      if (args.length) detail.inputs = Object.fromEntries(args.map((a, i) => [names[i] || "Argument " + (i + 1), clip(a)]));
+      return detail;
+    }
+    function locate(a, r, origin) {
+      const s = origin(a, r.file);
+      return { repo: s.repo, sha: s.sha, file: s.file, line: r.line, column: r.column, workspace: s.repo === a.repo ? a.workspace : void 0, revisionKey: s.revisionKey };
+    }
+    function* records(a, db, origin, counts, onlyPorts) {
+      db.function("source_key", { deterministic: true }, (file) => {
+        const s = origin(a, file);
+        return JSON.stringify([s.repo, s.file]);
+      });
+      const sql = `SELECT r.raw, source_key(r.file) AS src, CASE WHEN r.type='symbol' THEN r.full_name ELSE coalesce(m.full_name,'') END AS handler,
+    CASE r.type WHEN 'port' THEN 0 WHEN 'symbol' THEN 1 WHEN 'guard' THEN 2 WHEN 'fact' THEN 3 ELSE 4 END AS rank
+    FROM records r LEFT JOIN records m ON m.type='symbol' AND m.id=r.method
+    WHERE r.type IN (${onlyPorts ? "'port'" : "'port','symbol','guard','fact','call'"})
+    ORDER BY rank,src,handler,r.name,r.line,json_extract(r.raw,'$.column'),r.id`;
+      const call = db.prepare("select raw from records where type='call' and id=?");
+      let previous, occurrence = 0;
+      for (const { raw, src, handler, rank } of db.prepare(sql).iterate()) {
+        const r = JSON.parse(raw);
+        const group = JSON.stringify([rank, src, handler, r.name || ""]);
+        occurrence = group === previous ? occurrence + 1 : 0;
+        previous = group;
+        const c = r.type === "port" && r.call ? JSON.parse(call.get(String(r.call))?.raw || "null") : null;
+        const location = locate(a, c || r, origin);
+        if (r.repository?.file) location.declaration = locate(a, r.repository, origin);
+        const detail = r.type === "symbol" ? { signature: r.fullName, bodyDigest: r.bodyDigest, returns: r.returnType } : r.type === "port" ? effect(r, c) : r.type === "fact" ? { code: r.expression, kind: r.kind } : r.type === "guard" ? { guard: r.expression, kind: r.kind } : { signature: r.methodFullName, code: r.code, dispatch: r.dispatch };
+        counts[r.type] = (counts[r.type] || 0) + 1;
+        yield { key: [rank, src, handler || "", r.name || "", occurrence], method: String(r.caller || r.method || r.id), category: r.type, detail, location, handler };
+      }
+    }
+    function order(a, b) {
+      if (!a) return 1;
+      if (!b) return -1;
+      for (let i = 0; i < a.key.length; i++) {
+        const x = a.key[i], y = b.key[i];
+        if (x === y) continue;
+        return typeof x === "number" ? x - y : Buffer.compare(Buffer.from(x), Buffer.from(y));
+      }
+      return 0;
+    }
+    function pairPorts(left, right) {
+      const matches = /* @__PURE__ */ new Map(), used = /* @__PURE__ */ new Set();
+      for (const key of [(d) => JSON.stringify(d), (d) => JSON.stringify([d.type, d.boundary]), (d) => d.type]) {
+        const buckets = /* @__PURE__ */ new Map();
+        for (const r of right) if (!used.has(r)) {
+          const k = key(r.detail);
+          if (!buckets.has(k)) buckets.set(k, []);
+          buckets.get(k).push(r);
+        }
+        for (const bucket of buckets.values()) bucket.reverse();
+        for (const l of left) if (!matches.has(l)) {
+          const r = buckets.get(key(l.detail))?.pop();
+          if (r) {
+            matches.set(l, r);
+            used.add(r);
+          }
+        }
+      }
+      const positions = new Map(right.filter((r) => used.has(r)).map((r, i) => [r, i + 1]));
+      let index = 0;
+      const pairs = left.map((l) => {
+        const r = matches.get(l);
+        if (r && positions.get(r) !== ++index) {
+          l.detail.sourceOrder = index;
+          r.detail.sourceOrder = positions.get(r);
+        }
+        return [l, r];
+      });
+      return [...pairs, ...right.filter((r) => !used.has(r)).map((r) => [null, r])];
+    }
+    function tracer(a, db, origin, changes, limits) {
+      const callers = db.prepare(`select c.raw from targets t join records c on c.type='call' and c.id=t.call_id where t.target_id=? limit 17`);
+      const method = db.prepare("select raw from records where type='symbol' and id=?");
+      const entry = db.prepare("select raw from records where type='port' and method=? and json_extract(raw,'$.portType') in ('http-ingress','kafka-consume') limit 1");
+      const cache = /* @__PURE__ */ new Map();
+      let budget = 12e3;
+      return (id) => {
+        if (cache.has(id)) return cache.get(id);
+        const queue = [[id, []]], seen = /* @__PURE__ */ new Set();
+        let best = [], score = -1;
+        while (queue.length && seen.size < 96 && budget > 0) {
+          const [key, path, via, callback] = queue.shift();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          budget--;
+          const m = method.get(key);
+          if (!m) continue;
+          const r = JSON.parse(m.raw), start = entry.get(key);
+          const frame = { ...locate(a, via || r, origin), name: clip(r.fullName), callback, site: changes.get(key), entry: start && JSON.parse(start.raw).boundary };
+          const next = [frame, ...path];
+          const rank = (next.some((f) => f.site) ? 100 : 0) + (start ? 50 : 0) + next.length;
+          if (rank > score) {
+            best = next;
+            score = rank;
+          }
+          if (start) continue;
+          const parents = callers.all(key);
+          if (parents.length > 16 || next.length >= 24 && parents.length) limits.partial = true;
+          if (next.length < 24) for (const p of parents.slice(0, 16)) {
+            const c = JSON.parse(p.raw);
+            queue.push([String(c.caller), next, c, c.callbackTargets?.map(String).includes(key) || void 0]);
+          }
+        }
+        if (queue.length) limits.partial = true;
+        cache.set(id, best);
+        return best;
+      };
+    }
+    function snapshot(analyses, databases, origin, args) {
+      const pair = analyses.length === 2, counts = analyses.map(() => ({})), changes = {}, rows = [];
+      const sides = databases.map((db, i) => records(analyses[i], db, origin, counts[i], !pair));
+      if (!pair) for (const { type, n } of databases[0].prepare("select type,count(*) n from records where type!='port' group by type").all()) counts[0][type] = n;
+      let left = pair ? sides[0].next().value : null, right = sides.at(-1).next().value, total = 0;
+      const offset = args.offset || 0, limit = 200;
+      const sites = analyses.map(() => /* @__PURE__ */ new Map()), unchanged = [], limits = {};
+      const project = (r) => r && { ...r.location, ...Object.fromEntries(Object.entries(r.detail).map(([k, v]) => [k, clip(v)])) };
+      const pending = [];
+      function compare(before, after) {
+        const { category, handler } = after || before;
+        if (before && after && JSON.stringify(before.detail) === JSON.stringify(after.detail)) {
+          if (category === "port" && !/ingress|consume/.test(after.detail.type)) {
+            if (unchanged.length < 4e3) unchanged.push([before, after]);
+            else limits.partial = true;
+          }
+          return;
+        }
+        const change = !pair ? "detected" : !before ? "added" : !after ? "removed" : "changed";
+        changes[change] = (changes[change] || 0) + 1;
+        if (pair && category !== "port") for (const [i, r] of [before, after].entries()) {
+          if (!r) continue;
+          const old = sites[i].get(r.method);
+          if (!old && sites[i].size >= 3e4) {
+            limits.partial = true;
+            continue;
+          }
+          if (!old || old.category === "symbol" || category === "guard" || category === "fact" && old.category === "call") sites[i].set(r.method, { category, ...project(r) });
+        }
+        if (total++ < offset || rows.length >= limit) return;
+        const row = { category, handler: clip(handler), change, before: project(before), after: project(after) };
+        rows.push(row);
+        if (category === "port") pending.push([row, before, after]);
+      }
+      while (left || right) {
+        const cmp = order(left, right), first = cmp <= 0 ? left : right;
+        if (first.category === "port") {
+          const same = (r2) => r2 && order({ ...r2, key: [...r2.key.slice(0, -1), first.key.at(-1)] }, first) === 0;
+          const l = [], r = [];
+          while (same(left)) {
+            l.push(left);
+            left = sides[0].next().value;
+          }
+          while (same(right)) {
+            r.push(right);
+            right = sides.at(-1).next().value;
+          }
+          for (const pair2 of pairPorts(l, r)) compare(...pair2);
+        } else {
+          compare(cmp <= 0 ? left : null, cmp >= 0 ? right : null);
+          if (cmp <= 0) left = sides[0].next().value;
+          if (cmp >= 0) right = sides.at(-1).next().value;
+        }
+      }
+      const trace = databases.map((db, i) => tracer(analyses[i], db, origin, sites[i], limits));
+      for (const [row, l, r] of pending) {
+        if (l) row.before.frames = trace[0](l.method);
+        if (r) row.after.frames = trace.at(-1)(r.method);
+      }
+      const impacted = [];
+      if (total && pair) for (const [l, r] of unchanged) {
+        const before = trace[0](l.method), after = trace[1](r.method);
+        if (![...before, ...after].some((f) => f.site)) continue;
+        if (impacted.length >= 60) {
+          limits.partial = true;
+          break;
+        }
+        impacted.push({ category: "port", handler: r.handler, change: "potential", before: { ...project(l), frames: before }, after: { ...project(r), frames: after } });
+      }
+      return {
+        impacted,
+        pathsLimited: !!limits.partial,
+        counts,
+        changes,
+        rows,
+        total,
+        offset,
+        nextOffset: offset + limit < total ? offset + limit : null,
+        gaps: [],
+        truncated: databases.some((db) => JSON.parse(db.prepare("select value from metadata where key='coverage'").get().value).summary.truncated)
+      };
+    }
+    module2.exports = { snapshot };
+  }
+});
+
 // lib/semantic-flow-plan.js
 var require_semantic_flow_plan = __commonJS({
   "lib/semantic-flow-plan.js"(exports2, module2) {
@@ -1779,7 +2158,7 @@ var require_semantic_query_engine = __commonJS({
     var crypto = require("crypto");
     var readline = require("readline");
     var { DatabaseSync } = require("node:sqlite");
-    var INDEX_VERSION = "dt.semantic.navigation/v2";
+    var INDEX_VERSION = "dt.semantic.navigation/v3";
     var digest = (value) => crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
     var bounded = (value, fallback, min, max) => Number.isInteger(value) ? Math.max(min, Math.min(max, value)) : fallback;
     var identity = (a, symbol) => require_semantic_identity().code(a.repo, a.revisionKey || a.sha, symbol);
@@ -1796,9 +2175,9 @@ var require_semantic_query_engine = __commonJS({
     async function index(a) {
       const source = path.join(a.dir, "projection.jsonl"), target = path.join(a.dir, "navigation.sqlite");
       if (fs.lstatSync(source).isSymbolicLink() || fs.statSync(source).size > 256 * 1048576) throw Error("Semantic projection is a symlink or exceeds the 256 MiB reader budget");
-      const repositories = path.join(a.dir, "repositories.json");
+      const repositories = path.join(a.dir, "repositories.json"), transports = path.join(a.dir, "transports.json");
       const signature = stamp(source);
-      const identityKey = INDEX_VERSION + ":" + signature + (fs.existsSync(repositories) ? ":" + stamp(repositories) : "");
+      const identityKey = INDEX_VERSION + ":" + signature + (fs.existsSync(repositories) ? ":" + stamp(repositories) : "") + (fs.existsSync(transports) ? ":" + stamp(transports) : "");
       try {
         const existing = new DatabaseSync(target, { readOnly: true });
         const meta = existing.prepare("select value from metadata where key=?").get("identity");
@@ -1838,6 +2217,7 @@ var require_semantic_query_engine = __commonJS({
         db.prepare("insert into metadata values(?,?)").run("identity", identityKey);
         db.prepare("insert into metadata values(?,?)").run("coverage", JSON.stringify({ meta, summary }));
         db.exec("create unique index record_identity on records(type,id); create index symbols_fullname on records(type,full_name); create index symbols_name on records(type,name); create index symbols_file on records(type,file,line); create index records_method on records(type,method); create index call_targets on targets(target_id,call_id); create index call_targets_forward on targets(call_id,target_id);");
+        require_semantic_transport().enrich(db, put, fs.existsSync(transports) ? JSON.parse(fs.readFileSync(transports, "utf8")) : []);
         if (fs.existsSync(repositories)) {
           const facts = JSON.parse(fs.readFileSync(repositories, "utf8"));
           const resolve = require_semantic_repository().resolver(facts);
@@ -1962,7 +2342,8 @@ var require_semantic_query_engine = __commonJS({
       }
       const portRows = [];
       for (const a of byAnalysis.values()) {
-        for (const r of rows(a.db, "select raw from records where type='port' limit 2001")) {
+        const detectedPorts = rows(a.db, "select raw from records where type='port' limit 10001");
+        for (const r of detectedPorts) {
           if (portRows.length >= 1e4) {
             gaps.push({ kind: "port-budget", detail: "Port overlay navigation was capped at 10000 records" });
             break;
@@ -1971,7 +2352,7 @@ var require_semantic_query_engine = __commonJS({
         }
         for (const p of (a.ports || []).concat(options.ports || []).filter((p2) => sources(a).some((s) => (!p2.repo || p2.repo === s.repo) && (!p2.revision || p2.revision === s.sha)))) portRows.push({ analysis: a, raw: p });
       }
-      const ports = [], repositoryCalls = /* @__PURE__ */ new Set();
+      const ports = [], repositoryCalls = /* @__PURE__ */ new Set(), transportCalls = /* @__PURE__ */ new Set();
       for (const { analysis: a, raw: p, detected } of portRows) {
         if (p.disabled || p.enabled === false) continue;
         const type = p.portType || p.type, handler = p.handler || {}, boundary = p.boundary || {};
@@ -1993,6 +2374,14 @@ var require_semantic_query_engine = __commonJS({
           else gaps.push({ kind: "port-call-binding", port: p.id, detail: "Explicit port call location is missing or ambiguous" });
         }
         const source = origin(a, p.file), id = "port:" + digest([a.id, p.id, type, p.service, p.env, p.repo, p.revision]).slice(0, 24), port = { id, kind: "port", revisionKey: matched[0]?.revisionKey, workspace: matched[0]?.workspace, portType: type, name: p.id, analysisId: a.id, repo: p.repo || matched[0]?.repo || source.repo, sha: p.revision || matched[0]?.sha || source.sha, env: Object.hasOwn(p, "env") ? p.env : a.env || a.manifest?.env || null, service: p.service || a.service || a.manifest?.service || null, boundary, evidence: p.evidence || { origin: "detected", code: p.code, repo: source.repo, sha: source.sha, file: source.file, line: p.line }, certainty: detected ? "candidate" : p.evidence?.origin === "manual" ? "declared" : "detected", file: handler.file || source.file, line: handler.line || p.line, handlerCandidates: matched.map((n) => n.id), callId, mappings: p.mappings || [], gaps: p.gaps || [] };
+        if (detected && /^(kafka|http)-/.test(type) && matched.length === 1) {
+          port.handlerName = matched[0].name;
+          port.library = matched[0].library;
+          if (callId) {
+            port.evidence = { ...port.evidence, nodeId: String(callId) };
+            transportCalls.add(a.id + ":" + callId);
+          }
+        }
         if (detected && p.repository && matched.length === 1) {
           const declaration = origin(a, p.repository.file);
           const mapping = p.repository.mapping && origin(a, p.repository.mapping.file);
@@ -2021,6 +2410,8 @@ var require_semantic_query_engine = __commonJS({
         link(inbound ? id : matched[0].id, inbound ? matched[0].id : id, type === "db-read" ? "data-read" : type === "db-write" ? "data-write" : "port-handler", port.evidence, { certainty: port.certainty, proof: detected ? "candidate" : "declared" });
       }
       const complete = (v) => v !== null && v !== void 0 && v !== "";
+      const consumers = ports.filter((q) => q.portType === "kafka-consume" && complete(q.boundary.cluster));
+      const controllers = ports.filter((q) => q.portType === "http-ingress" && typeof q.boundary.base_path === "string");
       for (const p of ports) {
         const b = p.boundary;
         if (["db-read", "db-write"].includes(p.portType) && [p.env, b.db, b.schema, b.table].every(complete)) {
@@ -2028,12 +2419,12 @@ var require_semantic_query_engine = __commonJS({
           if (!nodes.has(resourceId)) nodes.set(resourceId, { id: resourceId, kind: "table", env: p.env, db: b.db, schema: b.schema, name: b.table });
           link(p.portType === "db-read" ? resourceId : p.id, p.portType === "db-read" ? p.id : resourceId, p.portType, p.evidence, { certainty: p.certainty, nature: "data-dependency", controlTrigger: false, mappings: p.mappings });
         }
-        if (p.portType === "kafka-produce") for (const q of ports.filter((q2) => q2.portType === "kafka-consume")) {
+        if (p.portType === "kafka-produce" && complete(b.cluster)) for (const q of consumers) {
           const c = q.boundary;
           if (![p.env, b.cluster, b.topic, q.env, c.cluster, c.topic].every(complete)) continue;
           if (p.env === q.env && b.cluster === c.cluster && b.topic === c.topic) link(p.id, q.id, "kafka-transport", { producer: p.evidence, consumer: q.evidence }, { certainty: "declared", nature: "asynchronous", mappings: [...p.mappings, ...q.mappings], schemaCompatible: complete(b.schema) && complete(c.schema) && complete(b.schema_version) && complete(c.schema_version) && b.schema === c.schema && b.schema_version === c.schema_version, proof: "boundary-candidate" });
         }
-        if (p.portType === "http-egress") for (const q of ports.filter((q2) => q2.portType === "http-ingress")) {
+        if (p.portType === "http-egress" && typeof b.base_path === "string") for (const q of controllers) {
           const c = q.boundary;
           if (![p.env, q.env, b.method, c.method, b.path, c.path].every(complete) || p.env !== q.env || b.method.toUpperCase() !== c.method.toUpperCase()) continue;
           const target = complete(b.target_service) && b.target_service === q.service, host = complete(b.host) && b.host === c.host;
@@ -2113,9 +2504,9 @@ var require_semantic_query_engine = __commonJS({
           const executable = targets.filter((t) => !t.abstract);
           const alternatives = executable.length ? executable : targets;
           if (alternatives.length > 1) ambiguities.push({ call: { analysisId: a.id, nodeId: call.id, repo: callSource.repo, sha: callSource.sha, file: callSource.file, line: call.line }, candidates: alternatives.map((t) => t.id) });
-          const repository = repositoryCalls.has(a.id + ":" + call.id);
-          if (!repository && targets.length && !executable.length && call.dispatch === "DYNAMIC_DISPATCH") gaps.push({ kind: "unresolved-dispatch", analysisId: a.id, repo: callSource.repo, file: callSource.file, line: call.line, name: call.name, detail: "Only an abstract target was retained. Check the concrete handler and exact service/library revisions." });
-          if (!repository && !targets.length && !call.name.startsWith("<operator>")) gaps.push({ kind: "unresolved-call", analysisId: a.id, repo: callSource.repo, sha: callSource.sha, file: callSource.file, line: call.line, name: call.name, methodFullName: call.methodFullName });
+          const boundaryCall = repositoryCalls.has(a.id + ":" + call.id) || transportCalls.has(a.id + ":" + call.id);
+          if (!boundaryCall && targets.length && !executable.length && call.dispatch === "DYNAMIC_DISPATCH") gaps.push({ kind: "unresolved-dispatch", analysisId: a.id, repo: callSource.repo, file: callSource.file, line: call.line, name: call.name, detail: "Only an abstract target was retained. Check the concrete handler and exact service/library revisions." });
+          if (!boundaryCall && !targets.length && !call.name.startsWith("<operator>")) gaps.push({ kind: "unresolved-call", analysisId: a.id, repo: callSource.repo, sha: callSource.sha, file: callSource.file, line: call.line, name: call.name, methodFullName: call.methodFullName });
           for (const target of targets.slice(0, 20)) {
             const callback = callbacks.has(target.locator.nodeId);
             link(node.id, target.id, callback ? "virtual-dispatch" : binding ? "exact-library-call" : resolution === "native-call-edge" ? "call" : "signature-call", { origin: "joern", resolution: callback ? "retained-subtype" : resolution, analysisId: a.id, nodeId: call.id, repo: callSource.repo, sha: callSource.sha, file: callSource.file, line: call.line, code: call.code, ...binding ? { dependency: binding } : {} }, { certainty: alternatives.length > 1 ? "ambiguous" : callback ? "candidate" : resolution === "native-call-edge" ? "static" : "candidate", proof: "call-reachability", arguments: call.arguments });
@@ -2169,7 +2560,7 @@ var require_semantic_query_engine = __commonJS({
           }
         }
         if (selector.id && nodes.has(selector.id)) selected.push(nodes.get(selector.id));
-        for (const n of nodes.values()) if ((selector.id || selector.kind && !["method", "symbol", "function"].includes(selector.kind) || ["topic", "route", "cluster", "db", "schema", "service"].some((k) => selector[k])) && n.kind !== "method" && (!selector.id || selector.id === n.id) && (!selector.kind || selector.kind === n.kind || selector.kind === n.portType || selector.kind === "topic" && n.portType?.startsWith("kafka-")) && (!selector.name || selector.name === n.name || selector.name === n.boundary?.topic || selector.name === n.boundary?.table) && (!selector.env || selector.env === n.env) && (!selector.service || selector.service === n.service) && (!selector.cluster || selector.cluster === n.boundary?.cluster) && (!selector.db || selector.db === n.db || selector.db === n.boundary?.db) && (!selector.schema || selector.schema === n.schema || selector.schema === n.boundary?.schema) && (!selector.topic || selector.topic === n.boundary?.topic) && (!selector.route || selector.route === n.boundary?.path) && (!selector.method || selector.method === n.boundary?.method) && (!selector.repo || selector.repo === n.repo) && (!selector.sha || selector.sha === n.sha)) selected.push(n);
+        for (const n of nodes.values()) if ((selector.id || selector.kind && !["method", "symbol", "function"].includes(selector.kind) || ["topic", "route", "cluster", "db", "schema", "service"].some((k) => selector[k])) && n.kind !== "method" && (!selector.id || selector.id === n.id) && (!selector.kind || selector.kind === n.kind || selector.kind === n.portType || selector.kind === "topic" && n.portType?.startsWith("kafka-")) && (!selector.name || selector.name === n.name || selector.name === n.boundary?.topic || selector.name === n.boundary?.table || selector.name === n.boundary?.path || selector.name === n.handlerName) && (!selector.analysisId || selector.analysisId === n.analysisId) && (!selector.file || selector.file === n.file) && (!selector.line || selector.line === n.line) && (!selector.env || selector.env === n.env) && (!selector.service || selector.service === n.service) && (!selector.cluster || selector.cluster === n.boundary?.cluster) && (!selector.db || selector.db === n.db || selector.db === n.boundary?.db) && (!selector.schema || selector.schema === n.schema || selector.schema === n.boundary?.schema) && (!selector.topic || selector.topic === n.boundary?.topic) && (!selector.route || selector.route === n.boundary?.path) && (!selector.method || selector.method === n.boundary?.method || selector.method === n.boundary?.operation) && (!selector.repo || selector.repo === n.repo) && (!selector.sha || selector.sha === n.sha)) selected.push(n);
         return [...new Map(selected.map((n) => [n.id, n])).values()];
       }
       return { byAnalysis, nodes, ports, gaps, ambiguities, bindings, select, loadCalls, incoming, adjacency, reverse, local, symbol, callNode, selectSymbols, receiverConstraints: () => ({ receiver: options.receiver, dispatch: receiverDispatch, excludedMethodIds: [...excludedMethods].filter((id) => !explicitMethods.has(id)).slice(0, 100), unsafe: [...excludedMethods].some((id) => explicitMethods.has(id)) }), truncated: () => graphTruncated };
@@ -2309,6 +2700,7 @@ var require_semantic_query_engine = __commonJS({
       const databases = [];
       try {
         for (const a of analyses) databases.push(await index(a));
+        if (args.operation === "snapshot") return require_semantic_snapshot().snapshot(analyses, databases, origin, args);
         const graph = createGraph(analyses, databases, { ...options, budgetMs: args.budgetMs, receiver: args.from?.receiver }), operation = args.operation || "symbols", mode = args.mode || "reachability", limit = bounded(args.limit, 30, 1, 200), maxHops = bounded(args.maxHops, 8, 1, 100), maxPaths = bounded(args.maxPaths, 8, 1, 20), deadline = Date.now() + bounded(args.budgetMs, 5e3, 100, 3e4);
         const coverage = databases.map((db, i) => ({ analysisId: analyses[i].id, ...JSON.parse(db.prepare("select value from metadata where key=?").get("coverage").value) }));
         const base = { protocol: "dt.semantic/v1", operation, mode, analyses: analyses.map(({ id, repo, sha, sourceDigest, revisionKey, language, workspace }) => ({ id, repo, sha, sourceDigest, revisionKey, language, workspace })), results: [], truncated: coverage.some((c) => c.summary.truncated), gaps: graph.gaps, ambiguity: graph.ambiguities, coverage, proof: { kind: mode === "reachability" ? "call-reachability" : mode, status: "static-candidate", feasibility: "unknown" }, dependencies: graph.bindings };
@@ -2370,6 +2762,16 @@ var require_semantic_query_engine = __commonJS({
         } else if (["paths", "slice"].includes(operation)) {
           const fromLine = args.from?.kind === "line", toLine = (args.to || args.target)?.kind === "line";
           const from = fromLine ? [] : choose(args.from), to = toLine ? [] : choose(args.to || args.target), targets = new Set(to.map((n) => n.id));
+          if (from.length <= 1 && to.length <= 1) {
+            const endpoints = {};
+            for (const [side, node] of [["from", from[0]], ["to", to[0]]]) {
+              if (!node) continue;
+              const matches = graph.ports.filter((p) => /^(kafka|http)-/.test(p.portType) && p.analysisId === node.analysisId && (p.id === node.id || node.kind === "call" && p.callId === node.locator.nodeId || side === "from" && node.kind === "method" && ["http-ingress", "kafka-consume"].includes(p.portType) && p.handlerCandidates.includes(node.id)));
+              if (matches.length) endpoints[side] = matches.slice(0, 16).map(({ portType, boundary, handlerName, repo, sha, revisionKey, workspace, library, service, file, line, certainty }) => ({ portType, boundary, handlerName, repo, sha, revisionKey, workspace, library, service, file, line, certainty }));
+              if (matches.length > 16) base.gaps.push({ kind: "transport-endpoint-budget", side, omitted: matches.length - 16 });
+            }
+            if (endpoints.from || endpoints.to) base.transportEndpoints = endpoints;
+          }
           const repositoryPort = (p) => p.evidence?.runtime === "unverified" && p.evidence?.owner && p.callId;
           const effects = graph.ports.filter((p) => repositoryPort(p) && to.some((n) => n.id === p.id || n.kind === "call" && n.analysisId === p.analysisId && n.locator.nodeId === p.callId));
           if (effects.length > 16) base.gaps.push({ kind: "repository-effect-budget", omitted: effects.length - 16 });
@@ -2399,7 +2801,7 @@ var require_semantic_query_engine = __commonJS({
                   if (["http-ingress", "kafka-consume", "scheduled"].includes(n.portType)) {
                     return n.handlerCandidates.flatMap((id) => {
                       const m = graph.nodes.get(id);
-                      return mode === "controlflow" ? [m.locator.nodeId] : source ? m.parameters.filter((p) => p.index > 0).map((p) => String(p.id)) : [];
+                      return mode === "controlflow" ? [m.locator.nodeId] : source ? m.parameters.filter((p) => p.index > 0 && (parameter === void 0 || p.name === parameter || p.index === parameter)).map((p) => String(p.id)) : [];
                     });
                   }
                 }

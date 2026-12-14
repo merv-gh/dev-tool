@@ -1,7 +1,7 @@
 // Native semantic and passport tools share the authenticated Admin transport.
 let semanticAdminTools = []; let semanticAdminLoaded = false; const semanticAdminPending = new DTState.Activity(); const semanticAdminVersion = new DTState.Revision(); const semanticAdminDirty = new DTState.Dirty(); let semanticAdminJob = null; let semanticAdminJobTimer = null; let semanticAdminPorts = null; const semanticAdminEdits = new DTState.Revision(); let semanticAdminCurrentTool = null;
 let semanticAdminLoading = null, semanticAdminHash = '', semanticAutoPortHash = '';
-const semanticToolNames = ["semantic_capabilities", "semantic_index", "semantic_search", "semantic_query", "semantic_trace", "semantic_ports", "passport_adjustments", "passport_adjust"];
+const semanticToolNames = ["joern_service","joern_compare","semantic_capabilities", "semantic_index", "semantic_search", "semantic_query", "semantic_trace", "semantic_ports", "passport_adjustments", "passport_adjust"];
 function semanticAdminMessage(text, error = false) {
   $("smAdminMessage").textContent = text;
   $("smAdminMessage").className = error ? "err-text" : "hint";
@@ -57,6 +57,34 @@ function semanticAdminRender(result, name) {
   const view = rtNativeView(result?.view);
   $("smAdminOutput").innerHTML = (view ? '<iframe id="smAdminView" class="sm-admin-view" title="Semantic analysis result" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-downloads"></iframe>' : "") + rtDisclosure("Complete tool result", result, !view);
   if (view) (globalThis.DTToolSocket?.resultFrame || ((f,u)=>{f.src=u;}))($("smAdminView"),view);
+  if(result?.snapshots){
+    const choices=result.snapshots;
+    const label=s=>[s.workspace?'work/'+s.workspace:s.branch,s.sha?.slice(0,10),s.sourceDigest?.slice(0,10)].join(' · ');
+    $('smSaved').innerHTML=choices.map(s=>'<option value="'+rtEsc(s.analysis)+'">'+rtEsc(label(s))+'</option>').join('');
+    $('smSavedRows').innerHTML=choices.map((s,i)=>'<div class="row"><code>'+rtEsc(label(s))+'</code><button data-sm-open="'+i+'">Open snapshot</button><button data-sm-base="'+i+'">Use as baseline</button><button data-sm-after="'+i+'">Use as candidate</button></div>').join('')||'No saved analyses for this service.';
+    const comparisons=(result.runs||[]).filter(r=>r.before&&r.after);
+    if(comparisons.length){
+      const lookup=id=>choices.find(s=>s.analysis===id);
+      $('smSavedRows').innerHTML+='<h4>Saved comparisons</h4>'+comparisons.map((r,i)=>{
+        const before=lookup(r.before),after=lookup(r.after);
+        if(!before||!after)return '';
+        return '<div class="row"><span>'+rtEsc([label(before)+' → '+label(after),r.target,r.sink].filter(Boolean).join(' · '))+'</span><button data-sm-replay="'+i+'">Reopen diff</button></div>';
+      }).join('');
+      $('smSavedRows').querySelectorAll('[data-sm-replay]').forEach(button=>button.onclick=async()=>{
+        const {service,before,after,target,sink,offset}=comparisons[Number(button.dataset.smReplay)];
+        if(!semanticAdminPending.value&&semanticAdminPrepare('joern_compare',{service,before,after,target,sink,offset}))await semanticAdminRun();
+      });
+    }
+    $('smSavedRows').querySelectorAll('[data-sm-open]').forEach(button=>button.onclick=async()=>{
+      const snapshot=choices[Number(button.dataset.smOpen)];
+      if(!semanticAdminPending.value&&semanticAdminPrepare('joern_service',{service:snapshot.service,branch:snapshot.analysis}))await semanticAdminRun();
+    });
+    for(const key of ['base','after'])$('smSavedRows').querySelectorAll('[data-sm-'+key+']').forEach(button=>button.onclick=()=>{
+      const snapshot=choices[Number(button.getAttribute('data-sm-'+key))];
+      $(key==='base'?'smBase':'smAfter').value=snapshot.analysis;
+      if(key==='after')$('smWork').value='';
+    });
+  }
   const analyses = Array.isArray(result?.analyses) ? result.analyses : Array.isArray(result?.versions) ? result.versions : [];
   $("smRetained").innerHTML = analyses.length ? "<table><thead><tr><th>Repository</th><th>Exact source revision</th><th>Analysis / generation</th><th></th></tr></thead><tbody>" + analyses.slice(0,200).map((analysis, index) => "<tr><td>" + rtEsc(analysis.repo) + '</td><td class="mono">' + rtEsc(analysis.sha || analysis.revision) + "</td><td>" + rtEsc(analysis.id || analysis.analysisId) + '<br><span class="muted">' + rtEsc(analysis.generation || analysis.revisionKey) + '</span></td><td><button data-sm-analysis="' + index + '">Use analysis</button></td></tr>').join("") + "</tbody></table>" : "";
   $("smRetained").querySelectorAll("[data-sm-analysis]").forEach((button) => button.onclick = () => {
@@ -141,6 +169,11 @@ async function semanticAdminPollJob(id) {
     $("smCancel").hidden = !["queued", "running", "cancelling", "draining"].includes(job.state);
     if (["queued", "running", "cancelling", "draining"].includes(job.state) && tab === "semantic") semanticAdminJobTimer = setTimeout(() => semanticAdminPollJob(id), 1500);
     else if (job.state === "done" && job.result) {
+      if(job.result.snapshots&&job.result.view){
+        semanticAdminRender({...job.result,job:id,state:'done'},'joern_service');
+        $('smRunStatus').textContent='Snapshot ready';
+        return;
+      }
       const result = await api("/api/tool/show", { view: job.result.operation==='trace' ? "semantic-path-trace" : job.result.flowMap ? "semantic-flow-map" : "semantic-analysis", data: job.result, title: "Semantic job result" });
       if (scope !== runtimeScopeVersion.value || id !== semanticAdminJob) return;
       const view = rtNativeView(result.result?.view);
@@ -184,9 +217,11 @@ function semanticAdminClear() {
   $("smCancel").hidden = $("smJobInspect").hidden = true;
   for (const id of ["smService", "smRepository", "smRevision", "smAnalysis"]) $(id).value = "";
   $("smArgs").value = "{}";
+  for(const id of ['smBase','smAfter','smWork','smTarget','smSink'])$(id).value='';
+  $('smSaved').innerHTML=$('smSavedRows').innerHTML='';
 }
 function semanticAdminInit() {
-  for (const id of ['smService','smRepository','smRevision']) $(id).oninput=()=>{semanticAdminPorts=null;$('smPortEditor').hidden=true;$('smAnalysis').value='';};
+  for (const id of ['smService','smRepository','smRevision']) $(id).oninput=()=>{$('smSavedRows').innerHTML=$('smSaved').innerHTML='';semanticAdminPorts=null;$('smPortEditor').hidden=true;$('smAnalysis').value='';};
   $('env').addEventListener('change',()=>{semanticAdminPorts=null;$('smPortEditor').hidden=true;});
   $("smPrepare").onclick = () => semanticAdminPrepare($("smTool").value);
   $("smTool").onchange = () => semanticAdminPrepare($("smTool").value);
@@ -199,6 +234,24 @@ function semanticAdminInit() {
     await loadSemanticAdmin();
     if (!semanticAdminPrepare(name, id === "smList" ? { versions: true } : void 0)) return;
     if (id !== "smIndex") await semanticAdminRun();
+  };
+  for(const id of ['smBuildSnapshot','smBuildCandidate','smCompareSnapshot','smListSnapshot'])$(id).onclick=async()=>{
+    if(semanticAdminPending.value)return;
+    const {service,repo}=semanticAdminScope(),args={service:service||repo};
+    if(!args.service)return semanticAdminMessage('Enter a service or PROJECT/repository.',true);
+    const compare=id==='smCompareSnapshot';
+    if(id==='smListSnapshot')args.list=true;
+    else{
+      const base=$('smBase').value.trim(),after=$('smAfter').value.trim(),workspace=$('smWork').value.trim();
+      if(compare||id==='smBuildCandidate'){
+        if(!!after===!!workspace)return semanticAdminMessage('Choose one candidate branch, saved analysis or workspace.',true);
+        if(compare)args.before=base||'HEAD';
+        if(workspace)args.workspace=workspace;else args[compare?'after':'branch']=after;
+      }else if(base)args.branch=base;
+      if($('smTarget').value.trim())args.target=$('smTarget').value.trim();
+      if($('smSink').value.trim())args.sink=$('smSink').value.trim();
+    }
+    if(semanticAdminPrepare(compare?'joern_compare':'joern_service',args))await semanticAdminRun();
   };
   $("smFlowMap").onclick = async () => {
     await loadSemanticAdmin(); const s=semanticAdminScope();

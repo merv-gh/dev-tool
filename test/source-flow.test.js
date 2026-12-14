@@ -45,3 +45,13 @@ test('deep control routes preserve depth across sequential states and terminate 
   assert.deepEqual(F.nesting({kind:'call-reachability',nodes:[{},{},{},{}],
     edges:[{kind:'virtual-dispatch'},{kind:'kafka-transport'},{kind:'call'}]}),[0,1,0,1]);
 });
+
+test('multiple listener topics remain visible alternatives outside the numbered steps',()=>{
+ const nodes=[{id:'a',kind:'entry',ports:['first','second']},{id:'b',kind:'call',ports:['out']}];
+ const ports=['first','second'].map(id=>({id,portType:'kafka-consume',boundary:{topic:id}}));
+ ports.push({id:'out',portType:'kafka-operation',boundary:{operation:'flush'}});
+ const [route]=F.routes({nodes,ports,edges:[{from:'a',to:'b',kind:'control'}],methods:[]},'a');
+ assert.deepEqual(route.entryAlternatives.map(p=>F.describe(p).label),['first','second']);
+ assert.deepEqual(route.nodes.map(n=>n.id),['a','b','out']);
+ assert.equal(route.label,'flush');
+});

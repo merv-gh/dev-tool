@@ -1132,6 +1132,8 @@ Expected: Configured/retained capabilities and limits; no implicit CPG build.
 
 ### Use the guided Joern workbench
 
+In Admin → Semantic & ports, enter the service and a branch. Build or reopen saves a Java graph with its exact library revisions. Saved snapshots lets you choose a baseline and compare it with another branch or a workspace including uncommitted changes. A saved ID stays pinned when the branch moves.
+
 In Joern & ports, select a retained analysis or enter service/repository/source revision. Build missing analysis starts an owned parse job; cancel or inspect it with the returned ID. Symbol search does not silently start a parse. If parsing is unavailable, continue with native code search and record the missing semantic evidence.
 
 Choose Trace calls or Trace values. Search/select the source entry and target exit symbols, review their source identity and exact arguments, then Run investigation. The UI follows the project/symbol-first interaction used by file-projections. Raw arguments remain available for callers, slices, guards, comparisons and cross-analysis selectors.
@@ -2425,6 +2427,16 @@ Where do control and data change from entry to exits? Select the call overview o
 
 </details>
 
+#### semantic-snapshot
+
+What changed between these Java snapshots? Review boundaries, method bodies, calls and guards. Reopen with pinned analysis IDs.
+
+<details><summary>View labeled presentation example</summary>
+
+![Built-in semantic-snapshot presentation sample](../screenshots/sample-semantic-snapshot.png)
+
+</details>
+
 #### semantic-analysis
 
 How can this call/value travel? Navigate source paths/guards, filter/select results and read mode, coverage, proof and feasibility.
@@ -2583,7 +2595,7 @@ Search a task term, tool name or group. Select a tool to read its contract, requ
 
 The portable repository reference records built-in tools at generation time. The running registry remains authoritative for extensions and permissions. A required field can still need a real returned ID; blank values or an invented analysis/lease/workspace ID are not useful arguments.
 
-The [complete built-in reference](tools.md) contains 342 tools with exact schemas. In the app, the reference uses the current authorized registry and includes configured extensions.
+The [complete built-in reference](tools.md) contains 347 tools with exact schemas. In the app, the reference uses the current authorized registry and includes configured extensions.
 
 ### When a tool is missing
 

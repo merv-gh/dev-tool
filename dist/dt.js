@@ -18271,7 +18271,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "06b1f276c565ed64459bff7179a128ffabb906526d4e2eb058f8641d13a2b520",
+      sourceDigest: "f850531e18d78afce4511780922858aabb3aec9537c6298dfe79fb1cb1a6702e",
       machines: [
         {
           id: "IO.atomic-file",
@@ -19745,7 +19745,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/tools.js",
-              line: 1058,
+              line: 1059,
               snippet: "const activation=require('./state-machine').create(require('./lifecycles').registry,prior?'active':'missing');"
             }
           ],
@@ -21589,7 +21589,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/semantic-code.js",
-              line: 180,
+              line: 185,
               snippet: "const lifecycle = require('./state-machine').create(require('./lifecycles').semanticPublication);"
             }
           ],
@@ -21677,7 +21677,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/semantic-code.js",
-              line: 281,
+              line: 286,
               snippet: "const lifecycle = require('./state-machine').create(require('./lifecycles').deepQuery);"
             }
           ],
@@ -28717,7 +28717,7 @@ var require_extract = __commonJS({
         stats: { files: files.length, sourceFiles: code.length, ms: Date.now() - started }
       };
     }
-    module2.exports = { extract, walk, parseYaml, parseProperties, parsePom, parseGradle, gradleVars, gradleResolve, sqlRefs, sqlCalls, stripComments, splitTop, balanced, annoArgs, methodAfter, stringLiterals, loadConfig, resolver };
+    module2.exports = { extract, walk, parseYaml, parseProperties, parsePom, parseGradle, gradleVars, gradleResolve, sqlRefs, sqlCalls, stripComments, splitTop, balanced, annoArgs, annotations, methodAfter, stringLiterals, loadConfig, resolver };
   }
 });
 
@@ -30186,7 +30186,7 @@ var require_codegraph = __commonJS({
       return out2;
     }
     var TYPE_RE = /(?<![\w$.@])(class|interface|enum|record|object|@interface)\s+([A-Za-z_$][\w$]*)/g;
-    function parseFile(rel, text) {
+    function parseFile(rel, text, { headers = false } = {}) {
       const kt = /\.kts?$/.test(rel);
       const clean = X.stripComments(text);
       const s = blankStrings(clean);
@@ -30309,7 +30309,12 @@ var require_codegraph = __commonJS({
           c.ctorParams.push(...t.ctor);
         }
         if (t.body) {
-          for (const seg of segments(s, t.body[0] + 1, t.body[1], kt)) member(c, seg, s, clean, lineOf, kt, t.name);
+          if (headers) c.header = clean.slice(t.start, t.nameAt);
+          for (const seg of segments(s, t.body[0] + 1, t.body[1], kt)) {
+            const before = c.methods.length;
+            member(c, seg, s, clean, lineOf, kt, t.name);
+            if (headers && c.methods.length > before) c.methods.at(-1).header = clean.slice(seg.start, seg.start + seg.header.length);
+          }
         }
         const lombokCtor = t.annos.some((a) => LOMBOK_CTOR.has(a));
         const bean = BEAN.has(c.role) || t.annos.some((a) => /^(Service|Component|Repository|Controller|RestController|Configuration)$/.test(a));
@@ -54101,6 +54106,7 @@ var require_model_tools = __commonJS({
       "test_run.fixture_runtime": "Owned local lease. Mutually exclusive with db, ddl_path and fixture_path.",
       "test_run.coverage": "Measure changed JVM lines and branches.",
       "workspace_write.expected_revision": "File or batch revision, null to create.",
+      "change_investigate.sink": 'For paths either endpoint can be kafka:topic or METHOD /path. Example target="POST /orders", sink="kafka:orders".',
       "change_investigate.joern": "Require exact Java analysis.",
       "code.code": "JavaScript with explicit return."
     };
@@ -64333,6 +64339,1817 @@ var require_change_effects = __commonJS({
   }
 });
 
+// lib/semantic-protocol.js
+var require_semantic_protocol = __commonJS({
+  "lib/semantic-protocol.js"(exports2, module2) {
+    var crypto = require("node:crypto");
+    var VERSION3 = "dt.semantic/v1";
+    var digest = (value) => crypto.createHash("sha256").update(typeof value === "string" || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest("hex");
+    var ID = /^[a-f0-9]{32,64}-[a-f0-9]{16,32}$/;
+    var error = (message, code = "DT_SEMANTIC_INVALID", statusCode = 400) => Object.assign(new Error(message), { code, statusCode });
+    function integer(value, fallback, min, max) {
+      const n = value == null || value === "" ? fallback : Number(value);
+      if (!Number.isSafeInteger(n) || n < min || n > max) throw error(`Expected an integer in ${min}..${max}`);
+      return n;
+    }
+    function relative(value) {
+      if (typeof value !== "string" || !value || value.length > 1e3 || /[\\\x00-\x1f]/.test(value) || value.startsWith("/") || value.split("/").some((p) => !p || p === "." || p === "..") || /^[A-Za-z]:/.test(value)) throw error("Source path must be a relative file path");
+      return value;
+    }
+    async function* lines(stream, { maxBytes = 512 * 1048576, maxLineBytes = 3 * 1048576, signal } = {}) {
+      const decoder = new TextDecoder("utf-8", { fatal: true });
+      let pending = "", bytes = 0;
+      for await (const chunk of stream) {
+        signal?.throwIfAborted();
+        bytes += chunk.length;
+        if (bytes > maxBytes) throw error("Semantic stream exceeds its byte budget", "DT_SEMANTIC_LIMIT", 413);
+        pending += decoder.decode(chunk, { stream: true });
+        let index;
+        while ((index = pending.indexOf("\n")) >= 0) {
+          const line = pending.slice(0, index);
+          pending = pending.slice(index + 1);
+          if (Buffer.byteLength(line) > maxLineBytes) throw error("Semantic record exceeds its byte budget", "DT_SEMANTIC_LIMIT", 413);
+          if (line.trim()) yield line;
+        }
+        if (Buffer.byteLength(pending) > maxLineBytes) throw error("Semantic record exceeds its byte budget", "DT_SEMANTIC_LIMIT", 413);
+      }
+      pending += decoder.decode();
+      if (pending.trim()) {
+        if (Buffer.byteLength(pending) > maxLineBytes) throw error("Semantic record exceeds its byte budget", "DT_SEMANTIC_LIMIT", 413);
+        yield pending;
+      }
+    }
+    module2.exports = { VERSION: VERSION3, ID, digest, integer, relative, lines, error };
+  }
+});
+
+// lib/semantic-repository.js
+var require_semantic_repository = __commonJS({
+  "lib/semantic-repository.js"(exports2, module2) {
+    var { parseFile, snake } = require_codegraph();
+    var { balanced, annoArgs, sqlRefs, stringLiterals } = require_extract();
+    var spring = /^(?:Jpa|Crud|ListCrud|PagingAndSorting|ListPagingAndSorting|ReactiveCrud|R2dbc)Repository$/;
+    function collect(facts, file, bytes) {
+      if (!file.endsWith(".java")) return;
+      const text = bytes.toString();
+      if (!/Repository\b|@(?:[\w.]+\.)?(?:Entity|Table|Query|NativeQuery)\b/.test(text)) return;
+      const f = parseFile(file, text), lines = f.clean.split("\n");
+      for (const c of f.classes) {
+        const base = { owner: c.id, file, line: c.line };
+        if (c.annos.includes("Table") || c.annos.includes("Entity")) {
+          const prefix = lines.slice(0, c.line).join("\n").split(/\bclass\s+/).slice(0, -1).join("class ").split("}").pop();
+          const annotation = [...prefix.matchAll(/@(?:[\w.]+\.)?Table\s*\(/g)].pop();
+          const args = annotation && annoArgs(balanced(prefix, annotation.index + annotation[0].length - 1)?.inner);
+          const table2 = args?.name?.[0] || args?.value?.[0];
+          if (!annotation && c.annos.includes("Entity")) facts.push({ ...base, entity: c.name, table: snake(c.name), naming: "assumed-snake-case" });
+          if (typeof table2 === "string" && /^[\w$]+$/.test(table2)) facts.push({ ...base, entity: c.name, table: table2, schema: args.schema?.[0] });
+        }
+        if (c.kind !== "interface") continue;
+        const parent = c.ext.find((e) => (spring.test(e) || e === "Repository") && (!f.imports[e] || f.imports[e].startsWith("org.springframework.data.")));
+        const entity = c.superArgs?.[0];
+        const queries = [];
+        for (const m of c.methods) {
+          if (m.body != null || !m.annos.some((a) => ["Query", "NativeQuery", "Procedure", "Modifying"].includes(a))) continue;
+          const decl = lines.slice(m.startLine - 1, m.endLine).join("\n");
+          const match = /@(?:[\w.]+\.)?(NativeQuery|Query)\s*\(/.exec(decl);
+          const inner = match && balanced(decl, match.index + match[0].length - 1)?.inner;
+          const literal = inner && stringLiterals(inner)[0];
+          const query = { name: m.name, start: m.startLine, end: m.endLine };
+          if (literal && /^\s*(?:value\s*=\s*)?$/.test(inner.slice(0, literal.index)) && /^\s*(?:,|$)/.test(inner.slice(literal.end))) {
+            query.sql = literal.value.trim().slice(0, 2e3);
+            query.native = match[1] === "NativeQuery" || /\bnativeQuery\s*=\s*true\b/.test(inner);
+          }
+          queries.push(query);
+        }
+        if (parent || queries.length) facts.push({ ...base, queries, entityType: parent && entity && (f.imports[entity] || entity), pkg: c.pkg });
+      }
+    }
+    function resolver(facts) {
+      const entities = facts.filter((f) => f.entity);
+      const owners = /* @__PURE__ */ new Map();
+      for (const r of facts.filter((f) => f.queries)) {
+        const candidates = entities.filter((e) => e.owner === r.entityType || e.owner === (r.pkg ? r.pkg + "." : "") + r.entityType);
+        owners.set(r.owner, owners.has(r.owner) ? null : { ...r, mapping: candidates.length === 1 ? candidates[0] : null });
+      }
+      return (call, target) => {
+        const owner = target?.owner || call.methodFullName?.split(":")[0].split(".").slice(0, -1).join(".");
+        const r = owners.get(owner);
+        if (!r || target && (!target.abstract || target.file !== r.file)) return [];
+        const named = r.queries.filter((q) => q.name === call.name);
+        const matches = target ? named.filter((q) => target.line >= q.start && target.line <= q.end) : named;
+        const query = matches[0], entity = r.mapping;
+        let refs = [], origin = "spring-data-derived";
+        if (named.length) {
+          if (matches.length !== 1 || !query.sql || !target) return [];
+          origin = query.native ? "native-query" : "declared-query";
+          const sql = query.sql.replace(/\bupdate\s+([\w.]+)\s+(?:as\s+)?\w+\s+set\b/i, "update $1 set");
+          refs = sqlRefs(sql).filter((ref) => ref.access !== "function").flatMap((ref) => {
+            if (!query.native && entity && ref.table === entity.entity.toLowerCase()) return [{ ...ref, table: [entity.schema, entity.table].filter(Boolean).join(".") }];
+            if (!query.native && /\b(?:from|join|update)\s+[A-Z]/.test(sql)) return [];
+            return [ref];
+          });
+        } else if (entity) {
+          const access = /^(save|delete|remove|insert|update)(?:[A-Z]|$)/.test(call.name) ? "write" : /^(find|read|get|query|search|stream|count|exists)(?:[A-Z]|$)/.test(call.name) ? "read" : null;
+          if (access) refs = [{ access, table: [entity.schema, entity.table].filter(Boolean).join(".") }];
+        }
+        return refs.slice(0, 16).map(({ table: table2, access }, index) => {
+          const parts = table2.split(".");
+          return {
+            type: "port",
+            id: "repository:" + call.id + ":" + index,
+            portType: "db-" + access,
+            method: call.caller,
+            call: call.id,
+            file: call.file,
+            line: call.line,
+            boundary: { table: parts.pop(), schema: parts.pop() },
+            repository: { origin, owner, method: call.name, file: r.file, line: query?.start || target?.line || r.line, sql: query?.sql, mapping: query?.native ? void 0 : entity || void 0 }
+          };
+        });
+      };
+    }
+    module2.exports = { collect, resolver };
+  }
+});
+
+// lib/semantic-transport.js
+var require_semantic_transport = __commonJS({
+  "lib/semantic-transport.js"(exports2, module2) {
+    var { annotations } = require_extract();
+    var verbs = { GetMapping: "GET", PostMapping: "POST", PutMapping: "PUT", PatchMapping: "PATCH", DeleteMapping: "DELETE", RequestMapping: null };
+    var names = ["KafkaListener", ...Object.keys(verbs)];
+    var kafka = /^(?:KafkaTemplate|KafkaOperations|ReactiveKafkaProducerTemplate|RoutingKafkaTemplate|ReplyingKafkaTemplate)$/;
+    var rest = /^(?:RestTemplate|RestOperations|RestClient|WebClient)$/;
+    var literal = (x) => typeof x === "string" && !/[#$]\{/.test(x) ? x : void 0;
+    var expression = (x) => x?.expr || x;
+    var route = (base, path3) => ("/" + base + "/" + path3).replace(/\/{2,}/g, "/").replace(/\/$/, "") || "/";
+    function annotated(code) {
+      return annotations(code.replace(/@(?:[\w$]+\.)+/g, "@"), names);
+    }
+    function entries(a, bases = [""]) {
+      const args = a.args;
+      if (a.name === "KafkaListener") {
+        const topics = args.topics || args.value || [void 0];
+        return topics.slice(0, 64).map((t) => ({ portType: "kafka-consume", boundary: {
+          topic: literal(t),
+          topicExpression: literal(t) ? void 0 : expression(t),
+          pattern: expression(args.topicPattern?.[0]),
+          group: expression(args.groupId?.[0])
+        } }));
+      }
+      const methods = verbs[a.name] ? [verbs[a.name]] : args.method?.map((x) => expression(x).split(".").pop()) || ["ANY"];
+      const paths = args.path || args.value || [""];
+      const out2 = [];
+      for (const base of bases) for (const path3 of paths) for (const method of methods) {
+        if (out2.length >= 64) return out2;
+        const known = literal(base) != null && literal(path3) != null;
+        out2.push({ portType: "http-ingress", boundary: {
+          method,
+          path: known ? route(base, path3) : void 0,
+          pathExpression: known ? void 0 : [expression(base), expression(path3)].filter(Boolean).join("/")
+        } });
+      }
+      return out2;
+    }
+    function collect(facts, file, bytes) {
+      if (!file.endsWith(".java")) return;
+      const text = bytes.toString();
+      if (!/KafkaListener|KafkaTemplate|KafkaOperations|ReactiveKafkaProducerTemplate|Mapping\b|RestTemplate|RestOperations|WebClient|RestClient/.test(text)) return;
+      const f = require_codegraph().parseFile(file, text, { headers: true });
+      for (const c of f.classes) {
+        const prefix = annotated(c.header || "").find((a) => a.name === "RequestMapping")?.args;
+        const bases = prefix?.path || prefix?.value || [""];
+        const feign = c.annos.includes("FeignClient");
+        const fields = c.fields.map((v) => [v.name, v.type?.split("<")[0].split(".").pop()]).filter(([, type]) => kafka.test(type) || rest.test(type));
+        const methods = [];
+        for (const m of c.methods) {
+          const params = m.params.map((v) => [v.name, v.type?.split("<")[0].split(".").pop()]);
+          const ports = annotated(m.header || "").filter((a) => m.annos.includes(a.name)).flatMap((a) => entries(a, bases));
+          if (ports.length || fields.length || params.some(([, type]) => kafka.test(type) || rest.test(type)))
+            methods.push({ name: m.name, start: m.startLine, line: m.line, params, ports });
+        }
+        if (methods.length || fields.length || feign) facts.push({ file, owner: c.id, fields, methods, feign });
+      }
+    }
+    function outgoing(call, type) {
+      const first = call.arguments?.find((a) => a.index === 1)?.code?.trim();
+      const quoted = first?.match(/^"([^"\\]*)"$/)?.[1];
+      if (kafka.test(type)) {
+        const send = ["send", "sendDefault", "sendAndReceive"].includes(call.name);
+        const record = first?.match(/^new\s+[\w.]*ProducerRecord\s*(?:<[^>]*>)?\s*\(\s*"([^"]+)"/)?.[1];
+        const topic = send && call.name !== "sendDefault" ? literal(quoted ?? record) : void 0;
+        return { portType: send ? "kafka-produce" : "kafka-operation", boundary: {
+          operation: call.name,
+          topic,
+          topicExpression: send && !topic && call.name !== "sendDefault" ? first : void 0,
+          defaultTopic: call.name === "sendDefault" || void 0
+        } };
+      }
+      if (rest.test(type)) {
+        const method = call.name.match(/^(get|post|put|delete|patch|head|options)(?:For\w+)?$/i)?.[1]?.toUpperCase();
+        if (method || ["exchange", "execute", "retrieve"].includes(call.name)) {
+          const verb = call.arguments?.find((a) => a.index === 2)?.code?.match(/\bHttpMethod\.(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)$/)?.[1];
+          return { portType: "http-egress", boundary: { method: method || verb, path: literal(quoted) } };
+        }
+      }
+    }
+    function enrich(db, put, facts) {
+      const classes = new Map(facts.map((c) => [c.file + "#" + c.owner, c])), methods = /* @__PURE__ */ new Map();
+      const native = /* @__PURE__ */ new Map();
+      const key = (p) => [p.portType, p.call ? "c" + p.call : "m" + p.method].join(":");
+      for (const row of db.prepare("select raw from records where type='port'").iterate()) {
+        const p = JSON.parse(row.raw);
+        if (!/^(kafka|http)-/.test(p.portType) || p.boundary) continue;
+        const k = key(p);
+        if (!native.has(k)) native.set(k, []);
+        native.get(k).push(p);
+      }
+      const remove = db.prepare("delete from records where type='port' and id=?");
+      function replace(k, ports, source) {
+        const old = native.get(k) || [];
+        for (const p of old) remove.run(String(p.id));
+        native.delete(k);
+        const seen = /* @__PURE__ */ new Set();
+        for (const port of ports) {
+          const signature = JSON.stringify(port);
+          if (seen.has(signature)) continue;
+          seen.add(signature);
+          const id = old[seen.size - 1]?.id || "transport:" + k + ":" + seen.size;
+          const p = { ...old[0], ...source, ...port, type: "port", id, gaps: old[0]?.gaps || ["Static endpoint only. Deployment and payload binding are unverified."] };
+          put.run("port", String(id), "", "", "", p.file, p.line || 0, String(p.method), JSON.stringify(p));
+        }
+      }
+      if (classes.size) for (const row of db.prepare("select raw from records where type='symbol'").iterate()) {
+        const m = JSON.parse(row.raw), c = classes.get(m.file + "#" + m.owner);
+        if (!c) continue;
+        const candidates = c.methods.filter((v) => v.name === m.name && v.start <= m.line && m.line <= v.line);
+        const decl = candidates.length === 1 ? candidates[0] : null;
+        methods.set(String(m.id), { c, decl });
+        if (c.feign) {
+          replace("http-ingress:m" + m.id, [], {});
+          continue;
+        }
+        for (const type of ["kafka-consume", "http-ingress"]) {
+          const ports = decl?.ports.filter((p) => p.portType === type);
+          if (ports?.length) replace(type + ":m" + m.id, ports, { file: m.file, line: m.line, method: m.id, code: m.name });
+        }
+      }
+      const calls = classes.size ? "select raw from records where type='call' and name not like '<%'" : "select raw from records where type='call' and (full_name like '%Kafka%' or full_name like '%Rest%' or full_name like '%WebClient%')";
+      for (const row of db.prepare(calls).iterate()) {
+        const call = JSON.parse(row.raw), owner = call.methodFullName?.split(":")[0].split(".").at(-2);
+        const receiver = (call.arguments?.find((a) => a.index === 0)?.code || call.code?.split("(")[0].split(".").slice(0, -1).join("."))?.trim();
+        const local = methods.get(String(call.caller));
+        let type = owner;
+        if (local && /^(?:this\.)?[\w$]+$/.test(receiver || "") && (!owner || /<|unknown/i.test(owner))) {
+          const field = receiver.split(".").pop();
+          type = new Map([...local.c.fields, ...receiver.startsWith("this.") ? [] : local.decl?.params || []]).get(field);
+        }
+        const target = call.targets?.length === 1 ? methods.get(String(call.targets[0])) : null;
+        const out2 = outgoing(call, type);
+        const ports = target?.c.feign ? target.decl?.ports.filter((p) => p.portType === "http-ingress").map((p) => ({ ...p, portType: "http-egress" })) : out2 ? [out2] : [];
+        if (ports?.length) replace(ports[0].portType + ":c" + call.id, ports, { method: call.caller, call: call.id, file: call.file, line: call.line, code: call.code });
+      }
+      for (const [k, old] of native) {
+        if (old[0].call) continue;
+        const ports = old.flatMap((p) => annotated(p.code || "").flatMap((a) => entries(a))).filter((p) => p.portType === old[0].portType);
+        if (ports.length) replace(k, ports, {});
+      }
+    }
+    module2.exports = { collect, enrich };
+  }
+});
+
+// lib/semantic-compare.js
+var require_semantic_compare = __commonJS({
+  "lib/semantic-compare.js"(exports2, module2) {
+    var { digest, error } = require_semantic_protocol();
+    function validate(args, analyses) {
+      if (analyses.length !== 2 || analyses[0].id === analyses[1].id) throw error("Data-flow compare requires exactly two distinct immutable analyses, ordered before then after");
+      if (analyses[0].repo !== analyses[1].repo || analyses[0].language && analyses[1].language && analyses[0].language !== analyses[1].language) throw error("Data-flow compare requires two revisions of the same repository and language");
+      if (!args.from || !args.to) throw error("Data-flow compare requires both from and to selectors");
+      for (const s of [args.from, args.to]) if (s.id || s.sha || s.analysisId) throw error("Use revision-neutral from/to selectors (name, signature, file, parameter or argument); analyses select the two exact revisions");
+    }
+    var identity = (a) => ({ id: a.id, repo: a.repo, sha: a.sha, sourceDigest: a.sourceDigest, revisionKey: a.revisionKey });
+    function comparable(path3) {
+      return digest({ kind: path3.kind, nodes: (path3.nodes || []).map((n) => [n.repo, n.file, n.label, n.code, n.kind, n.name, n.signature, n.boundary]), conditions: (path3.conditions || []).map((c) => [c.expression, c.polarity, c.status]), segments: (path3.segments || []).map((s) => ({ status: s.status, paths: (s.paths || []).map(comparable).sort() })), boundaries: (path3.boundaries || []).map((b) => ({ kind: b.kind, status: b.status, mappings: (b.mappings || []).map((m) => ({ from: m.from, to: m.to, transport: m.transport })) })) });
+    }
+    var evidence = (path3) => path3.kind === "data-flow" || path3.kind === "composed-data-lineage";
+    function status(result) {
+      const failure = result.gaps.some((g) => ["endpoint-not-found", "endpoint-value-unavailable", "deep-query-failed", "deep-query-unavailable", "dataflow-boundary", "local-query-unavailable", "local-query-failed", "local-dataflow-gap"].includes(g.kind));
+      if (failure || result.ambiguity?.length || result.results.some((p) => !evidence(p) || p.proof?.status !== (p.kind === "data-flow" ? "static-dataflow" : "composed-static-lineage"))) return "unavailable";
+      if (result.truncated || result.results.some((p) => p.truncated)) return "bounded";
+      return result.results.length ? result.results.some((p) => p.kind === "composed-data-lineage") ? "composed-static-lineage" : "static-dataflow" : "no-supported-path";
+    }
+    async function compare(args, analyses, query) {
+      validate(args, analyses);
+      const sides = [];
+      for (const a of analyses) {
+        require_execution().check();
+        const { cursor, analysis, analyses: ids, revisionSet, ...request } = args;
+        try {
+          sides.push(await query({ ...request, operation: "paths", mode: "dataflow", limit: 200 }, a));
+        } catch (e) {
+          if (require_execution().signal()?.aborted) throw e;
+          sides.push({ results: [], gaps: [{ kind: "deep-query-failed", analysisId: a.id, detail: e.message }], ambiguity: [], truncated: false, proof: { status: "unavailable", feasibility: "unknown" } });
+        }
+      }
+      const sideStatus = sides.map(status), inconclusive = sideStatus.some((s) => ["unavailable", "bounded"].includes(s));
+      const gapList = sides.flatMap((s, i) => s.gaps.map((g) => ({ ...g, side: i ? "after" : "before", analysisId: g.analysisId || analyses[i].id })));
+      if (sideStatus.includes("no-supported-path")) gapList.push({ kind: "bounded-absence", detail: "No supported path means this bounded static query found none; it is not proof that runtime flow is absent or that the change is safe" });
+      const maps = sides.map((s) => new Map(s.results.filter(evidence).map((p) => [comparable(p), p])));
+      const results = [];
+      let unchanged = 0;
+      for (const key2 of /* @__PURE__ */ new Set([...maps[0].keys(), ...maps[1].keys()])) {
+        const before = maps[0].get(key2), after = maps[1].get(key2);
+        if (before && after) {
+          unchanged++;
+          continue;
+        }
+        results.push({ category: "data-flow", change: inconclusive ? "inconclusive" : before ? "removed" : "added", ...before ? { before } : {}, ...after ? { after } : {} });
+      }
+      if (results.length === 2 && results.filter((r) => r.before).length === 1 && results.filter((r) => r.after).length === 1) {
+        const before = results.find((r) => r.before).before, after = results.find((r) => r.after).after;
+        results.splice(0, 2, { category: "data-flow", change: inconclusive ? "inconclusive" : "changed", before, after });
+      }
+      const key = digest([analyses.map((a) => a.id), sides.map((s) => s.overlayId), args.from, args.to, args.maxPaths, args.maxHops, args.budgetMs]);
+      let offset = 0;
+      if (args.cursor) {
+        let cursor;
+        try {
+          cursor = JSON.parse(Buffer.from(args.cursor, "base64url"));
+        } catch {
+        }
+        if (!cursor || cursor.key !== key || !Number.isInteger(cursor.offset) || cursor.offset < 0) throw error("Cursor belongs to another immutable query");
+        offset = cursor.offset;
+      }
+      const limit = Math.max(1, Math.min(200, args.limit || 30));
+      return {
+        protocol: "dt.semantic/v1",
+        operation: "compare",
+        mode: "dataflow",
+        analyses: analyses.map(identity),
+        comparison: { before: { ...identity(analyses[0]), status: sideStatus[0], paths: maps[0].size, selectedValues: sides[0].selectedValues }, after: { ...identity(analyses[1]), status: sideStatus[1], paths: maps[1].size, selectedValues: sides[1].selectedValues }, from: args.from, to: args.to, unchanged, behaviorVerified: false },
+        results: results.slice(offset, offset + limit),
+        total: results.length,
+        nextCursor: offset + limit < results.length ? Buffer.from(JSON.stringify({ key, offset: offset + limit })).toString("base64url") : null,
+        truncated: sides.some((s) => s.truncated),
+        ambiguity: sides.flatMap((s, i) => (s.ambiguity || []).map((a) => ({ ...a, side: i ? "after" : "before" }))),
+        gaps: gapList,
+        coverage: sides.map((s, i) => ({ side: i ? "after" : "before", analyses: s.coverage })),
+        proof: { kind: "dataflow-comparison", status: inconclusive ? "inconclusive" : "static-comparison", feasibility: "unknown", runtime: "unknown", scope: "Two independent retained CPG queries; paths matched by source expressions, never by generation-local IDs or shifted lines. Static flow membership does not prove value equality: predicates can produce conservative coupling. Confirm behavior with entry-to-exit tests." }
+      };
+    }
+    module2.exports = { compare, validate, comparable };
+  }
+});
+
+// lib/semantic-receiver-lineage.js
+var require_semantic_receiver_lineage = __commonJS({
+  "lib/semantic-receiver-lineage.js"(exports2, module2) {
+    async function compose(result, request, analysis, query) {
+      const context2 = result.pathContext;
+      if (!context2?.receiver || context2.receiverConstraints?.unsafe || !context2.bindings?.length) return;
+      result.receiverLineage = { status: "bounded", receiver: context2.receiver, composed: 0, attempted: 0, attempts: [] };
+      for (const binding of context2.bindings.slice(0, 4)) for (const parameter of binding.parameters.slice(0, 4)) {
+        require_execution().check();
+        if (result.receiverLineage.attempted >= 4) break;
+        result.receiverLineage.attempted++;
+        const requests = [{ from: request.from, to: { ...binding.call, argument: parameter.index } }, { from: { ...binding.target, parameter: parameter.index }, to: binding.target }, { from: binding.call, to: request.to }];
+        const segments = [];
+        for (const endpoints of requests) {
+          const response = await query({ ...request, ...endpoints, operation: "slice", mode: "dataflow", includeContext: false, maxPaths: 2, limit: 200 }, analysis);
+          const paths = (response.results || []).filter((p) => p.kind === "data-flow" && p.proof?.status === "static-dataflow" && !p.truncated);
+          segments.push({ gaps: response.gaps, truncated: response.truncated, ambiguity: response.ambiguity, analysisId: analysis.id, status: paths.length && !response.truncated && !response.ambiguity?.some((a) => a.selector) ? "static-dataflow" : "unresolved", paths, from: endpoints.from, to: endpoints.to });
+        }
+        result.receiverLineage.attempts.push({ binding, segments: segments.map((s) => ({ status: s.status, paths: s.paths.length, from: s.from, to: s.to, truncated: s.truncated, ambiguity: s.ambiguity, gaps: s.gaps })) });
+        if (!segments.every((s) => s.status === "static-dataflow")) {
+          result.gaps.push({ kind: "receiver-local-lineage-gap", detail: "At least one exact local value segment is unavailable; no receiver-bound lineage was fabricated" });
+          continue;
+        }
+        const nodes = segments.flatMap((s) => s.paths[0].nodes), path3 = { kind: "composed-data-lineage", nodes, segments, boundaries: [{ kind: "declared-receiver-call", status: "declared", receiver: binding.receiver, call: binding.call, target: binding.target, mappings: [{ from: "argument:" + parameter.index, to: "parameter:" + parameter.index }] }, { kind: "return-binding", status: "declared", mappings: [{ from: "callee:return", to: "call:result" }] }], conditions: [], proof: { status: "composed-static-lineage", feasibility: "unknown", runtime: "unknown", fieldMappings: "declared", receiver: binding.receiver, note: "Three independently checked local CPG slices joined through a retained positional call/return binding under an explicitly declared receiver. This is not one Joern path or verified Spring dispatch." } };
+        result.results.push(path3);
+        result.receiverLineage.composed++;
+      }
+      if (result.receiverLineage.composed) result.proof = { kind: "composed-data-lineage", status: "composed-static-lineage", feasibility: "unknown", runtime: "unknown", receiver: context2.receiver };
+      result.total = result.results.length;
+      result.receiverLineage.status = result.receiverLineage.composed ? "composed-static-lineage" : "unavailable";
+    }
+    module2.exports = { compose };
+  }
+});
+
+// lib/semantic-path-context.js
+var require_semantic_path_context = __commonJS({
+  "lib/semantic-path-context.js"(exports2, module2) {
+    var { digest } = require_semantic_protocol();
+    var caches = /* @__PURE__ */ new WeakMap();
+    var cache = (a) => {
+      if (!caches.has(a)) caches.set(a, { hierarchies: /* @__PURE__ */ new Map() });
+      return caches.get(a);
+    };
+    var records = (a, type, method, limit = 401) => a.db.prepare("select raw from records where type=?" + (method === void 0 ? "" : " and method=?") + " order by file,line,id limit ?").all(...method === void 0 ? [type, limit] : [type, String(method), limit]).map((r) => JSON.parse(r.raw));
+    function origin(a, r) {
+      const s = (a.sources || a.manifest?.sources || []).filter((s2) => s2.prefix && r.file?.startsWith(s2.prefix + "/")).sort((x, y) => y.prefix.length - x.prefix.length)[0];
+      return { ...r, analysisId: a.id, repo: s?.repo || r.repo || a.repo, sha: s?.sha || r.sha || a.sha, file: s ? r.file.slice(s.prefix.length + 1) : r.file, locator: { analysisId: a.id, generation: a.id, nodeId: String(r.id) } };
+    }
+    function hierarchy(a, receiver) {
+      const cached = cache(a);
+      if (cached.hierarchies.has(receiver)) return cached.hierarchies.get(receiver);
+      const all = cached.types || (cached.types = records(a, "type", void 0, 10001)), byName = /* @__PURE__ */ new Map();
+      for (const t of all) {
+        if (!byName.has(t.fullName)) byName.set(t.fullName, []);
+        byName.get(t.fullName).push(t);
+      }
+      const levels = [], queue = [{ name: receiver, depth: 0 }], seen = /* @__PURE__ */ new Set();
+      let incomplete = all.length > 1e4;
+      while (queue.length && levels.length < 100) {
+        const t = queue.shift();
+        if (seen.has(t.name)) continue;
+        seen.add(t.name);
+        const matches = byName.get(t.name) || [];
+        if (matches.length !== 1) {
+          if (t.name !== "java.lang.Object") incomplete = true;
+          levels.push({ ...t, missing: !matches.length, ambiguous: matches.length > 1 });
+          continue;
+        }
+        const row = matches[0];
+        levels.push({ ...t, type: origin(a, row) });
+        for (const name of row.inherits || []) if (name !== "java.lang.Object") {
+          if (t.depth < 16) queue.push({ name, depth: t.depth + 1 });
+          else incomplete = true;
+        }
+      }
+      const result = { levels, incomplete: incomplete || queue.length > 0 };
+      if (cached.hierarchies.size < 200) cached.hierarchies.set(receiver, result);
+      return result;
+    }
+    function inherited(graph, selector) {
+      const out2 = [];
+      for (const a of graph.byAnalysis.values()) {
+        if (selector.analysisId && selector.analysisId !== a.id) continue;
+        const h = hierarchy(a, selector.receiver), root = h.levels.find((l) => l.depth === 0);
+        if (!root?.type || root.ambiguous) continue;
+        if (selector.repo && selector.repo !== root.type.repo) continue;
+        const { receiver, repo, sha, ...methodSelector } = selector;
+        if (sha && root.type.sha !== sha) continue;
+        const methods = graph.selectSymbols(a, methodSelector, 201), nearest = /* @__PURE__ */ new Map();
+        if (methods.length > 200) graph.gaps.push({ kind: "inheritance-selector-budget", detail: "More than 200 matching methods; narrow the method signature to avoid incomplete inherited selection", receiver });
+        for (const m of methods) {
+          const level = h.levels.find((l) => l.name === m.owner);
+          if (!level) continue;
+          const key = m.methodSignature || m.signature, previous = nearest.get(key);
+          if (!previous || level.depth < previous.depth) nearest.set(key, { depth: level.depth, methods: [m] });
+          else if (level.depth === previous.depth) previous.methods.push(m);
+        }
+        for (const v of nearest.values()) for (const m of v.methods) out2.push({ ...m, receiverBinding: { receiver, declaredOwner: m.owner, depth: v.depth, ancestry: h.levels.map((l) => ({ name: l.name, depth: l.depth, ...l.type ? { repo: l.type.repo, sha: l.type.sha, file: l.type.file } : { missing: l.missing, ambiguous: l.ambiguous } })), status: "retained-type-inheritance", runtime: "unknown" } });
+        if (h.incomplete) graph.gaps.push({ kind: "inheritance-gap", detail: "The receiver hierarchy is incomplete; index the exact internal-library closure with composite:true", receiver });
+      }
+      if (!out2.length) graph.gaps.push({ kind: "inherited-entry-missing", receiver: selector.receiver, detail: "No exact inherited method bound to this receiver. Retain the exact service/library closure and reindex with composite:true." });
+      return out2;
+    }
+    function collect(graph, args, from, to) {
+      const methods = [], facts = [], gaps = [], queue = [], seen = /* @__PURE__ */ new Set(), excludedMethods = /* @__PURE__ */ new Set();
+      let truncated = false;
+      const push = (a, m, depth, via) => {
+        if (m) queue.push({ a, m, depth, via });
+      };
+      for (const n of from) {
+        const a = graph.byAnalysis.get(n.analysisId);
+        if (!a) continue;
+        if (n.kind === "method") push(a, n, 0, "selected entry");
+        else if (n.kind === "call") {
+          const row = a.db.prepare("select method from records where type='call' and id=?").get(n.locator.nodeId);
+          push(a, graph.local(a, row?.method), 0, "source call owner");
+        } else for (const id of n.handlerCandidates || []) push(a, graph.nodes.get(id), 0, "entry port");
+      }
+      if (args.from?.kind === "line") for (const a of graph.byAnalysis.values()) {
+        const matched = graph.selectSymbols(a, args.from, 201);
+        if (matched.length === 1) push(a, matched[0], 0, "line owner");
+        else gaps.push({ kind: "context-line-owner", detail: "The line owner is missing or ambiguous; no method context was guessed" });
+      }
+      const deadline = Date.now() + Math.min(1e4, args.budgetMs || 5e3), receiver = args.from?.receiver || from.find((n) => n.receiverBinding)?.receiverBinding.receiver;
+      while (queue.length && methods.length < 40 && Date.now() < deadline) {
+        const { a, m, depth, via } = queue.shift(), key = a.id + ":" + m.locator.nodeId;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const meta = JSON.parse(a.db.prepare("select value from metadata where key='coverage'").get().value);
+        if (!meta.meta?.capabilities?.pathContext) {
+          gaps.push({ kind: "context-projection-missing", analysisId: a.id, detail: "This retained projection predates path-context facts; reindex to collect lambda bodies, transformations and inheritance" });
+          continue;
+        }
+        methods.push({ ...m, via, depth });
+        const append = (r) => {
+          if (facts.length >= 600) {
+            truncated = true;
+            return;
+          }
+          facts.push({ ...origin(a, r), owner: m.signature, method: m.id, contextVia: via, applicability: "reachable-method source context; applicability to a selected value/CFG path is unproven" });
+        };
+        const batches = ["guard", "fact", "call"].map((type) => records(a, type, m.locator.nodeId));
+        truncated ||= batches.some((rows) => rows.length > 400);
+        const local = batches.flatMap((rows) => rows.slice(0, 400)), callbackRoles = /* @__PURE__ */ new Map();
+        for (const r of local) if (r.kind === "pipeline-stage") for (const signature of r.lambdaTargets || []) {
+          if (!callbackRoles.has(signature)) callbackRoles.set(signature, /* @__PURE__ */ new Set());
+          callbackRoles.get(signature).add(`${r.name} callback`);
+        }
+        for (const r of local) {
+          append({ ...r, expression: r.expression || r.code, kind: r.type === "call" ? "call-site" : r.kind === "return" && via === "filter callback" ? "stream-filter-predicate" : r.kind === "return" && m.returnType === "boolean" ? "predicate-return" : r.kind === "return" && /^(map|flatMap)/.test(via) ? "stream-mapping" : r.type === "guard" ? ["FOR", "WHILE", "DO"].includes(r.kind) ? "loop" : r.kind === "IF" ? "conditional" : r.kind : r.kind, status: "source-context", ...r.kind === "return" && (via === "filter callback" || m.returnType === "boolean") ? { predicate: (r.expression || "").replace(/^return\s+|;$/g, ""), outcome: "unknown", assumption: via === "filter callback" ? "Callback predicate source; stream invocation and element acceptance are not proven" : "Helper predicate source; callsite outcome, dominance and feasibility remain unproven" } : {}, ...r.type === "guard" && ["FOR", "WHILE", "DO"].includes(r.kind) ? { iterations: "unknown", assumption: "Loop iterations and exit conditions are not unrolled or proven" } : {}, ...r.kind === "pipeline-stage" ? { stage: r.name, assumption: r.javaStream ? "Stream execution requires a terminal operation; callback invocation, order, exceptions and cardinality are unverified" : "Name-based pipeline candidate; Java stream identity and callback execution remain unverified" } : {} });
+          if (r.lambdaTargetsTruncated) truncated = true;
+          for (const signature of r.lambdaTargets || []) {
+            const targets = graph.selectSymbols(a, { signature }, 21);
+            if (targets.length === 1 && depth < 12) push(a, targets[0], depth + 1, callbackRoles.get(signature)?.size === 1 ? [...callbackRoles.get(signature)][0] : "lambda/method reference");
+            else gaps.push({ kind: "callback-unresolved", detail: "Callback target is missing, ambiguous or outside the depth budget", signature });
+          }
+        }
+        graph.loadCalls(m);
+        for (const edge of graph.adjacency.get(m.id) || []) {
+          let target = graph.nodes.get(edge.to);
+          if (target?.kind !== "method") continue;
+          let targets = [target];
+          if (target.abstract) {
+            const siblings = (graph.adjacency.get(m.id) || []).filter((e) => e.kind === "virtual-dispatch" && e.evidence?.nodeId === edge.evidence?.nodeId);
+            targets = siblings.map((e) => graph.nodes.get(e.to)).filter(Boolean);
+            if (!targets.length && !a.capabilities?.callbackBindings) {
+              const chain = receiver ? hierarchy(a, receiver) : null;
+              const h = chain?.levels.some((l) => l.name === target.owner) ? chain : null;
+              const symbols = cache(a).symbols || (cache(a).symbols = records(a, "symbol", void 0, 10001));
+              truncated ||= symbols.length > 1e4;
+              for (const row of symbols) {
+                if (row.name !== target.name || row.abstract || row.signature !== target.methodSignature) continue;
+                if (!hierarchy(a, row.owner).levels.some((l) => l.name === target.owner)) continue;
+                if (h && !h.levels.some((l) => l.name === row.owner)) {
+                  excludedMethods.add(String(row.id));
+                  continue;
+                }
+                targets.push(graph.symbol(a, row));
+              }
+            }
+            append({ id: String(edge.evidence?.nodeId || edge.id), type: "fact", kind: "dispatch", expression: target.signature, repo: edge.evidence?.repo, sha: edge.evidence?.sha, receiver: receiver || null, candidates: targets.map((n) => ({ signature: n.signature, repo: n.repo, file: n.file, line: n.line })), status: "candidate-dispatch", file: edge.evidence?.file, line: edge.evidence?.line });
+            gaps.push({ kind: "dispatch-runtime-unknown", detail: "Spring bean selection, proxies and runtime dispatch remain unverified" });
+          }
+          for (const n of targets) if (depth < 12) push(graph.byAnalysis.get(n.analysisId), n, depth + 1, target.abstract ? "candidate virtual dispatch" : edge.kind);
+          else {
+            truncated = true;
+            gaps.push({ kind: "context-depth-budget", detail: "Reachable body is outside the context depth budget" });
+          }
+        }
+      }
+      truncated ||= queue.length > 0 || Date.now() >= deadline;
+      if (truncated) gaps.push({ kind: "context-budget", detail: "Context is bounded to 40 bodies, 600 facts and depth 12; additional reachable facts remain unexamined" });
+      const constraints = graph.receiverConstraints();
+      const bindings = receiver ? constraints.dispatch.flatMap((d) => {
+        const selected = [];
+        for (const a of graph.byAnalysis.values()) {
+          const row = a.db.prepare("select raw from records where type='call' and id=?").get(d.callId);
+          if (!row) continue;
+          const call = origin(a, JSON.parse(row.raw));
+          for (const id of d.targets) {
+            const target = graph.local(a, id);
+            if (!target || target.abstract) continue;
+            selected.push({ call: { kind: "call", repo: call.repo, name: call.name, file: call.file, line: call.line, column: call.column }, target: { kind: "method", signature: target.signature, repo: target.repo }, parameters: target.parameters.filter((p) => p.index > 0).map((p) => ({ index: p.index, name: p.name })), receiver, status: "declared-receiver-positional-binding" });
+          }
+        }
+        return selected;
+      }).slice(0, 4) : [];
+      const unique = [...new Map(facts.map((f) => [digest([f.analysisId, f.kind, f.id, f.owner, f.expression]), f])).values()];
+      return { protocol: "dt.path-context/v1", status: !methods.length ? "unavailable" : truncated ? "bounded" : "collected", methods, facts: unique, gaps, truncated, receiver: receiver || null, complete: !truncated && !gaps.length, bindings, receiverConstraints: receiver ? { ...constraints, status: "declared-receiver-filter", meaning: "Selected receiver narrows retained implicit-this call targets; it does not prove Spring bean wiring" } : null, scope: "Bounded reachable source bodies, including callbacks and candidate dispatch. These facts do not prove invocation, dominance, loop counts, stream execution or path feasibility." };
+    }
+    function compare(before, after) {
+      const projection = (c) => {
+        const result = /* @__PURE__ */ new Map();
+        for (const m of c?.methods || []) result.set("body:" + JSON.stringify([m.repo, m.file, m.signature]), { kind: "body", repo: m.repo, file: m.file, signature: m.signature, line: m.line, bodyDigest: m.bodyDigest });
+        for (const f of c?.facts || []) {
+          const key = JSON.stringify([f.repo, f.file, f.owner, f.kind]);
+          if (!result.has(key)) result.set(key, []);
+          result.get(key).push(f);
+        }
+        return result;
+      }, maps = [projection(before), projection(after)], changes = [];
+      const normalized = (v) => Array.isArray(v) ? v.map(({ expression, kind, name, lambdaTargets, candidates, javaStream, textTruncated }) => ({ expression, kind, name, lambdaTargets, candidates: candidates?.map(({ signature, repo }) => ({ signature, repo })), javaStream, textTruncated })) : v && { bodyDigest: v.bodyDigest };
+      for (const key of /* @__PURE__ */ new Set([...maps[0].keys(), ...maps[1].keys()])) {
+        const a = maps[0].get(key), b = maps[1].get(key);
+        if (JSON.stringify(normalized(a)) !== JSON.stringify(normalized(b))) changes.push({ change: !a ? "added" : !b ? "removed" : "changed", before: a, after: b });
+      }
+      return changes;
+    }
+    module2.exports = { inherited, collect, compare, hierarchy };
+  }
+});
+
+// lib/semantic-response.js
+var require_semantic_response = __commonJS({
+  "lib/semantic-response.js"(exports2, module2) {
+    var pick = (value, keys) => Object.fromEntries(keys.filter((k) => value?.[k] !== void 0).map((k) => [k, value[k]]));
+    function compact(value, budget = 16384) {
+      const out2 = { ...value, format: "compact", detail: "Full evidence is retained at view. Use all:true for full retained JSON, or narrow the query; source limits still apply.", omitted: {} };
+      for (const key of ["gaps", "dependencies", "ambiguity"]) if (Array.isArray(out2[key])) out2[key] = out2[key].slice();
+      const shortCode = (node) => {
+        const n = pick(node, ["name", "signature", "file", "line", "label", "code", "inCondition", "repo", "sha"]);
+        if (typeof n.code === "string" && n.code.length > 400) {
+          n.code = n.code.slice(0, 400);
+          n.codeTruncated = true;
+          out2.previewTruncated = true;
+        }
+        return n;
+      };
+      const path3 = (item) => {
+        const p = pick(item, ["kind", "analysisId", "side", "layer", "assumptionEvaluation", "proof", "truncated", "caveats", "conditions", "gaps", "boundaries"]);
+        for (const key of ["conditions", "gaps", "boundaries"]) if (Array.isArray(p[key])) p[key] = p[key].slice();
+        if (item.nodes) p.nodes = item.nodes.map(shortCode);
+        if (item.edges) p.edges = item.edges.map((e) => pick(e, ["kind", "certainty", "nature"]));
+        if (item.segments) p.segments = item.segments.map((s) => ({ ...pick(s, ["id", "analysisId", "status", "from", "to", "ms"]), paths: (s.paths || []).map(path3) }));
+        return p;
+      };
+      if (out2.analyses) out2.analyses = out2.analyses.map((a) => pick(a, ["id", "repo", "sha", "ref", "revisionKey", "sourceDigest", "workspace", "state", "language", "sources", "coverage", "reused", "jvm", "incremental", "timings"]));
+      if (out2.coverage) out2.coverage = out2.coverage.map ? out2.coverage.map((c) => ({ ...pick(c, ["analysisId", "side"]), ...c.summary ? { counts: c.summary.counts, truncated: c.summary.truncated, gaps: c.summary.gaps } : { analyses: c.analyses?.map((a) => ({ analysisId: a.analysisId, truncated: a.summary?.truncated, gaps: a.summary?.gaps })) } })) : out2.coverage;
+      if (out2.results) out2.results = out2.results.map((r) => {
+        if (r.nodes || r.segments) return path3(r);
+        if (r.category === "data-flow") return { category: r.category, change: r.change, ...r.before ? { before: path3(r.before) } : {}, ...r.after ? { after: path3(r.after) } : {} };
+        if (r.parameters) return { ...pick(r, ["id", "kind", "name", "signature", "file", "line", "repo", "sha", "analysisId"]), parameters: r.parameters.filter((p) => p.index > 0).map((p) => pick(p, ["name", "index", "type"])) };
+        return r;
+      });
+      if (out2.flowMap) {
+        const m = out2.flowMap;
+        const states = new Map(m.nodes.map((n, i) => [n.id, "s" + i])), methods = new Map(m.methods.map((n, i) => [n.id, "m" + i]));
+        out2.flowMap = {
+          ...pick(m, ["protocol", "counts", "complete", "assumptions"]),
+          identity: "Local preview aliases; exact CPG/state identities and source locators are retained at view.",
+          entries: m.entries.map((id) => states.get(id)),
+          methods: m.methods.map((a) => ({ ...pick(a, ["name", "signature", "file", "line", "repo", "sha"]), id: methods.get(a.id), entry: states.get(a.entry), exit: states.get(a.exit) })),
+          nodes: m.nodes.map((n) => ({ ...pick(n, ["kind", "code", "textTruncated", "file", "line", "changes", "arguments", "ports", "exit", "assumptions"]), id: states.get(n.id), method: methods.get(n.method) })),
+          edges: m.edges.map((e) => ({ ...pick(e, ["kind", "polarity", "relation", "bindings", "certainty", "proof"]), from: states.get(e.from), to: states.get(e.to) })),
+          ports: m.ports.map((p2) => pick(p2, ["id", "portType", "boundary", "mappings", "certainty", "evidence"]))
+        };
+        const p = out2.flowMap, cap = (key, max) => {
+          if (p[key].length > max) {
+            out2.omitted["flowMap." + key] = (out2.omitted["flowMap." + key] || 0) + p[key].length - max;
+            p[key] = p[key].slice(0, max);
+            out2.previewTruncated = true;
+          }
+        };
+        const shorten = (text, max) => {
+          if (typeof text !== "string" || text.length <= max) return text;
+          out2.omitted["flowMap.text"] = (out2.omitted["flowMap.text"] || 0) + 1;
+          out2.previewTruncated = true;
+          return text.slice(0, max);
+        };
+        const score = (n) => p.entries.includes(n.id) ? 6 : n.kind === "call" && !n.exit || n.kind === "return" ? 5 : n.kind === "change" ? 4 : n.kind === "decision" ? 3 : 1;
+        p.nodes.sort((a, b) => score(b) - score(a));
+        cap("nodes", Math.min(40, Math.max(4, Math.floor(budget / 500))));
+        const included = new Set(p.nodes.map((n) => n.id)), before = p.edges.length;
+        p.edges = p.edges.filter((e) => included.has(e.from) && included.has(e.to));
+        if (before !== p.edges.length) {
+          out2.omitted["flowMap.edges"] = before - p.edges.length;
+          out2.previewTruncated = true;
+        }
+        p.edges.sort((a, b) => (a.kind === "call" ? 0 : a.kind === "control" ? 1 : 2) - (b.kind === "call" ? 0 : b.kind === "control" ? 1 : 2));
+        cap("edges", Math.min(80, Math.max(4, Math.floor(budget / 180))));
+        cap("ports", 5);
+        for (const n of p.nodes) {
+          n.code = shorten(n.code, 400);
+          if (n.arguments) {
+            if (n.arguments.length > 8) {
+              out2.omitted["flowMap.arguments"] = (out2.omitted["flowMap.arguments"] || 0) + n.arguments.length - 8;
+              out2.previewTruncated = true;
+            }
+            n.arguments = n.arguments.slice(0, 8).map((a) => ({ ...a, expression: shorten(a.expression, 200) }));
+          }
+          if (n.changes) n.changes = n.changes.map((c) => ({ ...c, target: shorten(c.target, 160), expression: shorten(c.expression, 400) }));
+        }
+        for (const method of p.methods) method.signature = shorten(method.signature, 400);
+        for (const edge of p.edges) if (edge.bindings) {
+          if (edge.bindings.length > 8) {
+            out2.omitted["flowMap.bindings"] = (out2.omitted["flowMap.bindings"] || 0) + edge.bindings.length - 8;
+            out2.previewTruncated = true;
+          }
+          edge.bindings = edge.bindings.slice(0, 8).map((b) => ({ ...b, expression: shorten(b.expression, 200) }));
+        }
+      }
+      const size = () => Buffer.byteLength(JSON.stringify(out2));
+      const remove = (object, key, label, minimum = 0) => {
+        const a = object[key];
+        if (!Array.isArray(a) || a.length <= minimum) return false;
+        a.pop();
+        out2.omitted[label] = (out2.omitted[label] || 0) + 1;
+        out2.previewTruncated = true;
+        return true;
+      };
+      while (size() > budget) {
+        if (out2.flowMap) {
+          const m = out2.flowMap;
+          if (remove(m, "ports", "flowMap.ports") || remove(m, "edges", "flowMap.edges", 4)) continue;
+          if (m.nodes.length > 2) {
+            const index = m.nodes.findLastIndex((n) => !m.entries.includes(n.id));
+            if (index >= 0) {
+              const [node] = m.nodes.splice(index, 1), before = m.edges.length;
+              m.edges = m.edges.filter((e) => e.from !== node.id && e.to !== node.id);
+              out2.omitted["flowMap.nodes"] = (out2.omitted["flowMap.nodes"] || 0) + 1;
+              out2.omitted["flowMap.edges"] = (out2.omitted["flowMap.edges"] || 0) + before - m.edges.length;
+              out2.previewTruncated = true;
+              continue;
+            }
+          }
+          if (remove(m, "methods", "flowMap.methods", 1) || remove(m, "edges", "flowMap.edges")) continue;
+        }
+        if (remove(out2, "results", "results", 1)) continue;
+        const shrink = (item) => {
+          for (const key2 of ["segments", "boundaries", "edges", "conditions"]) if (remove(item, key2, key2)) return true;
+          if (item.nodes?.length > 2) {
+            item.nodes.splice(item.nodes.length - 2, 1);
+            item.nodesOmitted = (item.nodesOmitted || 0) + 1;
+            out2.omitted.nodes = (out2.omitted.nodes || 0) + 1;
+            out2.previewTruncated = true;
+            return true;
+          }
+          if (item.before && shrink(item.before)) return true;
+          if (item.after && shrink(item.after)) return true;
+          return false;
+        };
+        if (out2.results?.some(shrink)) continue;
+        if (remove(out2, "coverage", "coverage") || remove(out2, "dependencies", "dependencies") || remove(out2, "ambiguity", "ambiguity") || remove(out2, "gaps", "gaps", 1) || remove(out2, "analyses", "analyses", 2)) continue;
+        if (remove(out2, "results", "results")) continue;
+        const key = Object.keys(out2).filter((k) => !["protocol", "operation", "mode", "job", "state", "revisionSet", "view", "proof", "assessment", "summary", "total", "truncated", "nextCursor", "format", "detail", "omitted", "previewTruncated"].includes(k) && (JSON.stringify(out2[k])?.length || 0) > 0).sort((a, b) => (JSON.stringify(out2[b])?.length || 0) - (JSON.stringify(out2[a])?.length || 0))[0];
+        if (key) {
+          out2.omitted[key] = Array.isArray(out2[key]) ? out2[key].length : 1;
+          delete out2[key];
+          out2.previewTruncated = true;
+          continue;
+        }
+        break;
+      }
+      if (out2.flowMap) {
+        const ids = new Set(out2.flowMap.nodes.map((n) => n.id));
+        for (const method of out2.flowMap.methods) for (const key of ["entry", "exit"]) if (!ids.has(method[key])) delete method[key];
+      }
+      if (!Object.keys(out2.omitted).length) delete out2.omitted;
+      return out2;
+    }
+    module2.exports = { compact };
+  }
+});
+
+// lib/semantic-path-trace.js
+var require_semantic_path_trace = __commonJS({
+  "lib/semantic-path-trace.js"(exports2, module2) {
+    var P = require_semantic_protocol();
+    var identity = (a) => ({ id: a.id, repo: a.repo, sha: a.sha, sourceDigest: a.sourceDigest, revisionKey: a.revisionKey, language: a.language });
+    function validate(args, analyses) {
+      if (![1, 2].includes(analyses.length) || new Set(analyses.map((a) => a.id)).size !== analyses.length) throw P.error("Trace requires one analysis, or two distinct analyses ordered before, after");
+      if (analyses.length === 2 && (analyses[0].repo !== analyses[1].repo || analyses[0].language !== analyses[1].language)) throw P.error("Trace comparison requires the same repository and frontend");
+      if (!args.from || !args.to) throw P.error("Trace requires from and to selectors");
+      if (analyses.length === 1 && (args.after_from || args.after_to)) throw P.error("After selectors require two analyses");
+      for (const selector of [args.from, args.to, args.after_from, args.after_to].filter(Boolean)) {
+        if (selector.kind === "line") {
+          P.relative(selector.file);
+          if (!Number.isInteger(selector.line) || selector.line < 1) throw P.error("A line endpoint requires a positive line");
+          if (selector.parameter !== void 0 || selector.argument !== void 0) throw P.error("Line endpoints select expressions; use code, column, nodeLabel or nodeId to disambiguate");
+        }
+        if (analyses.length === 2 && (selector.id || selector.analysisId || selector.sha)) throw P.error("Select exact revisions through analyses; use separate after_from/after_to for shifted lines");
+        if (analyses.length === 2 && selector.nodeId && (selector === args.from && !args.after_from || selector === args.to && !args.after_to)) throw P.error("CPG nodeIds are revision-local; provide separate after selectors or use code/column/nodeLabel");
+      }
+      if (!Array.isArray(args.assumptions || []) || (args.assumptions || []).length > 20) throw P.error("At most 20 explicit assumptions are supported");
+      for (const a of args.assumptions || []) if (typeof a.expression !== "string" || !a.expression.trim() || a.expression.length > 1e3 || typeof a.holds !== "boolean") throw P.error("Each assumption needs an exact expression and boolean holds");
+    }
+    var failedKinds = /* @__PURE__ */ new Set(["endpoint-not-found", "endpoint-value-unavailable", "endpoint-resolution", "line-source-ambiguous", "deep-query-failed", "deep-query-unavailable", "deep-query-incomplete", "dataflow-boundary", "local-query-failed", "local-dataflow-gap"]);
+    function status(r, layer) {
+      if (r.receiverLineage?.status === "unavailable" || r.pathContext?.receiverConstraints?.unsafe) return "unavailable";
+      if ((r.ambiguity || []).length || (r.gaps || []).some((g) => failedKinds.has(g.kind) || String(g.detail).startsWith("Unsupported cross-method control flow"))) return "unavailable";
+      if ((r.results || []).some((p) => layer === "data" ? !["static-dataflow", "composed-static-lineage"].includes(p.proof?.status) : p.proof?.status !== "path_condition")) return "unavailable";
+      if (r.truncated || (r.results || []).some((p) => p.truncated)) return "bounded";
+      return r.results?.length ? "static-candidates" : "no-supported-path";
+    }
+    function underAssumptions(path3, assumptions, layer) {
+      if (!assumptions.length) return { status: "unconditioned", matches: [], conflicts: [], unresolved: [] };
+      const matches = [], conflicts = [], unresolved = [];
+      for (const a of assumptions) {
+        const conditions = layer === "control" ? (path3.conditions || []).filter((c) => c.expression === a.expression && c.status === "path_condition" && ["true", "false"].includes(c.polarity)) : [];
+        if (!conditions.length) unresolved.push(a);
+        else if (conditions.some((c) => c.polarity === "true" !== a.holds)) conflicts.push(a);
+        else matches.push(a);
+      }
+      return { status: conflicts.length ? "contradicts-assumptions" : unresolved.length ? "unresolved" : "matches-assumptions", matches, conflicts, unresolved };
+    }
+    var fingerprint = (p) => require_semantic_compare().comparable(p);
+    function delta(before, after, layer, inconclusive) {
+      const maps = [before, after].map((paths) => new Map(paths.map((p) => [fingerprint(p), p]))), results = [];
+      for (const key of /* @__PURE__ */ new Set([...maps[0].keys(), ...maps[1].keys()])) {
+        const a = maps[0].get(key), b = maps[1].get(key);
+        results.push({ layer, change: a && b ? "unchanged" : inconclusive ? "inconclusive" : a ? "removed" : "added", ...a ? { before: a } : {}, ...b ? { after: b } : {} });
+      }
+      const changed = results.filter((r) => r.change !== "unchanged");
+      if (changed.length === 2 && changed.filter((r) => r.before).length === 1 && changed.filter((r) => r.after).length === 1) {
+        const a = changed.find((r) => r.before).before, b = changed.find((r) => r.after).after;
+        return [...results.filter((r) => r.change === "unchanged"), { layer, change: inconclusive ? "inconclusive" : "changed", before: a, after: b }];
+      }
+      return results;
+    }
+    async function trace2(args, analyses, query) {
+      validate(args, analyses);
+      const assumptions = args.assumptions || [], sides = [];
+      for (const [i, analysis] of analyses.entries()) {
+        require_execution().check();
+        const from = i ? args.after_from || args.from : args.from, to = i ? args.after_to || args.to : args.to;
+        const request = { operation: "paths", from, to, maxPaths: args.maxPaths || 8, maxHops: args.maxHops || 60, budgetMs: args.budgetMs || 5e3, limit: 200 };
+        const run = async (mode) => {
+          try {
+            return await query({ ...request, mode, includeContext: mode === "dataflow" && args.includeContext !== false }, analysis);
+          } catch (e) {
+            require_execution().check();
+            return { results: [], gaps: [{ kind: "deep-query-failed", detail: e.message }], proof: { status: "unavailable" } };
+          }
+        };
+        const data = await run("dataflow");
+        if (!data.results?.length && data.pathContext?.receiver) try {
+          await require_semantic_receiver_lineage().compose(data, request, analysis, query);
+        } catch (error) {
+          require_execution().check();
+          data.gaps.push({ kind: "receiver-local-lineage-gap", detail: error.message });
+        }
+        const control = args.includeControl === false ? null : await run("controlflow");
+        const decorate = (r, layer) => (r?.results || []).map((p) => ({ ...p, assumptionEvaluation: underAssumptions(p, assumptions, layer) }));
+        sides.push({
+          side: analyses.length === 1 ? "current" : i ? "after" : "before",
+          analysis: identity(analysis),
+          from,
+          to,
+          data: { transportEndpoints: data.transportEndpoints, repositoryEffects: data.repositoryEffects, status: status(data, "data"), paths: decorate(data, "data"), selectedValues: data.selectedValues, receiverLineage: data.receiverLineage, endpoints: data.endpointResolution || [], proof: data.proof },
+          context: data.pathContext || { status: "unavailable", methods: [], facts: [], gaps: [], complete: false },
+          control: control ? { status: status(control, "control"), paths: decorate(control, "control"), endpoints: control.endpointResolution || [], proof: control.proof } : { status: "not-requested", paths: [] },
+          gaps: [...data.gaps || [], ...control?.gaps || []],
+          ambiguity: [...data.ambiguity || [], ...control?.ambiguity || []],
+          truncated: !!(data.truncated || control?.truncated)
+        });
+      }
+      const comparison = sides.length === 2;
+      const inconclusive = sides.some((s) => [s.data.status, s.control.status].some((v) => ["unavailable", "bounded"].includes(v)));
+      const layerIncomplete = (layer) => sides.some((s) => ["unavailable", "bounded"].includes(s[layer].status));
+      const changes = comparison ? ["data", "control"].flatMap((layer) => delta(sides[0][layer].paths, sides[1][layer].paths, layer, layerIncomplete(layer))) : [];
+      const contextChanges = comparison ? require_semantic_path_context().compare(sides[0].context, sides[1].context) : [];
+      const changed = changes.filter((r) => !["unchanged", "inconclusive"].includes(r.change));
+      const assessment = {
+        status: inconclusive ? changed.length ? "partial-static-path-change" : "inconclusive" : !comparison ? "single-revision" : changed.length ? "static-path-changed" : contextChanges.length ? "source-context-changed" : "no-observed-path-change",
+        exhaustive: false,
+        contextChanges: contextChanges.length,
+        layers: Object.fromEntries(["data", "control"].map((layer) => [layer, !comparison ? sides[0][layer].status : layerIncomplete(layer) ? "inconclusive" : changed.some((r) => r.layer === layer) ? "static-path-changed" : "no-observed-path-change"])),
+        inconclusiveCandidates: changes.filter((r) => r.change === "inconclusive").length,
+        dataChanges: changed.filter((r) => r.layer === "data").length,
+        controlChanges: changed.filter((r) => r.layer === "control").length,
+        behaviorVerified: false,
+        meaning: "A changed source expression or condition on a selected static path is evidence that this path differs. It does not prove that the changed line executes, the requested behavior is correct, or every affected path is covered."
+      };
+      const reading = sides.map((s) => `${s.side}: ${s.data.paths.length} value path(s) (${s.data.status}); ${s.control.paths.length} local control path(s) (${s.control.status}).`);
+      reading.push(comparison ? `${assessment.status}: ${assessment.dataChanges} value and ${assessment.controlChanges} control path differences; ${assessment.inconclusiveCandidates} inconclusive candidate(s). Match ignores shifted lines and CPG node IDs, and retains changed expressions.` : "Select a second retained analysis to compare the change.");
+      reading.push(`${contextChanges.length} reachable source-context change(s); ${sides.map((s) => s.side + ": " + s.context.facts.length + " collected facts (" + s.context.status + ")").join("; ")}. Context facts include loops, callbacks and candidate inherited/library bodies; applicability to the selected paths remains unproven.`);
+      reading.push("For a regression, exercise the entry with inputs that satisfy the recorded guards; assert values, identity and effect counts at each selected exit. Also test rejected inputs produce no effects.");
+      return {
+        protocol: "dt.path-trace/v1",
+        operation: "trace",
+        analyses: analyses.map(identity),
+        request: { tool: "semantic_trace", arguments: { analyses: analyses.map((a) => a.id), from: args.from, to: args.to, ...args.after_from ? { after_from: args.after_from } : {}, ...args.after_to ? { after_to: args.after_to } : {}, assumptions, includeControl: args.includeControl !== false, includeContext: args.includeContext !== false, maxPaths: args.maxPaths || 8, maxHops: args.maxHops || 60, budgetMs: args.budgetMs || 5e3 } },
+        assessment,
+        reading,
+        assumptions,
+        sides,
+        changes,
+        contextChanges,
+        truncated: sides.some((s) => s.truncated),
+        gaps: sides.flatMap((s) => [...s.gaps, ...s.context.gaps || []].map((g) => ({ ...g, side: s.side }))),
+        proof: { kind: "selected-path-comparison", status: assessment.status, feasibility: "unknown", runtime: "unknown", behaviorVerified: false, assumptions: "User declarations match exact displayed CFG predicates only. They do not constrain Joern value-flow queries or prove satisfiability. Data and control paths are independent evidence; no correlation is inferred.", scope: "Value flow is retained-CPG evidence; control paths are local CFG walks with explicit throws stopped. Aliasing, dispatch, loops, exceptions, and external effects can remain unresolved. No solver or runtime coverage is claimed." }
+      };
+    }
+    function compact(value, budget = 16384) {
+      if (!value.sides) return require_semantic_response().compact(value, budget);
+      const { changes: originalChanges, ...retained } = value;
+      const preview = {
+        ...retained,
+        sides: value.sides.map((s) => ({ side: s.side, analysisId: s.analysisId, truncated: s.truncated, context: { status: s.context?.status || "unavailable", complete: !!s.context?.complete }, data: { transportEndpoints: s.data.transportEndpoints, repositoryEffects: s.data.repositoryEffects, status: s.data.status, composed: s.data.receiverLineage?.composed || 0 }, control: { status: s.control.status } })),
+        contextChanges: (value.contextChanges || []).slice(0, 4),
+        results: value.sides.flatMap((s) => ["data", "control"].flatMap((layer) => s[layer].paths.map((p) => ({ ...p, side: s.side, layer })))),
+        total: value.sides.reduce((n, s) => n + s.data.paths.length + s.control.paths.length, 0)
+      };
+      preview.summary = value.sides.map((s) => ({ side: s.side, dataPaths: s.data.paths.length, controlPaths: s.control.paths.length, dataStatus: s.data.status, controlStatus: s.control.status, contextStatus: s.context?.status || "unavailable", contextFacts: s.context?.facts?.length || 0, contextMethods: s.context?.methods?.length || 0 }));
+      return require_semantic_response().compact(preview, budget);
+    }
+    module2.exports = { trace: trace2, validate, underAssumptions, delta, compact };
+  }
+});
+
+// lib/semantic-flow-map.js
+var require_semantic_flow_map = __commonJS({
+  "lib/semantic-flow-map.js"(exports2, module2) {
+    var { digest } = require_semantic_protocol();
+    var bound = (n, fallback, min, max) => Number.isInteger(n) ? Math.max(min, Math.min(max, n)) : fallback;
+    var INGRESS = ["http-ingress", "kafka-consume", "scheduled"];
+    function location(analysis, value) {
+      const source = (analysis.sources || analysis.manifest?.sources || []).filter((s) => s.prefix && value.file?.startsWith(s.prefix + "/")).sort((a, b) => b.prefix.length - a.prefix.length)[0];
+      return { ...value, analysisId: analysis.id, repo: source?.repo || analysis.repo, sha: source?.sha || analysis.sha, file: source ? value.file.slice(source.prefix.length + 1) : value.file, revisionKey: source?.revisionKey || analysis.revisionKey, locator: { analysisId: analysis.id, generation: analysis.id, nodeId: value.nodeId } };
+    }
+    async function hydrate(result, args, analyses, runQuery) {
+      const plan = result.flowPlan;
+      delete result.flowPlan;
+      const map = { protocol: "dt.flow-map/v1", entries: [], methods: [], nodes: [], edges: [], ports: plan.ports, assumptions: [
+        { id: "static", status: "unknown", detail: "Static control and reaching-definition edges are candidates. They do not prove feasibility, equal values, runtime order, or every-path enforcement." },
+        { id: "effects", status: "unknown", detail: "External calls may change data or throw. Unresolved dispatch, aliasing, reflection, async execution, and implicit exceptions are not exhaustively modeled." },
+        { id: "scope", status: "bounded", detail: "Bodies cover the selected entries and bounded reachable methods in exact retained CPGs. Transport boundaries are shown with their evidence; no distributed execution or field mapping is inferred." }
+      ], complete: false };
+      const stateId = (a, id) => `state:${a}:${id}`, methodByNative = new Map(plan.methods.map((m) => [m.analysisId + ":" + m.locator.nodeId, m]));
+      const groups = [...new Set(plan.methods.map((m) => m.analysisId))];
+      let remaining = plan.maxStates;
+      for (const analysisId of groups) {
+        require_execution().check();
+        const a = analyses.find((a2) => a2.id === analysisId), methods2 = plan.methods.filter((m) => m.analysisId === analysisId);
+        if (!runQuery || remaining < 2) {
+          result.gaps.push({ kind: !runQuery ? "flowmap-runtime-unavailable" : "state-budget", analysisId, detail: !runQuery ? "Retained CPG runtime is unavailable. No state/control/data edges were fabricated from source order." : "The global state budget was exhausted; callee bodies remain outside the map" });
+          continue;
+        }
+        let response;
+        try {
+          response = await runQuery(a, { operation: "flowmap", mode: "dataflow", methodNodeIds: methods2.map((m) => m.locator.nodeId), maxStates: remaining, budgetMs: bound(args.budgetMs, 5e3, 100, 3e4) });
+        } catch (error) {
+          require_execution().check();
+          result.gaps.push({ kind: "flowmap-query-failed", analysisId, detail: error.message });
+          continue;
+        }
+        let summarized = false;
+        for (const record of response.records || []) {
+          if (record.type === "summary") {
+            summarized = true;
+            result.truncated ||= !!record.truncated;
+            for (const detail of record.gaps || []) result.gaps.push({ kind: "flowmap-coverage", analysisId, detail });
+            if (record.truncated) result.gaps.push({ kind: "state-budget", analysisId, detail: "CPG state/edge/AST/time budget reached; some transitions or bodies are omitted" });
+          } else if (record.type === "method") {
+            const original = methodByNative.get(analysisId + ":" + record.nodeId);
+            if (!original) continue;
+            map.methods.push({ ...original, parameters: record.parameters || original.parameters, entry: stateId(analysisId, record.entryState), exit: stateId(analysisId, record.exitState) });
+          } else if (record.type === "state" && remaining > 0) {
+            const original = methodByNative.get(analysisId + ":" + record.methodId);
+            if (!original) continue;
+            map.nodes.push({ ...location(a, record), id: stateId(analysisId, record.nodeId), method: original.id });
+            remaining--;
+          } else if (record.type === "edge") map.edges.push({ ...record, from: stateId(analysisId, record.from), to: stateId(analysisId, record.to), evidence: { origin: "joern", relation: record.relation, analysisId, queryBundle: record.queryBundle }, proof: "static-candidate" });
+        }
+        if (!summarized) result.gaps.push({ kind: "flowmap-incomplete", analysisId, detail: "Worker did not return a final summary; treat this map as incomplete" });
+      }
+      for (const node of map.nodes.filter((n) => n.kind === "throw")) (node.assumptions ||= []).push("Explicit failure exit. Raw CPG continuations remain unresolved exception evidence and are excluded from normal control edges; exception handlers are not proven.");
+      const byId = new Map(map.nodes.map((n) => [n.id, n])), methods = new Map(map.methods.map((m) => [m.id, m]));
+      map.entries = plan.entries.map((id) => methods.get(id)?.entry).filter((id) => byId.has(id));
+      for (const call of plan.calls) {
+        const from = stateId(call.evidence.analysisId, call.evidence.nodeId), target = methods.get(call.to);
+        if (!byId.has(from)) continue;
+        if (!target || !byId.has(target.entry)) {
+          result.gaps.push({ kind: "callee-body-unavailable", state: from, detail: "Resolved callee body was not returned within the map budgets" });
+          continue;
+        }
+        const bindings = (call.arguments || []).filter((p) => p.index > 0).flatMap((arg) => (target.parameters || []).filter((p) => p.index === arg.index).map((p) => ({ argument: arg.index, expression: arg.code, parameter: p.name, status: "positional-static-binding" })));
+        map.edges.push({ from, to: target.entry, kind: "call", certainty: call.certainty, bindings, evidence: call.evidence, proof: call.proof, assumption: "Candidate call dispatch with positional bindings; local CFG continuation remains separate. No exhaustive exception or context-sensitive return proof." });
+      }
+      for (const port of plan.ports) {
+        const targets = port.callId ? [stateId(port.analysisId, port.callId)] : port.handlerCandidates.map((id) => methods.get(id)?.entry);
+        for (const id of targets.filter((id2) => byId.has(id2))) {
+          const node = byId.get(id);
+          (node.ports ||= []).push(port.id);
+          if (!port.callId && !INGRESS.includes(port.portType)) (node.assumptions ||= []).push("This boundary is bound at method scope; its exact call site is not recorded.");
+        }
+      }
+      for (const node of map.nodes.filter((n) => n.kind === "call")) {
+        node.callTargets = map.edges.filter((e) => e.kind === "call" && e.from === node.id).map((e) => e.to);
+        if (!node.callTargets.length) {
+          node.exit = "external-or-unexpanded-call";
+          (node.assumptions ||= []).push("Call effects, result semantics and exceptions are not established by a retained callee body in this map.");
+        }
+      }
+      const filtered = map.edges.filter((e) => byId.has(e.from) && byId.has(e.to));
+      if (filtered.length !== map.edges.length) result.gaps.push({ kind: "edge-endpoint-budget", detail: "Edges to omitted states are excluded from the rendered graph" });
+      map.edges = [...new Map(filtered.map((e) => {
+        const id = "transition:" + digest([e.from, e.to, e.kind, e.polarity, e.relation]).slice(0, 24);
+        return [id, { ...e, id }];
+      })).values()];
+      map.counts = { entries: map.entries.length, methods: map.methods.length, states: map.nodes.length, transitions: map.edges.length, decisions: map.nodes.filter((n) => n.kind === "decision").length, changes: map.nodes.filter((n) => n.changes?.length).length, exits: map.nodes.filter((n) => ["return", "throw", "exit"].includes(n.kind) || n.exit).length };
+      result.mapRequest = { ...args.env ? { env: args.env } : {}, ...args.service ? { service: args.service } : {}, ...args.from ? { from: args.from } : args.target ? { target: args.target } : {}, maxMethods: bound(args.maxMethods, 20, 1, 40), maxStates: plan.maxStates, maxHops: bound(args.maxHops, 8, 1, 30), budgetMs: bound(args.budgetMs, 5e3, 100, 3e4) };
+      result.counts = map.counts;
+      result.flowMap = map;
+      result.results = [];
+      result.total = map.nodes.length;
+      result.nextCursor = null;
+      result.proof = { kind: "entry-exit-state-map", status: map.nodes.length ? "partial-static-map" : "unavailable", feasibility: "unknown", runtime: "unknown", behaviorVerified: false };
+      return result;
+    }
+    module2.exports = { hydrate, location };
+  }
+});
+
+// lib/semantic-query.js
+var require_semantic_query = __commonJS({
+  "lib/semantic-query.js"(exports2, module2) {
+    var path3 = require("path");
+    var { Worker } = require("worker_threads");
+    var OPERATIONS = ["symbols", "search", "ports", "callers", "callees", "neighborhood", "neighbors", "paths", "slice", "assertions", "compare", "flowmap", "trace", "snapshot"];
+    function validate(args, analyses) {
+      if (!args || typeof args !== "object" || Array.isArray(args)) throw Error("Semantic query arguments must be an object");
+      if (!OPERATIONS.includes(args.operation || "symbols")) throw Error("Unsupported semantic operation");
+      if (!["reachability", "controlflow", "dataflow"].includes(args.mode || "reachability")) throw Error("Unsupported semantic query mode");
+      if (!Array.isArray(analyses) || analyses.length > 20) throw Error("Select at most 20 immutable analyses");
+      for (const a of analyses) if (!a.id || !a.dir || !a.repo || !a.sha) throw Error("Query requires resolved immutable analyses");
+      for (const selector of [args.from, args.to, args.target]) if (selector && (!selector || typeof selector !== "object" || Array.isArray(selector))) throw Error("Semantic selectors must be objects");
+    }
+    async function query(args = {}, analyses = [], { runQuery, ports, bindings } = {}) {
+      validate(args, analyses);
+      if (args.operation !== "trace" && (args.mode || "reachability") === "reachability" && [args.from, args.to].some((s) => s?.kind === "line")) throw Error("Line endpoints require dataflow or controlflow mode");
+      if (args.operation === "flowmap" && (args.to || args.cursor || [args.from, args.target].some((s) => s?.parameter !== void 0 || s?.argument !== void 0))) throw Error("flowmap maps whole entry methods; omit parameter/argument, to and cursor");
+      let passportCandidates;
+      analyses = analyses.map((a) => {
+        if (a.ports) return a;
+        try {
+          const O = require_overrides(), ports2 = [], revisions = [], gaps = [], env = a.env ?? args.env;
+          const candidates = a.service ? [{ service: a.service, env, repo: a.repo, sha: a.sha }] : (passportCandidates ??= require_passport().list({ manual: false })).filter((p) => p.repo === a.repo && p.sha === a.sha && (env == null || p.env === env));
+          if (candidates.length > 1) gaps.push({ kind: "multiple-deployments", analysisId: a.id, candidates: candidates.slice(0, 100).map(({ service, env: env2 }) => ({ service, env: env2 })), detail: "The same source revision has multiple deployment identities; ports retain each service and environment" });
+          if (candidates.length > 100) gaps.push({ kind: "passport-deployment-budget", detail: "Exact deployment matches were capped at 100" });
+          for (const candidate of candidates.slice(0, 100)) {
+            let cursor;
+            do {
+              const response = O.ports({ service: candidate.service, env: candidate.env, repo: a.repo, revision: a.sha, limit: 500, cursor });
+              ports2.push(...response.ports.slice(0, 1e4 - ports2.length));
+              revisions.push([response.identity, response.revision]);
+              gaps.push(...response.gaps);
+              cursor = response.nextCursor;
+            } while (cursor && ports2.length < 1e4);
+            if (ports2.length >= 1e4) {
+              gaps.push({ kind: "passport-port-budget", detail: "Effective passport ports were capped at 10000" });
+              break;
+            }
+          }
+          return { ...a, ports: ports2, overlayRevision: revisions, portGaps: gaps };
+        } catch (error) {
+          return { ...a, ports: [], portGaps: [{ kind: "passport-port-unavailable", detail: error.message }] };
+        }
+      });
+      if (args.operation === "trace") return require_semantic_path_trace().trace(args, analyses, (request, analysis) => query(request, [analysis], { runQuery, ports, bindings }));
+      if (args.operation === "compare" && args.mode === "dataflow") return require_semantic_compare().compare(args, analyses, (request, analysis) => query(request, [analysis], { runQuery, ports, bindings }));
+      if (!analyses.length) return { protocol: "dt.semantic/v1", operation: args.operation || "symbols", results: [], analyses: [], readiness: "missing-analysis", gaps: [{ kind: "missing-analysis", detail: "Build or select an immutable semantic analysis; native code search remains available" }], truncated: false, proof: { status: "unavailable" } };
+      const E = require_execution();
+      E.check();
+      const workerFile = path3.join(__dirname, "semantic-query-worker.js");
+      const result = await require_limit().schedule("cpu", () => new Promise((resolve2, reject) => {
+        const worker = new Worker(workerFile, { workerData: { args, analyses, options: { ports, bindings } }, resourceLimits: { maxOldGenerationSizeMb: 192 } });
+        const release = E.resource(() => worker.terminate());
+        let settled = false;
+        const timer = setTimeout(() => finish(Object.assign(new Error("Semantic query exceeded its ingestion/query deadline"), { code: "DT_SEMANTIC_QUERY_TIMEOUT" })), Math.max(3e4, Math.min(12e4, (args.budgetMs || 5e3) + 3e4)));
+        const finish = (error, value) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          release();
+          worker.terminate().then(() => error ? reject(error) : resolve2(value), reject);
+        };
+        worker.on("message", (m) => m.ok ? finish(null, m.value) : finish(Object.assign(new Error(m.error.message), { code: m.error.code })));
+        worker.on("error", (e) => finish(e));
+        worker.on("exit", (code) => {
+          if (!settled) finish(E.signal()?.aborted ? E.abortError(E.signal().reason) : new Error(`Semantic navigation worker stopped (${code})`));
+        });
+      }));
+      if (result.flowPlan) await require_semantic_flow_map().hydrate(result, args, analyses, runQuery);
+      if (result.compositions?.length) {
+        const composed = result.compositions;
+        delete result.compositions;
+        delete result.deepRequests;
+        const unique = /* @__PURE__ */ new Map();
+        for (const path4 of composed) for (const segment of path4.segments) if (segment.request && !unique.has(segment.id)) unique.set(segment.id, segment);
+        const selected = [...unique.values()].slice(0, 16), responses = /* @__PURE__ */ new Map();
+        if (runQuery) {
+          for (const item of await require_util2().pool(selected, 1, async (segment) => ({ id: segment.id, response: await runQuery(analyses.find((a) => a.id === segment.analysisId), segment.request) }))) responses.set(item.item.id, item.error ? { error: item.error.message } : item.value.response);
+        }
+        for (const path4 of composed) {
+          for (const segment of path4.segments) {
+            delete segment.fromNodeIds;
+            delete segment.toNodeIds;
+            delete segment.request;
+            const response = responses.get(segment.id);
+            if (!response) {
+              if (segment.status === "pending") segment.status = "unavailable";
+              path4.gaps.push({ kind: "local-query-unavailable", segment: segment.id, detail: runQuery ? "The 16-segment query budget was exhausted" : "Retained CPG runtime is unavailable" });
+              continue;
+            }
+            if (response.error) {
+              segment.status = "failed";
+              path4.gaps.push({ kind: "local-query-failed", segment: segment.id, detail: response.error });
+              continue;
+            }
+            const analysis = analyses.find((a) => a.id === segment.analysisId);
+            segment.paths = (response.records || []).filter((r) => r.type === "path" && r.kind === "data-flow" && r.proof?.status === "static-dataflow").map((r) => normalizePath(r, analysis));
+            segment.ms = response.ms;
+            segment.status = segment.paths.length ? "static-dataflow" : "no-supported-flow";
+            if (!segment.paths.length) path4.gaps.push({ kind: "local-dataflow-gap", segment: segment.id, detail: "The bounded retained-CPG query did not establish this local value segment" });
+            if ((response.records || []).some((r) => r.truncated)) {
+              result.truncated = true;
+              path4.gaps.push({ kind: "local-query-truncated", segment: segment.id, detail: "Local data-flow coverage was bounded" });
+            }
+          }
+          const complete = path4.segments.length && path4.segments.every((s) => s.status === "static-dataflow") && path4.boundaries.every((b) => ["declared", "signature-binding"].includes(b.status)) && !path4.gaps.length;
+          path4.proof.status = complete ? "composed-static-lineage" : "partial-lineage";
+          path4.proof.note = "Local CPG data-flow segments are composed through explicit reviewed boundary mappings; this is not one Joern path or a runtime/path-feasibility proof";
+        }
+        result.results = composed;
+        result.total = composed.length;
+        result.proof = { kind: "composed-data-lineage", status: composed.some((p) => p.proof.status === "composed-static-lineage") ? "composed-static-lineage" : "partial-lineage", feasibility: "unknown", runtime: "unknown", fieldMappings: "declared" };
+        result.gaps.push(...composed.flatMap((p) => p.gaps));
+      }
+      if (result.deepRequests?.length) {
+        const requests = result.deepRequests;
+        delete result.deepRequests;
+        if (!runQuery) {
+          result.gaps.push({ kind: "deep-query-unavailable", detail: "Retained CPG query runtime is unavailable; no data-flow or control-flow proof was produced" });
+          result.proof.status = "unavailable";
+        } else {
+          const deep = await require_util2().pool(requests, 1, async (item) => {
+            const analysis = analyses.find((a) => a.id === item.analysisId);
+            const response = await runQuery(analysis, item.request);
+            return { analysisId: item.analysisId, ...response };
+          });
+          for (const item of deep) {
+            if (item.error) {
+              result.gaps.push({ kind: "deep-query-failed", analysisId: item.item.analysisId, detail: item.error.message });
+              continue;
+            }
+            const response = item.value;
+            if (!(response.records || []).some((r) => r.type === "summary")) {
+              result.truncated = true;
+              result.gaps.push({ kind: "deep-query-incomplete", analysisId: response.analysisId, detail: "Missing final query summary; evidence is incomplete" });
+            }
+            for (const record of response.records || []) {
+              if (record.type === "summary") {
+                result.truncated ||= record.truncated;
+                for (const gap of record.gaps || []) result.gaps.push({ kind: "deep-query-coverage", analysisId: response.analysisId, detail: gap });
+              } else if (record.type === "endpoints") {
+                (result.endpointResolution ||= []).push({ ...record, analysisId: response.analysisId });
+                if (record.status !== "resolved") result.gaps.push({ kind: "endpoint-resolution", analysisId: response.analysisId, detail: record.status });
+                if (record.status === "ambiguous") result.ambiguity.push({ analysisId: response.analysisId, from: record.from, to: record.to });
+              } else result.results.push({ ...normalizePath(record, analyses.find((a) => a.id === response.analysisId)), analysisId: response.analysisId, id: record.id || `semantic-path:${response.analysisId}:${result.results.length}` });
+            }
+          }
+          result.proof = { kind: args.mode || "dataflow", status: result.results.length ? "static-candidate" : "no-supported-path", feasibility: "unknown", scope: "single-cpg" };
+          result.total = result.results.length;
+          const size = Math.max(1, Math.min(200, args.limit || 30));
+          if (result.results.length > size) result.truncated = true;
+          result.results = result.results.slice(0, size);
+        }
+      }
+      result.gaps.push(...analyses.flatMap((a) => a.portGaps || []), ...analyses.flatMap((a) => (a.coverage?.gaps || []).filter((g) => g && typeof g === "object").map((g) => ({ ...g, analysisId: a.id }))));
+      return result;
+    }
+    function normalizePath(record, analysis = {}) {
+      return { ...record, analysisId: analysis.id, nodes: (record.nodes || []).map((node) => {
+        const source = (analysis.sources || analysis.manifest?.sources || []).filter((s) => s.prefix && node.file?.startsWith(s.prefix + "/")).sort((a, b) => b.prefix.length - a.prefix.length)[0];
+        return { ...node, id: node.id || `${analysis.id}:${node.nodeId}`, analysisId: analysis.id, repo: source?.repo || analysis.repo, sha: source?.sha || analysis.sha, library: !!source && source.repo !== analysis.repo, service: source && source.repo !== analysis.repo ? void 0 : analysis.service, revisionKey: source?.revisionKey || (!source ? analysis.revisionKey : void 0), workspace: source ? source.revisionKey?.startsWith("work/") : analysis.workspace, file: source ? node.file.slice(source.prefix.length + 1) : node.file, locator: { analysisId: analysis.id, generation: analysis.id, nodeId: node.nodeId } };
+      }), conditions: (record.conditions || []).map((condition) => ({ ...condition, analysisId: analysis.id, status: ["path_condition", "declared", "observed", "unknown", "counterexample"].includes(condition.status) ? condition.status : "unknown" })) };
+    }
+    module2.exports = { query, OPERATIONS };
+  }
+});
+
+// lib/semantic-code.js
+var require_semantic_code = __commonJS({
+  "lib/semantic-code.js"(exports2, module2) {
+    var fs3 = require("node:fs");
+    var path3 = require("node:path");
+    var crypto = require("node:crypto");
+    var { Readable: Readable2 } = require("node:stream");
+    var { pipeline } = require("node:stream/promises");
+    var C = require_config();
+    var A = require_access();
+    var E = require_execution();
+    var P = require_semantic_protocol();
+    var { readJson, writeJson } = require_util2();
+    var base = () => A.scopedDirectory(path3.join(C.PATHS.cache, "semantic"));
+    var config = () => C.getSemantic();
+    var analysisPath = (id) => {
+      if (!P.ID.test(id || "")) throw P.error("Invalid semantic analysis id");
+      return path3.join(base(), "analyses", id);
+    };
+    var summary = ({ root, dir, bindings, owner, sources, ...m }) => ({ ...m, ...sources ? { sources: sources.map(({ root: root2, ...s }) => s) } : {} });
+    function capabilities() {
+      const cfg = config(), info = readJson(path3.join(base(), "worker.json"));
+      return {
+        protocol: P.VERSION,
+        configured: !!(cfg.url && cfg.token),
+        backend: "vendored-joern",
+        languages: ["java", "js", "ts", "tsx"],
+        operations: ["symbols", "callers", "callees", "ports", "neighborhood", "paths", "slice", "assertions", "compare", "flowmap", "trace"],
+        retainedGenerations: true,
+        editablePorts: true,
+        ...info ? { worker: info } : {},
+        note: "Named semantic queries use retained revisions. Native code_search remains available without Joern. Configure semantic.url and semantic.token to parse."
+      };
+    }
+    function load(id) {
+      const dir = analysisPath(id), manifest = readJson(path3.join(dir, "manifest.json"));
+      if (!manifest || !A.visible(manifest.owner)) throw P.error("Semantic analysis is not available in this story", "DT_NOT_FOUND", 404);
+      return { ...manifest, dir, bindings: manifest.dependencies || [] };
+    }
+    function list(args = {}) {
+      const dir = path3.join(base(), "analyses");
+      let names = [];
+      try {
+        names = fs3.readdirSync(dir);
+      } catch {
+      }
+      let analyses = names.filter((name) => P.ID.test(name)).flatMap((name) => {
+        try {
+          return [load(name)];
+        } catch {
+          return [];
+        }
+      });
+      if (args.repo) analyses = analyses.filter((m) => m.repo === args.repo || m.revisionKey === args.repo || m.repo?.split("/").pop() === args.repo);
+      if (args.service) {
+        const passport = require_passport().load(args.service), keys = new Set([passport?.codeIndex, ...(passport?.libraries || []).map((l) => l.index)].filter(Boolean));
+        analyses = analyses.filter((m) => keys.has(m.revisionKey) || m.service === args.service);
+      }
+      if (args.ref) analyses = analyses.filter((m) => m.sha === args.ref || m.ref === args.ref);
+      if (args.language) analyses = analyses.filter((m) => m.language === args.language);
+      if (!args.versions) {
+        const aliases = path3.join(base(), "aliases");
+        let names2 = [];
+        try {
+          names2 = fs3.readdirSync(aliases);
+        } catch {
+        }
+        const ids = new Set(names2.map((n) => readJson(path3.join(aliases, n))?.id));
+        analyses = analyses.filter((m) => ids.has(m.id));
+      }
+      return { protocol: P.VERSION, analyses: analyses.map(summary).sort((a, b) => b.builtAt.localeCompare(a.builtAt)), total: analyses.length };
+    }
+    function resolve2(args = {}) {
+      if (args.revisionSet) {
+        const set = /^[a-f0-9]{64}$/.test(args.revisionSet) && readJson(path3.join(base(), "sets", `${args.revisionSet}.json`));
+        if (!set || !A.visible(set.owner)) throw P.error("Revision set is not available in this story", "DT_NOT_FOUND", 404);
+        return set.ids.map(load);
+      }
+      if (args.analysis || args.analyses?.length) return [].concat(args.analyses || args.analysis).map(load);
+      const all = list({ ...args, versions: true }).analyses, current = new Set(list({ ...args, versions: false }).analyses.map((m) => m.id));
+      const selectors = String(args.repos || args.revisionKey || args.repo || "").split(",").filter(Boolean);
+      let selected = all.filter((m) => (!selectors.length || selectors.some((s) => m.repo === s || m.revisionKey === s || m.id === s || m.repo.split("/").pop() === s)) && (!args.env || !m.env || m.env === args.env));
+      selected = selected.filter((m) => !m.detached || selectors.includes(m.id) || selectors.includes(m.revisionKey));
+      selected = selected.filter((m) => !m.workspace || selectors.some((s) => s === m.revisionKey || s === m.id || s === `work/${m.workspace}`));
+      const passport = args.service && require_passport().load(args.service);
+      if (passport) {
+        const keys = new Set([passport.codeIndex, ...(passport.libraries || []).map((l) => l.index)].filter(Boolean));
+        if (keys.size) selected = selected.filter((m) => keys.has(m.revisionKey));
+      }
+      const latest = /* @__PURE__ */ new Map();
+      for (const m of selected) {
+        const k = `${m.repo}:${m.language}`, old = latest.get(k);
+        if (!old || current.has(m.id) && !current.has(old.id) || current.has(m.id) === current.has(old.id) && m.builtAt > old.builtAt) latest.set(k, m);
+      }
+      selected = [...latest.values()];
+      if (passport?.codeIndex) {
+        const root = passport.codeIndex;
+        const composite = selected.find((m) => m.language === "java" && m.revisionKey === root && m.sources?.length);
+        if (composite) selected = selected.filter((m) => m === composite || m.language !== "java" || !(m.sources?.length ? m.sources : [m]).every((item) => composite.sources.some((s) => s.repo === item.repo && s.sha === item.sha && s.revisionKey === item.revisionKey)));
+      }
+      return selected.map((m) => ({ ...load(m.id), ...args.service ? { service: args.service } : {} }));
+    }
+    function headers() {
+      return { authorization: `Bearer ${config().token}`, "x-dt-owner": Buffer.from(JSON.stringify(A.owner())).toString("base64url") };
+    }
+    async function request(route, options = {}) {
+      const cfg = config();
+      if (!cfg.url || !cfg.token) throw P.error("Configure semantic.url and semantic.token; native code_search is still available", "DT_SEMANTIC_UNCONFIGURED", 503);
+      const url = new URL(cfg.url);
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.hash || url.search) throw P.error("semantic.url must be an HTTP(S) service URL without credentials or query");
+      const timeout = AbortSignal.timeout(options.timeoutMs || Math.min(12 * 36e5, Math.max(100, Number(cfg.timeoutMs || 30 * 6e4))));
+      const signal = options.detached ? timeout : E.signal() ? AbortSignal.any([E.signal(), timeout]) : timeout;
+      const response = await fetch(url.toString().replace(/\/$/, "") + route, { ...options, redirect: "error", signal, headers: { ...headers(), ...options.headers } });
+      if (!response.ok) {
+        let body = "";
+        for await (const chunk of response.body || []) {
+          body += Buffer.from(chunk).toString();
+          if (body.length > 1e4) break;
+        }
+        let error;
+        try {
+          error = JSON.parse(body).error;
+        } catch {
+        }
+        throw P.error(error?.message || `Semantic worker HTTP ${response.status}`, error?.code || "DT_SEMANTIC_BACKEND", response.status);
+      }
+      return response;
+    }
+    async function json(route, options) {
+      const response = await request(route, options);
+      let body = "";
+      const decoder = new TextDecoder();
+      for await (const chunk of response.body) {
+        body += decoder.decode(chunk, { stream: true });
+        if (Buffer.byteLength(body) > 1048576) throw P.error("Semantic status response too large", "DT_SEMANTIC_LIMIT", 413);
+      }
+      return JSON.parse(body + decoder.decode());
+    }
+    async function cancelRemote(id) {
+      await json(`/v1/jobs/${id}/cancel`, { method: "POST", detached: true, timeoutMs: 5e3 });
+      const until = Date.now() + 1e4;
+      while (Date.now() < until) {
+        const job = await json(`/v1/jobs/${id}`, { detached: true, timeoutMs: 3e3 });
+        if (["ready", "cancelled", "failed", "interrupted"].includes(job.state)) return;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw P.error("Semantic worker did not finish cancellation cleanup", "DT_SEMANTIC_CLEANUP", 504);
+    }
+    async function waitRemote(id, log = () => {
+    }) {
+      let previous;
+      while (true) {
+        E.check();
+        const job = await json(`/v1/jobs/${id}`);
+        if (job.state !== previous) {
+          log(`Joern ${job.state}`);
+          previous = job.state;
+        }
+        if (job.state === "ready") return job;
+        if (["failed", "cancelled", "interrupted"].includes(job.state)) throw P.error(job.error || `Semantic job ${job.state}`, job.code || "DT_SEMANTIC_EXECUTION", 500);
+        await require_limit().sleep(500, E.signal());
+      }
+    }
+    async function locked(name, fn) {
+      const dir = path3.join(base(), "locks");
+      fs3.mkdirSync(dir, { recursive: true });
+      const lock = path3.join(dir, name), until = Date.now() + 1e4;
+      while (true) {
+        try {
+          fs3.mkdirSync(lock);
+          writeJson(path3.join(lock, "owner.json"), { pid: process.pid, at: Date.now() });
+          break;
+        } catch (e) {
+          if (e.code !== "EEXIST") throw e;
+          const owner = readJson(path3.join(lock, "owner.json"));
+          if (owner && owner.pid !== process.pid) {
+            try {
+              process.kill(owner.pid, 0);
+            } catch {
+              fs3.rmSync(lock, { recursive: true, force: true });
+              continue;
+            }
+          }
+          if (Date.now() >= until) throw P.error("Semantic cache publication is busy", "DT_SEMANTIC_BUSY", 409);
+          await require_limit().sleep(25, E.signal());
+        }
+      }
+      try {
+        return fn();
+      } finally {
+        fs3.rmSync(lock, { recursive: true, force: true });
+      }
+    }
+    async function inputs(args) {
+      const CI = require_codeindex();
+      let keys = [], passport;
+      if (args.sourceRevisions) {
+        if (!Array.isArray(args.sourceRevisions) || !args.sourceRevisions.length) throw P.error("Pinned source revisions are required");
+        keys = args.sourceRevisions.map((pin) => {
+          if (!pin || typeof pin.key !== "string") throw P.error("Pinned semantic source revision is unavailable", "DT_SEMANTIC_REVISION_MISSING", 404);
+          const idx = CI.load(pin.key);
+          if (!idx || !pin.repo || !/^[a-f0-9]{40}$/i.test(pin.sha || "") || idx.sha !== pin.sha || (idx.baseKey || idx.key.split("@")[0]) !== pin.repo || idx.revisionKey !== pin.key)
+            throw P.error("Pinned semantic source revision is unavailable", "DT_SEMANTIC_REVISION_MISSING", 404);
+          return pin.key;
+        });
+      } else if (args.service) {
+        passport = require_passport().load(args.service);
+        if (!passport?.codeIndex) throw P.error("Build the service passport first so exact service/library revisions are known", "DT_SEMANTIC_SOURCE_MISSING", 409);
+        keys = [passport.codeIndex, ...(passport.libraries || []).filter((l) => l.index).map((l) => l.index)];
+      } else {
+        const selector = args.revisionKey || args.repos || (args.project && args.repo && !args.repo.includes("/") ? `${args.project.toUpperCase()}/${args.repo}` : args.repo);
+        if (args.ref && typeof selector === "string" && selector.startsWith("work/")) throw P.error("Workspace indexing snapshots its current files. Omit ref; file revisions from workspace_read are not Git commits. To select a branch/commit, use a repository index instead.", "DT_SEMANTIC_WORKSPACE_REF", 400);
+        if (selector) keys = CI.select(selector);
+        if (args.ref && !/^[a-f0-9]{40}$/i.test(args.ref)) {
+          const target = args.project && args.repo && !args.repo.includes("/") ? { project: args.project, repo: args.repo } : typeof selector === "string" && /^[^/@]+\/[^/@]+$/.test(selector) ? { project: selector.split("/")[0], repo: selector.split("/")[1] } : null;
+          if (!target) throw P.error("A branch/tag needs one repository so it can resolve to an exact SHA");
+          const source = await require_git().fetchRef(target.project, target.repo, args.ref);
+          const indexed = CI.build(source.path, `${source.project}/${target.repo}`, { project: source.project, repo: target.repo, ref: source.ref, sha: source.sha });
+          keys = [indexed.revisionKey || indexed.key];
+        }
+        if (args.ref && /^[a-f0-9]{40}$/i.test(args.ref)) keys = keys.flatMap((k) => CI.revisions(CI.load(k)?.baseKey || k, args.ref).map((i) => i.revisionKey));
+        if (!keys.length && args.project && args.repo && !args.revisionKey) {
+          const source = await require_git().fetchRef(args.project, args.repo, args.ref);
+          const indexed = CI.build(source.path, `${source.project}/${args.repo}`, { project: source.project, repo: args.repo, ref: source.ref, sha: source.sha });
+          keys = [indexed.revisionKey || indexed.key];
+        }
+        if (!keys.length) throw P.error("No selected source snapshot. Use code_index or a service passport first", "DT_SEMANTIC_SOURCE_MISSING", 404);
+      }
+      keys = args.sourceRevisions ? [...new Set(keys)] : CI.withLibraries(keys);
+      const snapshots = keys.map((k) => CI.load(k)).filter(Boolean).map((idx) => {
+        if (idx.workspace || String(idx.key).startsWith("work/")) {
+          require_workspace().index(String(idx.key).slice(5));
+          idx = CI.load(idx.key);
+        }
+        return { ...idx, key: idx.revisionKey || idx.key, repoName: idx.workspace && idx.project && idx.repo ? `${idx.project}/${idx.repo}` : idx.baseKey || String(idx.key).split("@")[0] };
+      });
+      if (args.ref && args.service && snapshots[0]?.sha !== args.ref && snapshots[0]?.ref !== args.ref) throw P.error("Requested revision does not match the pinned service passport", "DT_SEMANTIC_REVISION_MISSING", 404);
+      const dependencies = [];
+      for (const idx of snapshots) for (const lib of idx.libs || []) {
+        if (args.sourceRevisions && !keys.includes(lib.index)) continue;
+        const target = CI.load(lib.index), declared = passport?.libraries?.find((l) => l.index === lib.index) || args.sourceRevisions?.find((l) => l.key === lib.index);
+        const exact = declared ? declared.exactVersion === true : lib.exactVersion === true;
+        if (target) dependencies.push({ fromRepo: idx.repoName, fromSha: idx.sha, toRepo: target.baseKey || String(target.key).split("@")[0], toSha: target.sha, artifact: lib.artifactId || lib.library, version: lib.version, evidence: exact ? "pinned-index" : "approximate", exact });
+      }
+      if (passport) for (const lib of passport.libraries || []) {
+        const target = CI.load(lib.index);
+        if (target) dependencies.push({ fromRepo: snapshots[0].repoName, fromSha: snapshots[0].sha, toRepo: target.baseKey || String(target.key).split("@")[0], toSha: target.sha, artifact: lib.artifactId, version: lib.version, evidence: lib.exactVersion === true ? "passport" : "approximate", exact: lib.exactVersion === true });
+      }
+      if (args.sourceRevisions) for (const lib of args.sourceRevisions.slice(1)) dependencies.push({ fromRepo: snapshots[0].repoName, fromSha: snapshots[0].sha, toRepo: lib.repo, toSha: lib.sha, artifact: lib.artifactId, version: lib.version, evidence: lib.exactVersion === true ? "passport" : "approximate", exact: lib.exactVersion === true });
+      return { snapshots, dependencies };
+    }
+    async function* upload(source, metadata, staging) {
+      const facts = [], transports = [];
+      yield JSON.stringify({ type: "request", protocol: P.VERSION, ...metadata }) + "\n";
+      for (const f of source.list) {
+        E.check();
+        const rel = P.relative(f.path), target = f.sourcePath || path3.join(source.root, rel);
+        const st = fs3.lstatSync(target);
+        if (!st.isFile() || st.isSymbolicLink() || st.size > 2 * 1048576) throw P.error("Source snapshot contains unsupported file");
+        const bytes = fs3.readFileSync(target);
+        if (metadata.language === "java") {
+          require_semantic_repository().collect(facts, rel, bytes);
+          require_semantic_transport().collect(transports, rel, bytes);
+        }
+        yield JSON.stringify({ type: "file", path: rel, content: bytes.toString("base64") }) + "\n";
+      }
+      if (transports.length) writeJson(path3.join(staging, "transports.json"), transports);
+      if (facts.length) writeJson(path3.join(staging, "repositories.json"), facts);
+      yield '{"type":"end"}\n';
+    }
+    async function buildOne(source, language, args, info, dependencies, log) {
+      const lifecycle = require_state_machine2().create(require_lifecycles().semanticPublication);
+      dependencies = dependencies.filter((d) => d.fromRepo === source.repoName && d.fromSha === source.sha);
+      const sourceDigest = source.sourceDigest || P.digest(source.list.map((f) => [f.path, P.digest(fs3.readFileSync(path3.join(source.root, f.path)))]));
+      const stableDependencies = [...new Map(dependencies.map(({ evidence, ...d }) => [P.digest(d), d])).entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, d]) => d);
+      const identity = { ...args.detached ? { detached: true } : {}, ...source.workspace ? { workspace: source.workspace } : {}, ...language === "java" ? { repositoryVersion: 1, transportVersion: 1 } : {}, repo: source.repoName, sha: source.sha, sourceDigest, sources: source.sources?.map(({ root, ...s }) => s).sort((a, b) => a.repo.localeCompare(b.repo)), language, frontendDigest: info.frontendDigest, image: info.image, version: info.version, enrichmentDigest: info.enrichmentDigest || info.scriptsDigest, dependencies: stableDependencies, protocol: P.VERSION };
+      const key = P.digest(identity), alias = P.digest([args.detached ? key : source.workspace ? source.key : source.repoName, language]);
+      let ticket = crypto.randomBytes(16).toString("hex"), resumed = false;
+      const aliasFile = path3.join(base(), "aliases", `${alias}.json`), requestFile = path3.join(base(), "requests", `${alias}.json`);
+      if (!args.reparse) {
+        const cached = list({ versions: true }).analyses.filter((m) => m.key === key).sort((a, b) => b.builtAt.localeCompare(a.builtAt))[0];
+        if (cached) {
+          lifecycle.to("reused");
+          log(`Reused ${source.repoName}@${source.sha} (${language})`);
+          return { ...load(cached.id), reused: true };
+        }
+        let candidates = [];
+        try {
+          candidates = fs3.readdirSync(path3.join(base(), "analyses")).filter((n) => n.startsWith(key + "-") && n.endsWith(".tmp"));
+        } catch {
+        }
+        for (const name of candidates) {
+          const attempt2 = readJson(path3.join(base(), "analyses", name, "attempt.json"));
+          if (!attempt2?.accepted && attempt2?.state !== "uploading" || !A.visible(attempt2.owner)) continue;
+          let alive = false;
+          try {
+            process.kill(attempt2.processId, 0);
+            alive = true;
+          } catch {
+          }
+          if (alive) continue;
+          const previous = await json(`/v1/jobs/${attempt2.id}`).catch(() => null);
+          if (previous && !["failed", "cancelled", "interrupted"].includes(previous.state)) {
+            ticket = attempt2.ticket;
+            resumed = true;
+            log(`Rejoining retained remote attempt ${attempt2.id}`);
+            break;
+          }
+        }
+      }
+      await locked(alias, () => writeJson(requestFile, { ticket, sha: source.sha }));
+      const id = `${key}-${ticket}`, dir = analysisPath(id), staging = `${dir}.tmp`;
+      fs3.mkdirSync(staging, { recursive: true });
+      lifecycle.to("staging");
+      const attempt = { id, key, ticket, owner: A.owner(), processId: process.pid, accepted: resumed, state: resumed ? "accepted" : "uploading" };
+      writeJson(path3.join(staging, "attempt.json"), attempt);
+      const release = E.resource(() => cancelRemote(id));
+      try {
+        if (!resumed) {
+          await json("/v1/jobs", { method: "POST", headers: { "content-type": "application/x-ndjson" }, body: Readable2.from(upload(source, { id, key, language, sourceDigest, full: !!args.reparse }, staging)), duplex: "half" });
+          attempt.accepted = true;
+          attempt.state = "accepted";
+          writeJson(path3.join(staging, "attempt.json"), attempt);
+        }
+        lifecycle.to("accepted");
+        lifecycle.to("waiting");
+        const remote = await waitRemote(id, log);
+        lifecycle.to("downloading");
+        const response = await request(`/v1/jobs/${id}/projection`), hash = crypto.createHash("sha256");
+        let bytes = 0;
+        const maximum = P.integer(config().maxProjectionBytes, 256 * 1048576, 1024, 2 * 1024 ** 3);
+        async function* bounded() {
+          for await (const chunk of response.body) {
+            E.check();
+            bytes += chunk.length;
+            if (bytes > maximum) throw P.error("Semantic projection exceeds client byte budget", "DT_SEMANTIC_LIMIT", 413);
+            hash.update(chunk);
+            yield chunk;
+          }
+        }
+        await pipeline(Readable2.from(bounded()), fs3.createWriteStream(path3.join(staging, "projection.jsonl")));
+        E.check();
+        const manifest = {
+          protocol: P.VERSION,
+          id,
+          key,
+          owner: A.owner(),
+          state: "ready",
+          ...args.detached ? { detached: true } : {},
+          repo: source.repoName,
+          sha: source.sha,
+          ref: source.ref,
+          sourceDigest,
+          revisionKey: source.key,
+          root: source.root,
+          language,
+          ...source.workspace ? { workspace: source.workspace } : {},
+          service: args.service || source.service || null,
+          env: args.env || null,
+          dependencies,
+          ...source.sources ? { sources: source.sources, composite: true } : {},
+          builtAt: (/* @__PURE__ */ new Date()).toISOString(),
+          engine: { version: info.version, image: info.image, scriptsDigest: info.scriptsDigest, enrichmentDigest: info.enrichmentDigest, queryDigest: info.queryDigest },
+          projection: { bytes, digest: hash.digest("hex") },
+          timings: remote.timings,
+          jvm: remote.jvm,
+          incremental: remote.incremental,
+          capabilities: remote.meta?.capabilities,
+          coverage: { truncated: !!remote.summary?.truncated, gaps: [...remote.summary?.gaps || [], ...dependencies.filter((d) => !d.exact).map((d) => ({ kind: "library-version-unverified", repo: d.toRepo, sha: d.toSha, requestedVersion: d.version, message: "This source SHA is retained, but the requested artifact version was not verified" }))], counts: remote.summary?.counts || {} }
+        };
+        writeJson(path3.join(staging, "manifest.json"), manifest);
+        lifecycle.to("verified");
+        fs3.renameSync(staging, dir);
+        lifecycle.to("committed");
+        await locked(alias, () => {
+          E.check();
+          if (!args.detached && readJson(requestFile)?.ticket === ticket) {
+            writeJson(aliasFile, { id, key, sha: source.sha });
+            lifecycle.to("published");
+          } else lifecycle.to("superseded");
+        });
+        return load(id);
+      } catch (e) {
+        if (lifecycle.is("committed")) lifecycle.to("alias-failed");
+        else if (!lifecycle.terminal) lifecycle.to("compensating");
+        fs3.rmSync(staging, { recursive: true, force: true });
+        try {
+          await cancelRemote(id);
+          if (lifecycle.is("compensating")) lifecycle.to("aborted");
+        } catch (cleanup) {
+          if (lifecycle.is("compensating")) lifecycle.to("cleanup-failed");
+          if (cleanup.statusCode !== 404) e.message += `; cleanup outcome unknown: ${cleanup.message}`;
+        }
+        throw e;
+      } finally {
+        release();
+      }
+    }
+    async function waitJob(job, waitMs = config().waitMs) {
+      if (job.state !== "running") {
+        const view = require_jobs().get(job.id);
+        return { job: view.id, state: view.state, ...view.result || {}, ...view.error ? { error: view.error } : {} };
+      }
+      const done = await require_jobs().wait(job, P.integer(waitMs, 1e3, 0, 3e4));
+      if (!done) return { job: job.id, state: "running", note: "Parsing/querying continues as an owned job. Inspect or cancel it using existing job tools." };
+      return { job: done.id, state: done.state, ...done.result || {}, ...done.error ? { error: done.error } : {} };
+    }
+    async function index(args = {}) {
+      const J = require_jobs();
+      if (args.job) {
+        const job2 = J.find(args.job);
+        if (!job2 || !String(job2.key).startsWith("semantic:")) throw P.error("Semantic job is not available", "DT_NOT_FOUND", 404);
+        return waitJob(job2, args.waitMs);
+      }
+      if (!args.repo && !args.service && !args.revisionKey && !args.repos && !args.sourceRevisions) return list(args);
+      const { waitMs: observationWait, ...operationArgs } = args;
+      const job = J.start(`semantic:index:${P.digest(operationArgs)}`, `semantic index ${args.service || args.revisionKey || args.repo || args.repos || args.sourceRevisions?.[0]?.repo}`, async (log) => {
+        const { snapshots, dependencies } = await inputs(args), info = await json("/v1/info");
+        if (info.protocol !== P.VERSION || !info.scriptsDigest) throw P.error("Semantic worker protocol mismatch", "DT_SEMANTIC_CONTRACT", 502);
+        writeJson(path3.join(base(), "worker.json"), info);
+        const javaSources = snapshots.filter((s) => s.list.some((f) => /\.java$/i.test(f.path)));
+        const root = javaSources[0], connected = new Set(root ? [root.repoName] : []);
+        if (args.composite == null && javaSources.length > 1) {
+          const byRepo = new Map(javaSources.map((s) => [s.repoName, s.sha]));
+          const edges = /* @__PURE__ */ new Map();
+          for (const d of dependencies) {
+            if (byRepo.get(d.fromRepo) !== d.fromSha || byRepo.get(d.toRepo) !== d.toSha) continue;
+            if (!edges.has(d.fromRepo)) edges.set(d.fromRepo, []);
+            edges.get(d.fromRepo).push(d.toRepo);
+          }
+          for (const name of connected) for (const child of edges.get(name) || []) connected.add(child);
+        }
+        const combine = args.composite ?? connected.size === javaSources.length;
+        const composite = combine && javaSources.length > 1 ? compositeSource(javaSources) : null;
+        const tasks = snapshots.flatMap((source) => {
+          const languages = [...new Set(source.list.flatMap((f) => /\.java$/i.test(f.path) ? ["java"] : /\.(?:[cm]?js|jsx|ts|tsx)$/i.test(f.path) ? ["js"] : []))];
+          if (!languages.length) log(`No supported Java/JS/TS source in ${source.repoName}`);
+          return languages.filter((language) => (!args.language || args.language === language) && (!composite || language !== "java")).map((language) => () => buildOne(source, language, args, info, dependencies, log));
+        });
+        if (composite && (!args.language || args.language === "java")) tasks.push(() => buildOne(composite, "java", args, info, dependencies, log));
+        if (!tasks.length) throw P.error("Selected snapshots contain no Java or JS/TS sources");
+        const analyses = [];
+        for (let i = 0; i < tasks.length; i += 2) analyses.push(...await Promise.all(tasks.slice(i, i + 2).map((fn) => fn())));
+        const ids = analyses.map((a) => a.id).sort(), revisionSet = P.digest(ids);
+        writeJson(path3.join(base(), "sets", `${revisionSet}.json`), { ids, owner: A.owner() });
+        return { protocol: P.VERSION, revisionSet, analyses: analyses.map(summary), ready: true, reused: analyses.every((a) => a.reused) };
+      });
+      return waitJob(job, args.waitMs);
+    }
+    async function runQuery(analysis, query2) {
+      const lifecycle = require_state_machine2().create(require_lifecycles().deepQuery);
+      let info, offline = false;
+      try {
+        info = await json("/v1/info", { timeoutMs: 5e3 });
+        writeJson(path3.join(base(), "worker.json"), info);
+      } catch (error) {
+        E.check();
+        info = readJson(path3.join(base(), "worker.json"));
+        if (!info) throw error;
+        offline = true;
+      }
+      if (info.image !== analysis.engine.image || info.version !== analysis.engine.version || (analysis.engine.enrichmentDigest ? info.enrichmentDigest !== analysis.engine.enrichmentDigest : info.scriptsDigest !== analysis.engine.scriptsDigest)) throw P.error("Retained CPG requires its original compatible engine/enrichment bundle; select a compatible worker or reparse", "DT_SEMANTIC_ENGINE_MISMATCH", 409);
+      const cacheFile = path3.join(base(), "queries", `${P.digest([analysis.id, info.queryDigest || info.scriptsDigest, query2])}.json`), cached = readJson(cacheFile);
+      if (cached && A.visible(cached.owner)) {
+        lifecycle.to("reused");
+        return { records: cached.records, ms: 0, reused: true, ...offline ? { offline: true } : {} };
+      }
+      if (offline) throw P.error("Semantic worker is unavailable and this exact deep query is not cached", "DT_SEMANTIC_UNAVAILABLE", 503);
+      const id = `${P.digest([analysis.id, query2])}-${crypto.randomBytes(16).toString("hex")}`, start = Date.now();
+      const release = E.resource(() => cancelRemote(id));
+      try {
+        lifecycle.to("submitting");
+        await json("/v1/queries", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, analysisId: analysis.id, request: query2 }) });
+        lifecycle.to("waiting");
+        const remote = await waitRemote(id);
+        lifecycle.to("reading");
+        const response = await request(`/v1/jobs/${id}/result`), records = [];
+        for await (const line of P.lines(response.body, { maxBytes: 4 * 1048576, maxLineBytes: 512 * 1024, signal: E.signal() })) {
+          if (records.length >= 1e3) throw P.error("Deep query record budget exceeded", "DT_SEMANTIC_LIMIT", 413);
+          records.push(JSON.parse(line));
+        }
+        const result = { timings: remote.timings, jvm: remote.jvm, records: records.map((record) => ({ ...record, queryBundle: info.queryDigest || info.scriptsDigest })), ms: Date.now() - start };
+        lifecycle.to("saving");
+        writeJson(cacheFile, { owner: A.owner(), records: result.records });
+        lifecycle.to("ready");
+        return result;
+      } catch (e) {
+        lifecycle.to("compensating");
+        try {
+          await cancelRemote(id);
+          lifecycle.to("failed");
+        } catch (cleanup) {
+          lifecycle.to("cleanup-failed");
+          if (cleanup.statusCode !== 404) e.message += `; cleanup outcome unknown: ${cleanup.message}`;
+        }
+        throw e;
+      } finally {
+        release();
+      }
+    }
+    async function query(args = {}) {
+      const J = require_jobs();
+      if (args.job) {
+        const job2 = J.find(args.job);
+        if (!job2 || !String(job2.key).startsWith("semantic:query:")) throw P.error("Semantic query job is not available", "DT_NOT_FOUND", 404);
+        return waitJob(job2, args.waitMs);
+      }
+      if (args.operation === "trace" && !args.analysis && !args.analyses?.length) return { protocol: P.VERSION, operation: "trace", ready: false, analyses: [], gaps: [{ kind: "missing-selection", message: "Select one exact analysis, or two analyses ordered before, after. List retained snapshots using semantic_index with versions:true." }] };
+      const analyses = resolve2(args);
+      if (!analyses.length) return { protocol: P.VERSION, ready: false, analyses: [], nodes: [], paths: [], gaps: [{ kind: "semantic-index-missing", message: "Run semantic_index for the selected exact source revisions" }], coverage: { complete: false }, backend: "native-search-available" };
+      const operation = args.operation || "symbols";
+      if (operation === "trace") require_semantic_path_trace().validate(args, analyses);
+      if (operation === "compare" && args.mode === "dataflow") require_semantic_compare().validate(args, analyses);
+      if (!["slice", "paths", "assertions", "flowmap", "trace"].includes(operation) && !(operation === "compare" && args.mode === "dataflow")) return require_semantic_query().query({ ...args, operation }, analyses, { runQuery });
+      const job = J.start(`semantic:query:${P.digest([analyses.map((a) => a.id), args])}`, `semantic ${operation}`, () => require_semantic_query().query({ ...args, operation }, analyses, { runQuery }));
+      return waitJob(job, args.waitMs);
+    }
+    function compositeSource(snapshots) {
+      const counts = /* @__PURE__ */ new Map();
+      for (const s of snapshots) counts.set(s.repoName, (counts.get(s.repoName) || 0) + 1);
+      const sources = snapshots.map((s) => ({ repo: s.repoName, sha: s.sha, sourceDigest: s.sourceDigest, revisionKey: s.key, prefix: `repos/${P.digest(counts.get(s.repoName) === 1 ? s.repoName : s.key).slice(0, 16)}`, root: s.root }));
+      const list2 = snapshots.flatMap((s, i) => s.list.map((f) => ({ path: `${sources[i].prefix}/${f.path}`, sourcePath: path3.join(s.root, f.path) }))).sort((a, b) => a.path.localeCompare(b.path));
+      const hash = crypto.createHash("sha256");
+      for (const f of list2) hash.update(f.path).update("\0").update(fs3.readFileSync(f.sourcePath)).update("\0");
+      return { ...snapshots[0], sources, list: list2, sourceDigest: hash.digest("hex") };
+    }
+    module2.exports = { capabilities, list, load, resolve: resolve2, index, query, runQuery, inputs, base, request, waitJob, compositeSource };
+  }
+});
+
+// lib/semantic-observations.js
+var require_semantic_observations = __commonJS({
+  "lib/semantic-observations.js"(exports2, module2) {
+    var fs3 = require("node:fs");
+    var path3 = require("node:path");
+    var crypto = require("node:crypto");
+    var { isDeepStrictEqual: equal } = require("node:util");
+    var A = require_access();
+    var R = require_redact();
+    var enabled = () => process.env.DT_SEMANTIC_VALUES === "1";
+    function digest(dir) {
+      if (!enabled()) return;
+      const h = crypto.createHash("sha256");
+      for (const f of require_codeindex().walk(dir)) h.update(f.path).update("\0").update(fs3.readFileSync(path3.join(dir, f.path))).update("\0");
+      return h.digest("hex");
+    }
+    function decode(s, bytes) {
+      if (typeof s !== "string") return s;
+      if (bytes) {
+        const buf = Buffer.from(s, "base64");
+        try {
+          s = new TextDecoder("utf-8", { fatal: true }).decode(buf);
+          if (/[\x00-\x08]/.test(s)) throw Error();
+        } catch {
+          return "[binary " + buf.length + " bytes]";
+        }
+      }
+      if (/^\s*[\[{]/.test(s)) try {
+        return JSON.parse(s);
+      } catch {
+      }
+      return s;
+    }
+    function event(key, v) {
+      if (!v) return {};
+      if (key.startsWith("kafka ")) return { key: decode(v.key, true), value: decode(v.value, true) };
+      if (key.startsWith("http ")) return { method: v.method, path: v.path, body: decode(v.body) };
+      return v;
+    }
+    function delta(left, right, required) {
+      const events = [];
+      let total = 0, limited = false;
+      for (const replay of [left, right]) if (!replay.nonce || replay.report.nonce !== replay.nonce || replay.report.version !== 1) return;
+      const cases = left.report.cases.length;
+      if (!cases || cases !== right.report.cases.length) return;
+      for (let i = 0; i < cases; i++) {
+        const a = left.report.cases[i], b = right.report.cases[i];
+        if (!a.id || a.id !== b.id || ![a, b].every((c) => Number.isSafeInteger(c.quietMs) && c.quietMs >= 500 && c.action && Object.hasOwn(c.action, "input")) || !equal(a.action.input, b.action.input) || a.action.method !== b.action.method) return;
+        for (const key of /* @__PURE__ */ new Set([...required, ...Object.keys(a.effects), ...Object.keys(b.effects)])) {
+          const x = a.effects[key], y = b.effects[key];
+          if (!Array.isArray(x) || !Array.isArray(y) || ![...x, ...y].every((v) => require_behavior_proof().concrete(key, v))) return;
+          for (let j = 0; j < Math.max(x.length, y.length); j++) {
+            if (equal(x[j], y[j])) continue;
+            total++;
+            if (events.length >= 50) {
+              limited = true;
+              continue;
+            }
+            events.push({ id: a.id, key, index: j + 1, beforeCount: x.length, afterCount: y.length, before: event(key, x[j]), after: event(key, y[j]) });
+          }
+        }
+      }
+      const clean = R.clean(events);
+      function flatten(value) {
+        const out2 = /* @__PURE__ */ Object.create(null);
+        let count = 0;
+        function visit(v, k) {
+          if (count >= 80) {
+            limited = true;
+            return;
+          }
+          if (v && typeof v === "object" && Object.keys(v).length) {
+            for (const [name, item] of Object.entries(v)) visit(item, k + "/" + name.replaceAll("~", "~0").replaceAll("/", "~1"));
+          } else if (k) {
+            const text = JSON.stringify(v);
+            if (text.length > 512) limited = true;
+            out2[k] = text.length > 512 ? text.slice(0, 512) + "\u2026" : text;
+            count++;
+          }
+        }
+        visit(value, "");
+        return out2;
+      }
+      for (const e of clean) {
+        e.before = flatten(e.before);
+        e.after = flatten(e.after);
+      }
+      return { events: clean, total, cases, limited };
+    }
+    var file = (workspace, revisionSet) => path3.join(require_semantic_code().base(), "observations", require_semantic_protocol().digest([workspace, revisionSet]) + ".json");
+    function save(workspace, session, left, right) {
+      const a = session.base.analysis;
+      if (!enabled() || !a.revisionSet || !a.libraryGraphComplete || a.sourceDigest !== right.digest || !left.digest) return;
+      const data = delta(left, right, session.base.required);
+      if (!data) return;
+      const dest = file(workspace, a.revisionSet);
+      fs3.mkdirSync(path3.dirname(dest), { recursive: true, mode: 448 });
+      const tmp = dest + "." + crypto.randomUUID();
+      fs3.writeFileSync(tmp, JSON.stringify({ owner: A.owner(), head: session.candidate.head, before: left.digest, after: right.digest, data }), { mode: 384, flag: "wx" });
+      fs3.renameSync(tmp, dest);
+    }
+    function load([before, after], [old, now]) {
+      if (!enabled() || !now?.workspace || old.workspace || old.warnings?.length || now.warnings?.length) return;
+      A.checkTool("test_run");
+      A.checkTool("workspace_read");
+      const r = require_util2().readJson(file(now.workspace, now.revisionSet));
+      const sources = (a) => a.sources?.length ? a.sources : [a];
+      const libs = (a) => sources(a).slice(1).map((s) => JSON.stringify([s.repo, s.sha, s.sourceDigest])).sort();
+      if (r && A.visible(r.owner) && before.repo === after.repo && before.sha === r.head && after.sha === r.head && sources(before)[0].sourceDigest === r.before && sources(after)[0].sourceDigest === r.after && equal(libs(before), libs(after))) return r.data;
+    }
+    module2.exports = { enabled, digest, delta, save, load };
+  }
+});
+
 // lib/probe-fixtures.js
 var require_probe_fixtures = __commonJS({
   "lib/probe-fixtures.js"(exports2, module2) {
@@ -64561,7 +66378,7 @@ var require_automatic_behavior = __commonJS({
       }
       return result;
     }
-    async function run(session, { cfg, root, env, executionTarget, coverage, log }) {
+    async function run(session, { workspace, cfg, root, env, executionTarget, coverage, log }) {
       const { input, ddl } = session.auto;
       if (executionTarget.metadata.kind !== "local") fail("Generated probes require a local scratch target");
       const TR = require_testrun(), db = require_testdb();
@@ -64572,6 +66389,7 @@ var require_automatic_behavior = __commonJS({
         const dir = path3.join(tmp, label);
         log("Automatic effects: build " + label + " in a private snapshot");
         await checkout(root, dir, revision);
+        const digest = require_semantic_observations().digest(dir);
         const { cmd, p } = install(dir, input, cfg);
         const schema = [...ddl], seeds = [];
         if (!input.application && session.auto.fixtures.length) {
@@ -64618,7 +66436,7 @@ var require_automatic_behavior = __commonJS({
           if (!stat.isFile() || stat.size > 4194304) fail("Invalid probe report");
           const report = JSON.parse(fs3.readFileSync(file, "utf8"));
           if (report.nonce !== nonce || report.cases?.length !== input.entries.length * 2) fail("Incomplete " + label + " observations");
-          return { nonce, report, ms: test.ms, timings: { prepareMs: Math.round(prepared - start), buildAndTestMs: Math.round(performance.now() - prepared), cases: report.timings } };
+          return { nonce, report, digest, ms: test.ms, timings: { prepareMs: Math.round(prepared - start), buildAndTestMs: Math.round(performance.now() - prepared), cases: report.timings } };
         } finally {
           const drops = await Promise.allSettled(databases.map((d) => db.drop(d.database)));
           const failed = drops.find((d) => d.status === "rejected");
@@ -64629,8 +66447,18 @@ var require_automatic_behavior = __commonJS({
         const { verify } = require_behavior_proof();
         const baseline = await replay("HEAD", session.candidate.head);
         const expected = { version: 1, quietMs: 500, cases: baseline.report.cases };
-        verify(expected, input.required, baseline.nonce, baseline.report);
+        const diagnostics = require_semantic_observations();
+        const capture = workspace && diagnostics.enabled() && session.base.analysis.revisionSet;
+        if (!capture) verify(expected, input.required, baseline.nonce, baseline.report);
         const current = await replay("candidate", session.candidate.tree);
+        if (capture) {
+          try {
+            diagnostics.save(workspace, session, baseline, current);
+          } catch {
+            log("Could not retain comparison diagnostics");
+          }
+          verify(expected, input.required, baseline.nonce, baseline.report);
+        }
         const checked = verify(expected, input.required, current.nonce, current.report);
         return {
           ...checked,
@@ -65086,7 +66914,7 @@ ${e.message}`, ms: Date.now() - started });
         }
         if (observation?.auto && r.code === 0) {
           try {
-            const proof2 = await require_automatic_behavior().run(observation, { cfg, root, env, executionTarget, coverage: coverageSession, log });
+            const proof2 = await require_automatic_behavior().run(observation, { workspace: id, cfg, root, env, executionTarget, coverage: coverageSession, log });
             if (W.reindex(id).sourceDigest !== observation.base.analysis.sourceDigest) throw Error("Source changed during automatic replay");
             observation.proof = { ...observation.base, ...proof2 };
             cases.push({ class: "dtprobe.DtBehaviorTest", name: "replay", status: "passed", ms: proof2.ms });
@@ -67375,1550 +69203,6 @@ var require_scenario_package = __commonJS({
   }
 });
 
-// lib/semantic-protocol.js
-var require_semantic_protocol = __commonJS({
-  "lib/semantic-protocol.js"(exports2, module2) {
-    var crypto = require("node:crypto");
-    var VERSION3 = "dt.semantic/v1";
-    var digest = (value) => crypto.createHash("sha256").update(typeof value === "string" || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest("hex");
-    var ID = /^[a-f0-9]{32,64}-[a-f0-9]{16,32}$/;
-    var error = (message, code = "DT_SEMANTIC_INVALID", statusCode = 400) => Object.assign(new Error(message), { code, statusCode });
-    function integer(value, fallback, min, max) {
-      const n = value == null || value === "" ? fallback : Number(value);
-      if (!Number.isSafeInteger(n) || n < min || n > max) throw error(`Expected an integer in ${min}..${max}`);
-      return n;
-    }
-    function relative(value) {
-      if (typeof value !== "string" || !value || value.length > 1e3 || /[\\\x00-\x1f]/.test(value) || value.startsWith("/") || value.split("/").some((p) => !p || p === "." || p === "..") || /^[A-Za-z]:/.test(value)) throw error("Source path must be a relative file path");
-      return value;
-    }
-    async function* lines(stream, { maxBytes = 512 * 1048576, maxLineBytes = 3 * 1048576, signal } = {}) {
-      const decoder = new TextDecoder("utf-8", { fatal: true });
-      let pending = "", bytes = 0;
-      for await (const chunk of stream) {
-        signal?.throwIfAborted();
-        bytes += chunk.length;
-        if (bytes > maxBytes) throw error("Semantic stream exceeds its byte budget", "DT_SEMANTIC_LIMIT", 413);
-        pending += decoder.decode(chunk, { stream: true });
-        let index;
-        while ((index = pending.indexOf("\n")) >= 0) {
-          const line = pending.slice(0, index);
-          pending = pending.slice(index + 1);
-          if (Buffer.byteLength(line) > maxLineBytes) throw error("Semantic record exceeds its byte budget", "DT_SEMANTIC_LIMIT", 413);
-          if (line.trim()) yield line;
-        }
-        if (Buffer.byteLength(pending) > maxLineBytes) throw error("Semantic record exceeds its byte budget", "DT_SEMANTIC_LIMIT", 413);
-      }
-      pending += decoder.decode();
-      if (pending.trim()) {
-        if (Buffer.byteLength(pending) > maxLineBytes) throw error("Semantic record exceeds its byte budget", "DT_SEMANTIC_LIMIT", 413);
-        yield pending;
-      }
-    }
-    module2.exports = { VERSION: VERSION3, ID, digest, integer, relative, lines, error };
-  }
-});
-
-// lib/semantic-repository.js
-var require_semantic_repository = __commonJS({
-  "lib/semantic-repository.js"(exports2, module2) {
-    var { parseFile, snake } = require_codegraph();
-    var { balanced, annoArgs, sqlRefs, stringLiterals } = require_extract();
-    var spring = /^(?:Jpa|Crud|ListCrud|PagingAndSorting|ListPagingAndSorting|ReactiveCrud|R2dbc)Repository$/;
-    function collect(facts, file, bytes) {
-      if (!file.endsWith(".java")) return;
-      const text = bytes.toString();
-      if (!/Repository\b|@(?:[\w.]+\.)?(?:Entity|Table|Query|NativeQuery)\b/.test(text)) return;
-      const f = parseFile(file, text), lines = f.clean.split("\n");
-      for (const c of f.classes) {
-        const base = { owner: c.id, file, line: c.line };
-        if (c.annos.includes("Table") || c.annos.includes("Entity")) {
-          const prefix = lines.slice(0, c.line).join("\n").split(/\bclass\s+/).slice(0, -1).join("class ").split("}").pop();
-          const annotation = [...prefix.matchAll(/@(?:[\w.]+\.)?Table\s*\(/g)].pop();
-          const args = annotation && annoArgs(balanced(prefix, annotation.index + annotation[0].length - 1)?.inner);
-          const table2 = args?.name?.[0] || args?.value?.[0];
-          if (!annotation && c.annos.includes("Entity")) facts.push({ ...base, entity: c.name, table: snake(c.name), naming: "assumed-snake-case" });
-          if (typeof table2 === "string" && /^[\w$]+$/.test(table2)) facts.push({ ...base, entity: c.name, table: table2, schema: args.schema?.[0] });
-        }
-        if (c.kind !== "interface") continue;
-        const parent = c.ext.find((e) => (spring.test(e) || e === "Repository") && (!f.imports[e] || f.imports[e].startsWith("org.springframework.data.")));
-        const entity = c.superArgs?.[0];
-        const queries = [];
-        for (const m of c.methods) {
-          if (m.body != null || !m.annos.some((a) => ["Query", "NativeQuery", "Procedure", "Modifying"].includes(a))) continue;
-          const decl = lines.slice(m.startLine - 1, m.endLine).join("\n");
-          const match = /@(?:[\w.]+\.)?(NativeQuery|Query)\s*\(/.exec(decl);
-          const inner = match && balanced(decl, match.index + match[0].length - 1)?.inner;
-          const literal = inner && stringLiterals(inner)[0];
-          const query = { name: m.name, start: m.startLine, end: m.endLine };
-          if (literal && /^\s*(?:value\s*=\s*)?$/.test(inner.slice(0, literal.index)) && /^\s*(?:,|$)/.test(inner.slice(literal.end))) {
-            query.sql = literal.value.trim().slice(0, 2e3);
-            query.native = match[1] === "NativeQuery" || /\bnativeQuery\s*=\s*true\b/.test(inner);
-          }
-          queries.push(query);
-        }
-        if (parent || queries.length) facts.push({ ...base, queries, entityType: parent && entity && (f.imports[entity] || entity), pkg: c.pkg });
-      }
-    }
-    function resolver(facts) {
-      const entities = facts.filter((f) => f.entity);
-      const owners = /* @__PURE__ */ new Map();
-      for (const r of facts.filter((f) => f.queries)) {
-        const candidates = entities.filter((e) => e.owner === r.entityType || e.owner === (r.pkg ? r.pkg + "." : "") + r.entityType);
-        owners.set(r.owner, owners.has(r.owner) ? null : { ...r, mapping: candidates.length === 1 ? candidates[0] : null });
-      }
-      return (call, target) => {
-        const owner = target?.owner || call.methodFullName?.split(":")[0].split(".").slice(0, -1).join(".");
-        const r = owners.get(owner);
-        if (!r || target && (!target.abstract || target.file !== r.file)) return [];
-        const named = r.queries.filter((q) => q.name === call.name);
-        const matches = target ? named.filter((q) => target.line >= q.start && target.line <= q.end) : named;
-        const query = matches[0], entity = r.mapping;
-        let refs = [], origin = "spring-data-derived";
-        if (named.length) {
-          if (matches.length !== 1 || !query.sql || !target) return [];
-          origin = query.native ? "native-query" : "declared-query";
-          const sql = query.sql.replace(/\bupdate\s+([\w.]+)\s+(?:as\s+)?\w+\s+set\b/i, "update $1 set");
-          refs = sqlRefs(sql).filter((ref) => ref.access !== "function").flatMap((ref) => {
-            if (!query.native && entity && ref.table === entity.entity.toLowerCase()) return [{ ...ref, table: [entity.schema, entity.table].filter(Boolean).join(".") }];
-            if (!query.native && /\b(?:from|join|update)\s+[A-Z]/.test(sql)) return [];
-            return [ref];
-          });
-        } else if (entity) {
-          const access = /^(save|delete|remove|insert|update)(?:[A-Z]|$)/.test(call.name) ? "write" : /^(find|read|get|query|search|stream|count|exists)(?:[A-Z]|$)/.test(call.name) ? "read" : null;
-          if (access) refs = [{ access, table: [entity.schema, entity.table].filter(Boolean).join(".") }];
-        }
-        return refs.slice(0, 16).map(({ table: table2, access }, index) => {
-          const parts = table2.split(".");
-          return {
-            type: "port",
-            id: "repository:" + call.id + ":" + index,
-            portType: "db-" + access,
-            method: call.caller,
-            call: call.id,
-            file: call.file,
-            line: call.line,
-            boundary: { table: parts.pop(), schema: parts.pop() },
-            repository: { origin, owner, method: call.name, file: r.file, line: query?.start || target?.line || r.line, sql: query?.sql, mapping: query?.native ? void 0 : entity || void 0 }
-          };
-        });
-      };
-    }
-    module2.exports = { collect, resolver };
-  }
-});
-
-// lib/semantic-compare.js
-var require_semantic_compare = __commonJS({
-  "lib/semantic-compare.js"(exports2, module2) {
-    var { digest, error } = require_semantic_protocol();
-    function validate(args, analyses) {
-      if (analyses.length !== 2 || analyses[0].id === analyses[1].id) throw error("Data-flow compare requires exactly two distinct immutable analyses, ordered before then after");
-      if (analyses[0].repo !== analyses[1].repo || analyses[0].language && analyses[1].language && analyses[0].language !== analyses[1].language) throw error("Data-flow compare requires two revisions of the same repository and language");
-      if (!args.from || !args.to) throw error("Data-flow compare requires both from and to selectors");
-      for (const s of [args.from, args.to]) if (s.id || s.sha || s.analysisId) throw error("Use revision-neutral from/to selectors (name, signature, file, parameter or argument); analyses select the two exact revisions");
-    }
-    var identity = (a) => ({ id: a.id, repo: a.repo, sha: a.sha, sourceDigest: a.sourceDigest, revisionKey: a.revisionKey });
-    function comparable(path3) {
-      return digest({ kind: path3.kind, nodes: (path3.nodes || []).map((n) => [n.repo, n.file, n.label, n.code, n.kind, n.name, n.signature, n.boundary]), conditions: (path3.conditions || []).map((c) => [c.expression, c.polarity, c.status]), segments: (path3.segments || []).map((s) => ({ status: s.status, paths: (s.paths || []).map(comparable).sort() })), boundaries: (path3.boundaries || []).map((b) => ({ kind: b.kind, status: b.status, mappings: (b.mappings || []).map((m) => ({ from: m.from, to: m.to, transport: m.transport })) })) });
-    }
-    var evidence = (path3) => path3.kind === "data-flow" || path3.kind === "composed-data-lineage";
-    function status(result) {
-      const failure = result.gaps.some((g) => ["endpoint-not-found", "endpoint-value-unavailable", "deep-query-failed", "deep-query-unavailable", "dataflow-boundary", "local-query-unavailable", "local-query-failed", "local-dataflow-gap"].includes(g.kind));
-      if (failure || result.ambiguity?.length || result.results.some((p) => !evidence(p) || p.proof?.status !== (p.kind === "data-flow" ? "static-dataflow" : "composed-static-lineage"))) return "unavailable";
-      if (result.truncated || result.results.some((p) => p.truncated)) return "bounded";
-      return result.results.length ? result.results.some((p) => p.kind === "composed-data-lineage") ? "composed-static-lineage" : "static-dataflow" : "no-supported-path";
-    }
-    async function compare(args, analyses, query) {
-      validate(args, analyses);
-      const sides = [];
-      for (const a of analyses) {
-        require_execution().check();
-        const { cursor, analysis, analyses: ids, revisionSet, ...request } = args;
-        try {
-          sides.push(await query({ ...request, operation: "paths", mode: "dataflow", limit: 200 }, a));
-        } catch (e) {
-          if (require_execution().signal()?.aborted) throw e;
-          sides.push({ results: [], gaps: [{ kind: "deep-query-failed", analysisId: a.id, detail: e.message }], ambiguity: [], truncated: false, proof: { status: "unavailable", feasibility: "unknown" } });
-        }
-      }
-      const sideStatus = sides.map(status), inconclusive = sideStatus.some((s) => ["unavailable", "bounded"].includes(s));
-      const gapList = sides.flatMap((s, i) => s.gaps.map((g) => ({ ...g, side: i ? "after" : "before", analysisId: g.analysisId || analyses[i].id })));
-      if (sideStatus.includes("no-supported-path")) gapList.push({ kind: "bounded-absence", detail: "No supported path means this bounded static query found none; it is not proof that runtime flow is absent or that the change is safe" });
-      const maps = sides.map((s) => new Map(s.results.filter(evidence).map((p) => [comparable(p), p])));
-      const results = [];
-      let unchanged = 0;
-      for (const key2 of /* @__PURE__ */ new Set([...maps[0].keys(), ...maps[1].keys()])) {
-        const before = maps[0].get(key2), after = maps[1].get(key2);
-        if (before && after) {
-          unchanged++;
-          continue;
-        }
-        results.push({ category: "data-flow", change: inconclusive ? "inconclusive" : before ? "removed" : "added", ...before ? { before } : {}, ...after ? { after } : {} });
-      }
-      if (results.length === 2 && results.filter((r) => r.before).length === 1 && results.filter((r) => r.after).length === 1) {
-        const before = results.find((r) => r.before).before, after = results.find((r) => r.after).after;
-        results.splice(0, 2, { category: "data-flow", change: inconclusive ? "inconclusive" : "changed", before, after });
-      }
-      const key = digest([analyses.map((a) => a.id), sides.map((s) => s.overlayId), args.from, args.to, args.maxPaths, args.maxHops, args.budgetMs]);
-      let offset = 0;
-      if (args.cursor) {
-        let cursor;
-        try {
-          cursor = JSON.parse(Buffer.from(args.cursor, "base64url"));
-        } catch {
-        }
-        if (!cursor || cursor.key !== key || !Number.isInteger(cursor.offset) || cursor.offset < 0) throw error("Cursor belongs to another immutable query");
-        offset = cursor.offset;
-      }
-      const limit = Math.max(1, Math.min(200, args.limit || 30));
-      return {
-        protocol: "dt.semantic/v1",
-        operation: "compare",
-        mode: "dataflow",
-        analyses: analyses.map(identity),
-        comparison: { before: { ...identity(analyses[0]), status: sideStatus[0], paths: maps[0].size, selectedValues: sides[0].selectedValues }, after: { ...identity(analyses[1]), status: sideStatus[1], paths: maps[1].size, selectedValues: sides[1].selectedValues }, from: args.from, to: args.to, unchanged, behaviorVerified: false },
-        results: results.slice(offset, offset + limit),
-        total: results.length,
-        nextCursor: offset + limit < results.length ? Buffer.from(JSON.stringify({ key, offset: offset + limit })).toString("base64url") : null,
-        truncated: sides.some((s) => s.truncated),
-        ambiguity: sides.flatMap((s, i) => (s.ambiguity || []).map((a) => ({ ...a, side: i ? "after" : "before" }))),
-        gaps: gapList,
-        coverage: sides.map((s, i) => ({ side: i ? "after" : "before", analyses: s.coverage })),
-        proof: { kind: "dataflow-comparison", status: inconclusive ? "inconclusive" : "static-comparison", feasibility: "unknown", runtime: "unknown", scope: "Two independent retained CPG queries; paths matched by source expressions, never by generation-local IDs or shifted lines. Static flow membership does not prove value equality: predicates can produce conservative coupling. Confirm behavior with entry-to-exit tests." }
-      };
-    }
-    module2.exports = { compare, validate, comparable };
-  }
-});
-
-// lib/semantic-receiver-lineage.js
-var require_semantic_receiver_lineage = __commonJS({
-  "lib/semantic-receiver-lineage.js"(exports2, module2) {
-    async function compose(result, request, analysis, query) {
-      const context2 = result.pathContext;
-      if (!context2?.receiver || context2.receiverConstraints?.unsafe || !context2.bindings?.length) return;
-      result.receiverLineage = { status: "bounded", receiver: context2.receiver, composed: 0, attempted: 0, attempts: [] };
-      for (const binding of context2.bindings.slice(0, 4)) for (const parameter of binding.parameters.slice(0, 4)) {
-        require_execution().check();
-        if (result.receiverLineage.attempted >= 4) break;
-        result.receiverLineage.attempted++;
-        const requests = [{ from: request.from, to: { ...binding.call, argument: parameter.index } }, { from: { ...binding.target, parameter: parameter.index }, to: binding.target }, { from: binding.call, to: request.to }];
-        const segments = [];
-        for (const endpoints of requests) {
-          const response = await query({ ...request, ...endpoints, operation: "slice", mode: "dataflow", includeContext: false, maxPaths: 2, limit: 200 }, analysis);
-          const paths = (response.results || []).filter((p) => p.kind === "data-flow" && p.proof?.status === "static-dataflow" && !p.truncated);
-          segments.push({ gaps: response.gaps, truncated: response.truncated, ambiguity: response.ambiguity, analysisId: analysis.id, status: paths.length && !response.truncated && !response.ambiguity?.some((a) => a.selector) ? "static-dataflow" : "unresolved", paths, from: endpoints.from, to: endpoints.to });
-        }
-        result.receiverLineage.attempts.push({ binding, segments: segments.map((s) => ({ status: s.status, paths: s.paths.length, from: s.from, to: s.to, truncated: s.truncated, ambiguity: s.ambiguity, gaps: s.gaps })) });
-        if (!segments.every((s) => s.status === "static-dataflow")) {
-          result.gaps.push({ kind: "receiver-local-lineage-gap", detail: "At least one exact local value segment is unavailable; no receiver-bound lineage was fabricated" });
-          continue;
-        }
-        const nodes = segments.flatMap((s) => s.paths[0].nodes), path3 = { kind: "composed-data-lineage", nodes, segments, boundaries: [{ kind: "declared-receiver-call", status: "declared", receiver: binding.receiver, call: binding.call, target: binding.target, mappings: [{ from: "argument:" + parameter.index, to: "parameter:" + parameter.index }] }, { kind: "return-binding", status: "declared", mappings: [{ from: "callee:return", to: "call:result" }] }], conditions: [], proof: { status: "composed-static-lineage", feasibility: "unknown", runtime: "unknown", fieldMappings: "declared", receiver: binding.receiver, note: "Three independently checked local CPG slices joined through a retained positional call/return binding under an explicitly declared receiver. This is not one Joern path or verified Spring dispatch." } };
-        result.results.push(path3);
-        result.receiverLineage.composed++;
-      }
-      if (result.receiverLineage.composed) result.proof = { kind: "composed-data-lineage", status: "composed-static-lineage", feasibility: "unknown", runtime: "unknown", receiver: context2.receiver };
-      result.total = result.results.length;
-      result.receiverLineage.status = result.receiverLineage.composed ? "composed-static-lineage" : "unavailable";
-    }
-    module2.exports = { compose };
-  }
-});
-
-// lib/semantic-path-context.js
-var require_semantic_path_context = __commonJS({
-  "lib/semantic-path-context.js"(exports2, module2) {
-    var { digest } = require_semantic_protocol();
-    var caches = /* @__PURE__ */ new WeakMap();
-    var cache = (a) => {
-      if (!caches.has(a)) caches.set(a, { hierarchies: /* @__PURE__ */ new Map() });
-      return caches.get(a);
-    };
-    var records = (a, type, method, limit = 401) => a.db.prepare("select raw from records where type=?" + (method === void 0 ? "" : " and method=?") + " order by file,line,id limit ?").all(...method === void 0 ? [type, limit] : [type, String(method), limit]).map((r) => JSON.parse(r.raw));
-    function origin(a, r) {
-      const s = (a.sources || a.manifest?.sources || []).filter((s2) => s2.prefix && r.file?.startsWith(s2.prefix + "/")).sort((x, y) => y.prefix.length - x.prefix.length)[0];
-      return { ...r, analysisId: a.id, repo: s?.repo || r.repo || a.repo, sha: s?.sha || r.sha || a.sha, file: s ? r.file.slice(s.prefix.length + 1) : r.file, locator: { analysisId: a.id, generation: a.id, nodeId: String(r.id) } };
-    }
-    function hierarchy(a, receiver) {
-      const cached = cache(a);
-      if (cached.hierarchies.has(receiver)) return cached.hierarchies.get(receiver);
-      const all = cached.types || (cached.types = records(a, "type", void 0, 10001)), byName = /* @__PURE__ */ new Map();
-      for (const t of all) {
-        if (!byName.has(t.fullName)) byName.set(t.fullName, []);
-        byName.get(t.fullName).push(t);
-      }
-      const levels = [], queue = [{ name: receiver, depth: 0 }], seen = /* @__PURE__ */ new Set();
-      let incomplete = all.length > 1e4;
-      while (queue.length && levels.length < 100) {
-        const t = queue.shift();
-        if (seen.has(t.name)) continue;
-        seen.add(t.name);
-        const matches = byName.get(t.name) || [];
-        if (matches.length !== 1) {
-          if (t.name !== "java.lang.Object") incomplete = true;
-          levels.push({ ...t, missing: !matches.length, ambiguous: matches.length > 1 });
-          continue;
-        }
-        const row = matches[0];
-        levels.push({ ...t, type: origin(a, row) });
-        for (const name of row.inherits || []) if (name !== "java.lang.Object") {
-          if (t.depth < 16) queue.push({ name, depth: t.depth + 1 });
-          else incomplete = true;
-        }
-      }
-      const result = { levels, incomplete: incomplete || queue.length > 0 };
-      if (cached.hierarchies.size < 200) cached.hierarchies.set(receiver, result);
-      return result;
-    }
-    function inherited(graph, selector) {
-      const out2 = [];
-      for (const a of graph.byAnalysis.values()) {
-        if (selector.analysisId && selector.analysisId !== a.id) continue;
-        const h = hierarchy(a, selector.receiver), root = h.levels.find((l) => l.depth === 0);
-        if (!root?.type || root.ambiguous) continue;
-        if (selector.repo && selector.repo !== root.type.repo) continue;
-        const { receiver, repo, sha, ...methodSelector } = selector;
-        if (sha && root.type.sha !== sha) continue;
-        const methods = graph.selectSymbols(a, methodSelector, 201), nearest = /* @__PURE__ */ new Map();
-        if (methods.length > 200) graph.gaps.push({ kind: "inheritance-selector-budget", detail: "More than 200 matching methods; narrow the method signature to avoid incomplete inherited selection", receiver });
-        for (const m of methods) {
-          const level = h.levels.find((l) => l.name === m.owner);
-          if (!level) continue;
-          const key = m.methodSignature || m.signature, previous = nearest.get(key);
-          if (!previous || level.depth < previous.depth) nearest.set(key, { depth: level.depth, methods: [m] });
-          else if (level.depth === previous.depth) previous.methods.push(m);
-        }
-        for (const v of nearest.values()) for (const m of v.methods) out2.push({ ...m, receiverBinding: { receiver, declaredOwner: m.owner, depth: v.depth, ancestry: h.levels.map((l) => ({ name: l.name, depth: l.depth, ...l.type ? { repo: l.type.repo, sha: l.type.sha, file: l.type.file } : { missing: l.missing, ambiguous: l.ambiguous } })), status: "retained-type-inheritance", runtime: "unknown" } });
-        if (h.incomplete) graph.gaps.push({ kind: "inheritance-gap", detail: "The receiver hierarchy is incomplete; index the exact internal-library closure with composite:true", receiver });
-      }
-      if (!out2.length) graph.gaps.push({ kind: "inherited-entry-missing", receiver: selector.receiver, detail: "No exact inherited method bound to this receiver. Retain the exact service/library closure and reindex with composite:true." });
-      return out2;
-    }
-    function collect(graph, args, from, to) {
-      const methods = [], facts = [], gaps = [], queue = [], seen = /* @__PURE__ */ new Set(), excludedMethods = /* @__PURE__ */ new Set();
-      let truncated = false;
-      const push = (a, m, depth, via) => {
-        if (m) queue.push({ a, m, depth, via });
-      };
-      for (const n of from) {
-        const a = graph.byAnalysis.get(n.analysisId);
-        if (!a) continue;
-        if (n.kind === "method") push(a, n, 0, "selected entry");
-        else if (n.kind === "call") {
-          const row = a.db.prepare("select method from records where type='call' and id=?").get(n.locator.nodeId);
-          push(a, graph.local(a, row?.method), 0, "source call owner");
-        } else for (const id of n.handlerCandidates || []) push(a, graph.nodes.get(id), 0, "entry port");
-      }
-      if (args.from?.kind === "line") for (const a of graph.byAnalysis.values()) {
-        const matched = graph.selectSymbols(a, args.from, 201);
-        if (matched.length === 1) push(a, matched[0], 0, "line owner");
-        else gaps.push({ kind: "context-line-owner", detail: "The line owner is missing or ambiguous; no method context was guessed" });
-      }
-      const deadline = Date.now() + Math.min(1e4, args.budgetMs || 5e3), receiver = args.from?.receiver || from.find((n) => n.receiverBinding)?.receiverBinding.receiver;
-      while (queue.length && methods.length < 40 && Date.now() < deadline) {
-        const { a, m, depth, via } = queue.shift(), key = a.id + ":" + m.locator.nodeId;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const meta = JSON.parse(a.db.prepare("select value from metadata where key='coverage'").get().value);
-        if (!meta.meta?.capabilities?.pathContext) {
-          gaps.push({ kind: "context-projection-missing", analysisId: a.id, detail: "This retained projection predates path-context facts; reindex to collect lambda bodies, transformations and inheritance" });
-          continue;
-        }
-        methods.push({ ...m, via, depth });
-        const append = (r) => {
-          if (facts.length >= 600) {
-            truncated = true;
-            return;
-          }
-          facts.push({ ...origin(a, r), owner: m.signature, method: m.id, contextVia: via, applicability: "reachable-method source context; applicability to a selected value/CFG path is unproven" });
-        };
-        const batches = ["guard", "fact", "call"].map((type) => records(a, type, m.locator.nodeId));
-        truncated ||= batches.some((rows) => rows.length > 400);
-        const local = batches.flatMap((rows) => rows.slice(0, 400)), callbackRoles = /* @__PURE__ */ new Map();
-        for (const r of local) if (r.kind === "pipeline-stage") for (const signature of r.lambdaTargets || []) {
-          if (!callbackRoles.has(signature)) callbackRoles.set(signature, /* @__PURE__ */ new Set());
-          callbackRoles.get(signature).add(`${r.name} callback`);
-        }
-        for (const r of local) {
-          append({ ...r, expression: r.expression || r.code, kind: r.type === "call" ? "call-site" : r.kind === "return" && via === "filter callback" ? "stream-filter-predicate" : r.kind === "return" && m.returnType === "boolean" ? "predicate-return" : r.kind === "return" && /^(map|flatMap)/.test(via) ? "stream-mapping" : r.type === "guard" ? ["FOR", "WHILE", "DO"].includes(r.kind) ? "loop" : r.kind === "IF" ? "conditional" : r.kind : r.kind, status: "source-context", ...r.kind === "return" && (via === "filter callback" || m.returnType === "boolean") ? { predicate: (r.expression || "").replace(/^return\s+|;$/g, ""), outcome: "unknown", assumption: via === "filter callback" ? "Callback predicate source; stream invocation and element acceptance are not proven" : "Helper predicate source; callsite outcome, dominance and feasibility remain unproven" } : {}, ...r.type === "guard" && ["FOR", "WHILE", "DO"].includes(r.kind) ? { iterations: "unknown", assumption: "Loop iterations and exit conditions are not unrolled or proven" } : {}, ...r.kind === "pipeline-stage" ? { stage: r.name, assumption: r.javaStream ? "Stream execution requires a terminal operation; callback invocation, order, exceptions and cardinality are unverified" : "Name-based pipeline candidate; Java stream identity and callback execution remain unverified" } : {} });
-          if (r.lambdaTargetsTruncated) truncated = true;
-          for (const signature of r.lambdaTargets || []) {
-            const targets = graph.selectSymbols(a, { signature }, 21);
-            if (targets.length === 1 && depth < 12) push(a, targets[0], depth + 1, callbackRoles.get(signature)?.size === 1 ? [...callbackRoles.get(signature)][0] : "lambda/method reference");
-            else gaps.push({ kind: "callback-unresolved", detail: "Callback target is missing, ambiguous or outside the depth budget", signature });
-          }
-        }
-        graph.loadCalls(m);
-        for (const edge of graph.adjacency.get(m.id) || []) {
-          let target = graph.nodes.get(edge.to);
-          if (target?.kind !== "method") continue;
-          let targets = [target];
-          if (target.abstract) {
-            const siblings = (graph.adjacency.get(m.id) || []).filter((e) => e.kind === "virtual-dispatch" && e.evidence?.nodeId === edge.evidence?.nodeId);
-            targets = siblings.map((e) => graph.nodes.get(e.to)).filter(Boolean);
-            if (!targets.length && !a.capabilities?.callbackBindings) {
-              const chain = receiver ? hierarchy(a, receiver) : null;
-              const h = chain?.levels.some((l) => l.name === target.owner) ? chain : null;
-              const symbols = cache(a).symbols || (cache(a).symbols = records(a, "symbol", void 0, 10001));
-              truncated ||= symbols.length > 1e4;
-              for (const row of symbols) {
-                if (row.name !== target.name || row.abstract || row.signature !== target.methodSignature) continue;
-                if (!hierarchy(a, row.owner).levels.some((l) => l.name === target.owner)) continue;
-                if (h && !h.levels.some((l) => l.name === row.owner)) {
-                  excludedMethods.add(String(row.id));
-                  continue;
-                }
-                targets.push(graph.symbol(a, row));
-              }
-            }
-            append({ id: String(edge.evidence?.nodeId || edge.id), type: "fact", kind: "dispatch", expression: target.signature, repo: edge.evidence?.repo, sha: edge.evidence?.sha, receiver: receiver || null, candidates: targets.map((n) => ({ signature: n.signature, repo: n.repo, file: n.file, line: n.line })), status: "candidate-dispatch", file: edge.evidence?.file, line: edge.evidence?.line });
-            gaps.push({ kind: "dispatch-runtime-unknown", detail: "Spring bean selection, proxies and runtime dispatch remain unverified" });
-          }
-          for (const n of targets) if (depth < 12) push(graph.byAnalysis.get(n.analysisId), n, depth + 1, target.abstract ? "candidate virtual dispatch" : edge.kind);
-          else {
-            truncated = true;
-            gaps.push({ kind: "context-depth-budget", detail: "Reachable body is outside the context depth budget" });
-          }
-        }
-      }
-      truncated ||= queue.length > 0 || Date.now() >= deadline;
-      if (truncated) gaps.push({ kind: "context-budget", detail: "Context is bounded to 40 bodies, 600 facts and depth 12; additional reachable facts remain unexamined" });
-      const constraints = graph.receiverConstraints();
-      const bindings = receiver ? constraints.dispatch.flatMap((d) => {
-        const selected = [];
-        for (const a of graph.byAnalysis.values()) {
-          const row = a.db.prepare("select raw from records where type='call' and id=?").get(d.callId);
-          if (!row) continue;
-          const call = origin(a, JSON.parse(row.raw));
-          for (const id of d.targets) {
-            const target = graph.local(a, id);
-            if (!target || target.abstract) continue;
-            selected.push({ call: { kind: "call", repo: call.repo, name: call.name, file: call.file, line: call.line, column: call.column }, target: { kind: "method", signature: target.signature, repo: target.repo }, parameters: target.parameters.filter((p) => p.index > 0).map((p) => ({ index: p.index, name: p.name })), receiver, status: "declared-receiver-positional-binding" });
-          }
-        }
-        return selected;
-      }).slice(0, 4) : [];
-      const unique = [...new Map(facts.map((f) => [digest([f.analysisId, f.kind, f.id, f.owner, f.expression]), f])).values()];
-      return { protocol: "dt.path-context/v1", status: !methods.length ? "unavailable" : truncated ? "bounded" : "collected", methods, facts: unique, gaps, truncated, receiver: receiver || null, complete: !truncated && !gaps.length, bindings, receiverConstraints: receiver ? { ...constraints, status: "declared-receiver-filter", meaning: "Selected receiver narrows retained implicit-this call targets; it does not prove Spring bean wiring" } : null, scope: "Bounded reachable source bodies, including callbacks and candidate dispatch. These facts do not prove invocation, dominance, loop counts, stream execution or path feasibility." };
-    }
-    function compare(before, after) {
-      const projection = (c) => {
-        const result = /* @__PURE__ */ new Map();
-        for (const m of c?.methods || []) result.set("body:" + JSON.stringify([m.repo, m.file, m.signature]), { kind: "body", repo: m.repo, file: m.file, signature: m.signature, line: m.line, bodyDigest: m.bodyDigest });
-        for (const f of c?.facts || []) {
-          const key = JSON.stringify([f.repo, f.file, f.owner, f.kind]);
-          if (!result.has(key)) result.set(key, []);
-          result.get(key).push(f);
-        }
-        return result;
-      }, maps = [projection(before), projection(after)], changes = [];
-      const normalized = (v) => Array.isArray(v) ? v.map(({ expression, kind, name, lambdaTargets, candidates, javaStream, textTruncated }) => ({ expression, kind, name, lambdaTargets, candidates: candidates?.map(({ signature, repo }) => ({ signature, repo })), javaStream, textTruncated })) : v && { bodyDigest: v.bodyDigest };
-      for (const key of /* @__PURE__ */ new Set([...maps[0].keys(), ...maps[1].keys()])) {
-        const a = maps[0].get(key), b = maps[1].get(key);
-        if (JSON.stringify(normalized(a)) !== JSON.stringify(normalized(b))) changes.push({ change: !a ? "added" : !b ? "removed" : "changed", before: a, after: b });
-      }
-      return changes;
-    }
-    module2.exports = { inherited, collect, compare, hierarchy };
-  }
-});
-
-// lib/semantic-response.js
-var require_semantic_response = __commonJS({
-  "lib/semantic-response.js"(exports2, module2) {
-    var pick = (value, keys) => Object.fromEntries(keys.filter((k) => value?.[k] !== void 0).map((k) => [k, value[k]]));
-    function compact(value, budget = 16384) {
-      const out2 = { ...value, format: "compact", detail: "Full evidence is retained at view. Use all:true for full retained JSON, or narrow the query; source limits still apply.", omitted: {} };
-      for (const key of ["gaps", "dependencies", "ambiguity"]) if (Array.isArray(out2[key])) out2[key] = out2[key].slice();
-      const shortCode = (node) => {
-        const n = pick(node, ["name", "signature", "file", "line", "label", "code", "inCondition", "repo", "sha"]);
-        if (typeof n.code === "string" && n.code.length > 400) {
-          n.code = n.code.slice(0, 400);
-          n.codeTruncated = true;
-          out2.previewTruncated = true;
-        }
-        return n;
-      };
-      const path3 = (item) => {
-        const p = pick(item, ["kind", "analysisId", "side", "layer", "assumptionEvaluation", "proof", "truncated", "caveats", "conditions", "gaps", "boundaries"]);
-        for (const key of ["conditions", "gaps", "boundaries"]) if (Array.isArray(p[key])) p[key] = p[key].slice();
-        if (item.nodes) p.nodes = item.nodes.map(shortCode);
-        if (item.edges) p.edges = item.edges.map((e) => pick(e, ["kind", "certainty", "nature"]));
-        if (item.segments) p.segments = item.segments.map((s) => ({ ...pick(s, ["id", "analysisId", "status", "from", "to", "ms"]), paths: (s.paths || []).map(path3) }));
-        return p;
-      };
-      if (out2.analyses) out2.analyses = out2.analyses.map((a) => pick(a, ["id", "repo", "sha", "ref", "revisionKey", "sourceDigest", "workspace", "state", "language", "sources", "coverage", "reused", "jvm", "incremental", "timings"]));
-      if (out2.coverage) out2.coverage = out2.coverage.map ? out2.coverage.map((c) => ({ ...pick(c, ["analysisId", "side"]), ...c.summary ? { counts: c.summary.counts, truncated: c.summary.truncated, gaps: c.summary.gaps } : { analyses: c.analyses?.map((a) => ({ analysisId: a.analysisId, truncated: a.summary?.truncated, gaps: a.summary?.gaps })) } })) : out2.coverage;
-      if (out2.results) out2.results = out2.results.map((r) => {
-        if (r.nodes || r.segments) return path3(r);
-        if (r.category === "data-flow") return { category: r.category, change: r.change, ...r.before ? { before: path3(r.before) } : {}, ...r.after ? { after: path3(r.after) } : {} };
-        if (r.parameters) return { ...pick(r, ["id", "kind", "name", "signature", "file", "line", "repo", "sha", "analysisId"]), parameters: r.parameters.filter((p) => p.index > 0).map((p) => pick(p, ["name", "index", "type"])) };
-        return r;
-      });
-      if (out2.flowMap) {
-        const m = out2.flowMap;
-        const states = new Map(m.nodes.map((n, i) => [n.id, "s" + i])), methods = new Map(m.methods.map((n, i) => [n.id, "m" + i]));
-        out2.flowMap = {
-          ...pick(m, ["protocol", "counts", "complete", "assumptions"]),
-          identity: "Local preview aliases; exact CPG/state identities and source locators are retained at view.",
-          entries: m.entries.map((id) => states.get(id)),
-          methods: m.methods.map((a) => ({ ...pick(a, ["name", "signature", "file", "line", "repo", "sha"]), id: methods.get(a.id), entry: states.get(a.entry), exit: states.get(a.exit) })),
-          nodes: m.nodes.map((n) => ({ ...pick(n, ["kind", "code", "textTruncated", "file", "line", "changes", "arguments", "ports", "exit", "assumptions"]), id: states.get(n.id), method: methods.get(n.method) })),
-          edges: m.edges.map((e) => ({ ...pick(e, ["kind", "polarity", "relation", "bindings", "certainty", "proof"]), from: states.get(e.from), to: states.get(e.to) })),
-          ports: m.ports.map((p2) => pick(p2, ["id", "portType", "boundary", "mappings", "certainty", "evidence"]))
-        };
-        const p = out2.flowMap, cap = (key, max) => {
-          if (p[key].length > max) {
-            out2.omitted["flowMap." + key] = (out2.omitted["flowMap." + key] || 0) + p[key].length - max;
-            p[key] = p[key].slice(0, max);
-            out2.previewTruncated = true;
-          }
-        };
-        const shorten = (text, max) => {
-          if (typeof text !== "string" || text.length <= max) return text;
-          out2.omitted["flowMap.text"] = (out2.omitted["flowMap.text"] || 0) + 1;
-          out2.previewTruncated = true;
-          return text.slice(0, max);
-        };
-        const score = (n) => p.entries.includes(n.id) ? 6 : n.kind === "call" && !n.exit || n.kind === "return" ? 5 : n.kind === "change" ? 4 : n.kind === "decision" ? 3 : 1;
-        p.nodes.sort((a, b) => score(b) - score(a));
-        cap("nodes", Math.min(40, Math.max(4, Math.floor(budget / 500))));
-        const included = new Set(p.nodes.map((n) => n.id)), before = p.edges.length;
-        p.edges = p.edges.filter((e) => included.has(e.from) && included.has(e.to));
-        if (before !== p.edges.length) {
-          out2.omitted["flowMap.edges"] = before - p.edges.length;
-          out2.previewTruncated = true;
-        }
-        p.edges.sort((a, b) => (a.kind === "call" ? 0 : a.kind === "control" ? 1 : 2) - (b.kind === "call" ? 0 : b.kind === "control" ? 1 : 2));
-        cap("edges", Math.min(80, Math.max(4, Math.floor(budget / 180))));
-        cap("ports", 5);
-        for (const n of p.nodes) {
-          n.code = shorten(n.code, 400);
-          if (n.arguments) {
-            if (n.arguments.length > 8) {
-              out2.omitted["flowMap.arguments"] = (out2.omitted["flowMap.arguments"] || 0) + n.arguments.length - 8;
-              out2.previewTruncated = true;
-            }
-            n.arguments = n.arguments.slice(0, 8).map((a) => ({ ...a, expression: shorten(a.expression, 200) }));
-          }
-          if (n.changes) n.changes = n.changes.map((c) => ({ ...c, target: shorten(c.target, 160), expression: shorten(c.expression, 400) }));
-        }
-        for (const method of p.methods) method.signature = shorten(method.signature, 400);
-        for (const edge of p.edges) if (edge.bindings) {
-          if (edge.bindings.length > 8) {
-            out2.omitted["flowMap.bindings"] = (out2.omitted["flowMap.bindings"] || 0) + edge.bindings.length - 8;
-            out2.previewTruncated = true;
-          }
-          edge.bindings = edge.bindings.slice(0, 8).map((b) => ({ ...b, expression: shorten(b.expression, 200) }));
-        }
-      }
-      const size = () => Buffer.byteLength(JSON.stringify(out2));
-      const remove = (object, key, label, minimum = 0) => {
-        const a = object[key];
-        if (!Array.isArray(a) || a.length <= minimum) return false;
-        a.pop();
-        out2.omitted[label] = (out2.omitted[label] || 0) + 1;
-        out2.previewTruncated = true;
-        return true;
-      };
-      while (size() > budget) {
-        if (out2.flowMap) {
-          const m = out2.flowMap;
-          if (remove(m, "ports", "flowMap.ports") || remove(m, "edges", "flowMap.edges", 4)) continue;
-          if (m.nodes.length > 2) {
-            const index = m.nodes.findLastIndex((n) => !m.entries.includes(n.id));
-            if (index >= 0) {
-              const [node] = m.nodes.splice(index, 1), before = m.edges.length;
-              m.edges = m.edges.filter((e) => e.from !== node.id && e.to !== node.id);
-              out2.omitted["flowMap.nodes"] = (out2.omitted["flowMap.nodes"] || 0) + 1;
-              out2.omitted["flowMap.edges"] = (out2.omitted["flowMap.edges"] || 0) + before - m.edges.length;
-              out2.previewTruncated = true;
-              continue;
-            }
-          }
-          if (remove(m, "methods", "flowMap.methods", 1) || remove(m, "edges", "flowMap.edges")) continue;
-        }
-        if (remove(out2, "results", "results", 1)) continue;
-        const shrink = (item) => {
-          for (const key2 of ["segments", "boundaries", "edges", "conditions"]) if (remove(item, key2, key2)) return true;
-          if (item.nodes?.length > 2) {
-            item.nodes.splice(item.nodes.length - 2, 1);
-            item.nodesOmitted = (item.nodesOmitted || 0) + 1;
-            out2.omitted.nodes = (out2.omitted.nodes || 0) + 1;
-            out2.previewTruncated = true;
-            return true;
-          }
-          if (item.before && shrink(item.before)) return true;
-          if (item.after && shrink(item.after)) return true;
-          return false;
-        };
-        if (out2.results?.some(shrink)) continue;
-        if (remove(out2, "coverage", "coverage") || remove(out2, "dependencies", "dependencies") || remove(out2, "ambiguity", "ambiguity") || remove(out2, "gaps", "gaps", 1) || remove(out2, "analyses", "analyses", 2)) continue;
-        if (remove(out2, "results", "results")) continue;
-        const key = Object.keys(out2).filter((k) => !["protocol", "operation", "mode", "job", "state", "revisionSet", "view", "proof", "assessment", "summary", "total", "truncated", "nextCursor", "format", "detail", "omitted", "previewTruncated"].includes(k) && (JSON.stringify(out2[k])?.length || 0) > 0).sort((a, b) => (JSON.stringify(out2[b])?.length || 0) - (JSON.stringify(out2[a])?.length || 0))[0];
-        if (key) {
-          out2.omitted[key] = Array.isArray(out2[key]) ? out2[key].length : 1;
-          delete out2[key];
-          out2.previewTruncated = true;
-          continue;
-        }
-        break;
-      }
-      if (out2.flowMap) {
-        const ids = new Set(out2.flowMap.nodes.map((n) => n.id));
-        for (const method of out2.flowMap.methods) for (const key of ["entry", "exit"]) if (!ids.has(method[key])) delete method[key];
-      }
-      if (!Object.keys(out2.omitted).length) delete out2.omitted;
-      return out2;
-    }
-    module2.exports = { compact };
-  }
-});
-
-// lib/semantic-path-trace.js
-var require_semantic_path_trace = __commonJS({
-  "lib/semantic-path-trace.js"(exports2, module2) {
-    var P = require_semantic_protocol();
-    var identity = (a) => ({ id: a.id, repo: a.repo, sha: a.sha, sourceDigest: a.sourceDigest, revisionKey: a.revisionKey, language: a.language });
-    function validate(args, analyses) {
-      if (![1, 2].includes(analyses.length) || new Set(analyses.map((a) => a.id)).size !== analyses.length) throw P.error("Trace requires one analysis, or two distinct analyses ordered before, after");
-      if (analyses.length === 2 && (analyses[0].repo !== analyses[1].repo || analyses[0].language !== analyses[1].language)) throw P.error("Trace comparison requires the same repository and frontend");
-      if (!args.from || !args.to) throw P.error("Trace requires from and to selectors");
-      if (analyses.length === 1 && (args.after_from || args.after_to)) throw P.error("After selectors require two analyses");
-      for (const selector of [args.from, args.to, args.after_from, args.after_to].filter(Boolean)) {
-        if (selector.kind === "line") {
-          P.relative(selector.file);
-          if (!Number.isInteger(selector.line) || selector.line < 1) throw P.error("A line endpoint requires a positive line");
-          if (selector.parameter !== void 0 || selector.argument !== void 0) throw P.error("Line endpoints select expressions; use code, column, nodeLabel or nodeId to disambiguate");
-        }
-        if (analyses.length === 2 && (selector.id || selector.analysisId || selector.sha)) throw P.error("Select exact revisions through analyses; use separate after_from/after_to for shifted lines");
-        if (analyses.length === 2 && selector.nodeId && (selector === args.from && !args.after_from || selector === args.to && !args.after_to)) throw P.error("CPG nodeIds are revision-local; provide separate after selectors or use code/column/nodeLabel");
-      }
-      if (!Array.isArray(args.assumptions || []) || (args.assumptions || []).length > 20) throw P.error("At most 20 explicit assumptions are supported");
-      for (const a of args.assumptions || []) if (typeof a.expression !== "string" || !a.expression.trim() || a.expression.length > 1e3 || typeof a.holds !== "boolean") throw P.error("Each assumption needs an exact expression and boolean holds");
-    }
-    var failedKinds = /* @__PURE__ */ new Set(["endpoint-not-found", "endpoint-value-unavailable", "endpoint-resolution", "line-source-ambiguous", "deep-query-failed", "deep-query-unavailable", "deep-query-incomplete", "dataflow-boundary", "local-query-failed", "local-dataflow-gap"]);
-    function status(r, layer) {
-      if (r.receiverLineage?.status === "unavailable" || r.pathContext?.receiverConstraints?.unsafe) return "unavailable";
-      if ((r.ambiguity || []).length || (r.gaps || []).some((g) => failedKinds.has(g.kind) || String(g.detail).startsWith("Unsupported cross-method control flow"))) return "unavailable";
-      if ((r.results || []).some((p) => layer === "data" ? !["static-dataflow", "composed-static-lineage"].includes(p.proof?.status) : p.proof?.status !== "path_condition")) return "unavailable";
-      if (r.truncated || (r.results || []).some((p) => p.truncated)) return "bounded";
-      return r.results?.length ? "static-candidates" : "no-supported-path";
-    }
-    function underAssumptions(path3, assumptions, layer) {
-      if (!assumptions.length) return { status: "unconditioned", matches: [], conflicts: [], unresolved: [] };
-      const matches = [], conflicts = [], unresolved = [];
-      for (const a of assumptions) {
-        const conditions = layer === "control" ? (path3.conditions || []).filter((c) => c.expression === a.expression && c.status === "path_condition" && ["true", "false"].includes(c.polarity)) : [];
-        if (!conditions.length) unresolved.push(a);
-        else if (conditions.some((c) => c.polarity === "true" !== a.holds)) conflicts.push(a);
-        else matches.push(a);
-      }
-      return { status: conflicts.length ? "contradicts-assumptions" : unresolved.length ? "unresolved" : "matches-assumptions", matches, conflicts, unresolved };
-    }
-    var fingerprint = (p) => require_semantic_compare().comparable(p);
-    function delta(before, after, layer, inconclusive) {
-      const maps = [before, after].map((paths) => new Map(paths.map((p) => [fingerprint(p), p]))), results = [];
-      for (const key of /* @__PURE__ */ new Set([...maps[0].keys(), ...maps[1].keys()])) {
-        const a = maps[0].get(key), b = maps[1].get(key);
-        results.push({ layer, change: a && b ? "unchanged" : inconclusive ? "inconclusive" : a ? "removed" : "added", ...a ? { before: a } : {}, ...b ? { after: b } : {} });
-      }
-      const changed = results.filter((r) => r.change !== "unchanged");
-      if (changed.length === 2 && changed.filter((r) => r.before).length === 1 && changed.filter((r) => r.after).length === 1) {
-        const a = changed.find((r) => r.before).before, b = changed.find((r) => r.after).after;
-        return [...results.filter((r) => r.change === "unchanged"), { layer, change: inconclusive ? "inconclusive" : "changed", before: a, after: b }];
-      }
-      return results;
-    }
-    async function trace2(args, analyses, query) {
-      validate(args, analyses);
-      const assumptions = args.assumptions || [], sides = [];
-      for (const [i, analysis] of analyses.entries()) {
-        require_execution().check();
-        const from = i ? args.after_from || args.from : args.from, to = i ? args.after_to || args.to : args.to;
-        const request = { operation: "paths", from, to, maxPaths: args.maxPaths || 8, maxHops: args.maxHops || 60, budgetMs: args.budgetMs || 5e3, limit: 200 };
-        const run = async (mode) => {
-          try {
-            return await query({ ...request, mode, includeContext: mode === "dataflow" && args.includeContext !== false }, analysis);
-          } catch (e) {
-            require_execution().check();
-            return { results: [], gaps: [{ kind: "deep-query-failed", detail: e.message }], proof: { status: "unavailable" } };
-          }
-        };
-        const data = await run("dataflow");
-        if (!data.results?.length && data.pathContext?.receiver) try {
-          await require_semantic_receiver_lineage().compose(data, request, analysis, query);
-        } catch (error) {
-          require_execution().check();
-          data.gaps.push({ kind: "receiver-local-lineage-gap", detail: error.message });
-        }
-        const control = args.includeControl === false ? null : await run("controlflow");
-        const decorate = (r, layer) => (r?.results || []).map((p) => ({ ...p, assumptionEvaluation: underAssumptions(p, assumptions, layer) }));
-        sides.push({
-          side: analyses.length === 1 ? "current" : i ? "after" : "before",
-          analysis: identity(analysis),
-          from,
-          to,
-          data: { repositoryEffects: data.repositoryEffects, status: status(data, "data"), paths: decorate(data, "data"), selectedValues: data.selectedValues, receiverLineage: data.receiverLineage, endpoints: data.endpointResolution || [], proof: data.proof },
-          context: data.pathContext || { status: "unavailable", methods: [], facts: [], gaps: [], complete: false },
-          control: control ? { status: status(control, "control"), paths: decorate(control, "control"), endpoints: control.endpointResolution || [], proof: control.proof } : { status: "not-requested", paths: [] },
-          gaps: [...data.gaps || [], ...control?.gaps || []],
-          ambiguity: [...data.ambiguity || [], ...control?.ambiguity || []],
-          truncated: !!(data.truncated || control?.truncated)
-        });
-      }
-      const comparison = sides.length === 2;
-      const inconclusive = sides.some((s) => [s.data.status, s.control.status].some((v) => ["unavailable", "bounded"].includes(v)));
-      const layerIncomplete = (layer) => sides.some((s) => ["unavailable", "bounded"].includes(s[layer].status));
-      const changes = comparison ? ["data", "control"].flatMap((layer) => delta(sides[0][layer].paths, sides[1][layer].paths, layer, layerIncomplete(layer))) : [];
-      const contextChanges = comparison ? require_semantic_path_context().compare(sides[0].context, sides[1].context) : [];
-      const changed = changes.filter((r) => !["unchanged", "inconclusive"].includes(r.change));
-      const assessment = {
-        status: inconclusive ? changed.length ? "partial-static-path-change" : "inconclusive" : !comparison ? "single-revision" : changed.length ? "static-path-changed" : contextChanges.length ? "source-context-changed" : "no-observed-path-change",
-        exhaustive: false,
-        contextChanges: contextChanges.length,
-        layers: Object.fromEntries(["data", "control"].map((layer) => [layer, !comparison ? sides[0][layer].status : layerIncomplete(layer) ? "inconclusive" : changed.some((r) => r.layer === layer) ? "static-path-changed" : "no-observed-path-change"])),
-        inconclusiveCandidates: changes.filter((r) => r.change === "inconclusive").length,
-        dataChanges: changed.filter((r) => r.layer === "data").length,
-        controlChanges: changed.filter((r) => r.layer === "control").length,
-        behaviorVerified: false,
-        meaning: "A changed source expression or condition on a selected static path is evidence that this path differs. It does not prove that the changed line executes, the requested behavior is correct, or every affected path is covered."
-      };
-      const reading = sides.map((s) => `${s.side}: ${s.data.paths.length} value path(s) (${s.data.status}); ${s.control.paths.length} local control path(s) (${s.control.status}).`);
-      reading.push(comparison ? `${assessment.status}: ${assessment.dataChanges} value and ${assessment.controlChanges} control path differences; ${assessment.inconclusiveCandidates} inconclusive candidate(s). Match ignores shifted lines and CPG node IDs, and retains changed expressions.` : "Select a second retained analysis to compare the change.");
-      reading.push(`${contextChanges.length} reachable source-context change(s); ${sides.map((s) => s.side + ": " + s.context.facts.length + " collected facts (" + s.context.status + ")").join("; ")}. Context facts include loops, callbacks and candidate inherited/library bodies; applicability to the selected paths remains unproven.`);
-      reading.push("For a regression, exercise the entry with inputs that satisfy the recorded guards; assert values, identity and effect counts at each selected exit. Also test rejected inputs produce no effects.");
-      return {
-        protocol: "dt.path-trace/v1",
-        operation: "trace",
-        analyses: analyses.map(identity),
-        request: { tool: "semantic_trace", arguments: { analyses: analyses.map((a) => a.id), from: args.from, to: args.to, ...args.after_from ? { after_from: args.after_from } : {}, ...args.after_to ? { after_to: args.after_to } : {}, assumptions, includeControl: args.includeControl !== false, includeContext: args.includeContext !== false, maxPaths: args.maxPaths || 8, maxHops: args.maxHops || 60, budgetMs: args.budgetMs || 5e3 } },
-        assessment,
-        reading,
-        assumptions,
-        sides,
-        changes,
-        contextChanges,
-        truncated: sides.some((s) => s.truncated),
-        gaps: sides.flatMap((s) => [...s.gaps, ...s.context.gaps || []].map((g) => ({ ...g, side: s.side }))),
-        proof: { kind: "selected-path-comparison", status: assessment.status, feasibility: "unknown", runtime: "unknown", behaviorVerified: false, assumptions: "User declarations match exact displayed CFG predicates only. They do not constrain Joern value-flow queries or prove satisfiability. Data and control paths are independent evidence; no correlation is inferred.", scope: "Value flow is retained-CPG evidence; control paths are local CFG walks with explicit throws stopped. Aliasing, dispatch, loops, exceptions, and external effects can remain unresolved. No solver or runtime coverage is claimed." }
-      };
-    }
-    function compact(value, budget = 16384) {
-      if (!value.sides) return require_semantic_response().compact(value, budget);
-      const { changes: originalChanges, ...retained } = value;
-      const preview = {
-        ...retained,
-        sides: value.sides.map((s) => ({ side: s.side, analysisId: s.analysisId, truncated: s.truncated, context: { status: s.context?.status || "unavailable", complete: !!s.context?.complete }, data: { repositoryEffects: s.data.repositoryEffects, status: s.data.status, composed: s.data.receiverLineage?.composed || 0 }, control: { status: s.control.status } })),
-        contextChanges: (value.contextChanges || []).slice(0, 4),
-        results: value.sides.flatMap((s) => ["data", "control"].flatMap((layer) => s[layer].paths.map((p) => ({ ...p, side: s.side, layer })))),
-        total: value.sides.reduce((n, s) => n + s.data.paths.length + s.control.paths.length, 0)
-      };
-      preview.summary = value.sides.map((s) => ({ side: s.side, dataPaths: s.data.paths.length, controlPaths: s.control.paths.length, dataStatus: s.data.status, controlStatus: s.control.status, contextStatus: s.context?.status || "unavailable", contextFacts: s.context?.facts?.length || 0, contextMethods: s.context?.methods?.length || 0 }));
-      return require_semantic_response().compact(preview, budget);
-    }
-    module2.exports = { trace: trace2, validate, underAssumptions, delta, compact };
-  }
-});
-
-// lib/semantic-flow-map.js
-var require_semantic_flow_map = __commonJS({
-  "lib/semantic-flow-map.js"(exports2, module2) {
-    var { digest } = require_semantic_protocol();
-    var bound = (n, fallback, min, max) => Number.isInteger(n) ? Math.max(min, Math.min(max, n)) : fallback;
-    var INGRESS = ["http-ingress", "kafka-consume", "scheduled"];
-    function location(analysis, value) {
-      const source = (analysis.sources || analysis.manifest?.sources || []).filter((s) => s.prefix && value.file?.startsWith(s.prefix + "/")).sort((a, b) => b.prefix.length - a.prefix.length)[0];
-      return { ...value, analysisId: analysis.id, repo: source?.repo || analysis.repo, sha: source?.sha || analysis.sha, file: source ? value.file.slice(source.prefix.length + 1) : value.file, revisionKey: source?.revisionKey || analysis.revisionKey, locator: { analysisId: analysis.id, generation: analysis.id, nodeId: value.nodeId } };
-    }
-    async function hydrate(result, args, analyses, runQuery) {
-      const plan = result.flowPlan;
-      delete result.flowPlan;
-      const map = { protocol: "dt.flow-map/v1", entries: [], methods: [], nodes: [], edges: [], ports: plan.ports, assumptions: [
-        { id: "static", status: "unknown", detail: "Static control and reaching-definition edges are candidates. They do not prove feasibility, equal values, runtime order, or every-path enforcement." },
-        { id: "effects", status: "unknown", detail: "External calls may change data or throw. Unresolved dispatch, aliasing, reflection, async execution, and implicit exceptions are not exhaustively modeled." },
-        { id: "scope", status: "bounded", detail: "Bodies cover the selected entries and bounded reachable methods in exact retained CPGs. Transport boundaries are shown with their evidence; no distributed execution or field mapping is inferred." }
-      ], complete: false };
-      const stateId = (a, id) => `state:${a}:${id}`, methodByNative = new Map(plan.methods.map((m) => [m.analysisId + ":" + m.locator.nodeId, m]));
-      const groups = [...new Set(plan.methods.map((m) => m.analysisId))];
-      let remaining = plan.maxStates;
-      for (const analysisId of groups) {
-        require_execution().check();
-        const a = analyses.find((a2) => a2.id === analysisId), methods2 = plan.methods.filter((m) => m.analysisId === analysisId);
-        if (!runQuery || remaining < 2) {
-          result.gaps.push({ kind: !runQuery ? "flowmap-runtime-unavailable" : "state-budget", analysisId, detail: !runQuery ? "Retained CPG runtime is unavailable. No state/control/data edges were fabricated from source order." : "The global state budget was exhausted; callee bodies remain outside the map" });
-          continue;
-        }
-        let response;
-        try {
-          response = await runQuery(a, { operation: "flowmap", mode: "dataflow", methodNodeIds: methods2.map((m) => m.locator.nodeId), maxStates: remaining, budgetMs: bound(args.budgetMs, 5e3, 100, 3e4) });
-        } catch (error) {
-          require_execution().check();
-          result.gaps.push({ kind: "flowmap-query-failed", analysisId, detail: error.message });
-          continue;
-        }
-        let summarized = false;
-        for (const record of response.records || []) {
-          if (record.type === "summary") {
-            summarized = true;
-            result.truncated ||= !!record.truncated;
-            for (const detail of record.gaps || []) result.gaps.push({ kind: "flowmap-coverage", analysisId, detail });
-            if (record.truncated) result.gaps.push({ kind: "state-budget", analysisId, detail: "CPG state/edge/AST/time budget reached; some transitions or bodies are omitted" });
-          } else if (record.type === "method") {
-            const original = methodByNative.get(analysisId + ":" + record.nodeId);
-            if (!original) continue;
-            map.methods.push({ ...original, parameters: record.parameters || original.parameters, entry: stateId(analysisId, record.entryState), exit: stateId(analysisId, record.exitState) });
-          } else if (record.type === "state" && remaining > 0) {
-            const original = methodByNative.get(analysisId + ":" + record.methodId);
-            if (!original) continue;
-            map.nodes.push({ ...location(a, record), id: stateId(analysisId, record.nodeId), method: original.id });
-            remaining--;
-          } else if (record.type === "edge") map.edges.push({ ...record, from: stateId(analysisId, record.from), to: stateId(analysisId, record.to), evidence: { origin: "joern", relation: record.relation, analysisId, queryBundle: record.queryBundle }, proof: "static-candidate" });
-        }
-        if (!summarized) result.gaps.push({ kind: "flowmap-incomplete", analysisId, detail: "Worker did not return a final summary; treat this map as incomplete" });
-      }
-      for (const node of map.nodes.filter((n) => n.kind === "throw")) (node.assumptions ||= []).push("Explicit failure exit. Raw CPG continuations remain unresolved exception evidence and are excluded from normal control edges; exception handlers are not proven.");
-      const byId = new Map(map.nodes.map((n) => [n.id, n])), methods = new Map(map.methods.map((m) => [m.id, m]));
-      map.entries = plan.entries.map((id) => methods.get(id)?.entry).filter((id) => byId.has(id));
-      for (const call of plan.calls) {
-        const from = stateId(call.evidence.analysisId, call.evidence.nodeId), target = methods.get(call.to);
-        if (!byId.has(from)) continue;
-        if (!target || !byId.has(target.entry)) {
-          result.gaps.push({ kind: "callee-body-unavailable", state: from, detail: "Resolved callee body was not returned within the map budgets" });
-          continue;
-        }
-        const bindings = (call.arguments || []).filter((p) => p.index > 0).flatMap((arg) => (target.parameters || []).filter((p) => p.index === arg.index).map((p) => ({ argument: arg.index, expression: arg.code, parameter: p.name, status: "positional-static-binding" })));
-        map.edges.push({ from, to: target.entry, kind: "call", certainty: call.certainty, bindings, evidence: call.evidence, proof: call.proof, assumption: "Candidate call dispatch with positional bindings; local CFG continuation remains separate. No exhaustive exception or context-sensitive return proof." });
-      }
-      for (const port of plan.ports) {
-        const targets = port.callId ? [stateId(port.analysisId, port.callId)] : port.handlerCandidates.map((id) => methods.get(id)?.entry);
-        for (const id of targets.filter((id2) => byId.has(id2))) {
-          const node = byId.get(id);
-          (node.ports ||= []).push(port.id);
-          if (!port.callId && !INGRESS.includes(port.portType)) (node.assumptions ||= []).push("This boundary is bound at method scope; its exact call site is not recorded.");
-        }
-      }
-      for (const node of map.nodes.filter((n) => n.kind === "call")) {
-        node.callTargets = map.edges.filter((e) => e.kind === "call" && e.from === node.id).map((e) => e.to);
-        if (!node.callTargets.length) {
-          node.exit = "external-or-unexpanded-call";
-          (node.assumptions ||= []).push("Call effects, result semantics and exceptions are not established by a retained callee body in this map.");
-        }
-      }
-      const filtered = map.edges.filter((e) => byId.has(e.from) && byId.has(e.to));
-      if (filtered.length !== map.edges.length) result.gaps.push({ kind: "edge-endpoint-budget", detail: "Edges to omitted states are excluded from the rendered graph" });
-      map.edges = [...new Map(filtered.map((e) => {
-        const id = "transition:" + digest([e.from, e.to, e.kind, e.polarity, e.relation]).slice(0, 24);
-        return [id, { ...e, id }];
-      })).values()];
-      map.counts = { entries: map.entries.length, methods: map.methods.length, states: map.nodes.length, transitions: map.edges.length, decisions: map.nodes.filter((n) => n.kind === "decision").length, changes: map.nodes.filter((n) => n.changes?.length).length, exits: map.nodes.filter((n) => ["return", "throw", "exit"].includes(n.kind) || n.exit).length };
-      result.mapRequest = { ...args.env ? { env: args.env } : {}, ...args.service ? { service: args.service } : {}, ...args.from ? { from: args.from } : args.target ? { target: args.target } : {}, maxMethods: bound(args.maxMethods, 20, 1, 40), maxStates: plan.maxStates, maxHops: bound(args.maxHops, 8, 1, 30), budgetMs: bound(args.budgetMs, 5e3, 100, 3e4) };
-      result.counts = map.counts;
-      result.flowMap = map;
-      result.results = [];
-      result.total = map.nodes.length;
-      result.nextCursor = null;
-      result.proof = { kind: "entry-exit-state-map", status: map.nodes.length ? "partial-static-map" : "unavailable", feasibility: "unknown", runtime: "unknown", behaviorVerified: false };
-      return result;
-    }
-    module2.exports = { hydrate, location };
-  }
-});
-
-// lib/semantic-query.js
-var require_semantic_query = __commonJS({
-  "lib/semantic-query.js"(exports2, module2) {
-    var path3 = require("path");
-    var { Worker } = require("worker_threads");
-    var OPERATIONS = ["symbols", "search", "ports", "callers", "callees", "neighborhood", "neighbors", "paths", "slice", "assertions", "compare", "flowmap", "trace"];
-    function validate(args, analyses) {
-      if (!args || typeof args !== "object" || Array.isArray(args)) throw Error("Semantic query arguments must be an object");
-      if (!OPERATIONS.includes(args.operation || "symbols")) throw Error("Unsupported semantic operation");
-      if (!["reachability", "controlflow", "dataflow"].includes(args.mode || "reachability")) throw Error("Unsupported semantic query mode");
-      if (!Array.isArray(analyses) || analyses.length > 20) throw Error("Select at most 20 immutable analyses");
-      for (const a of analyses) if (!a.id || !a.dir || !a.repo || !a.sha) throw Error("Query requires resolved immutable analyses");
-      for (const selector of [args.from, args.to, args.target]) if (selector && (!selector || typeof selector !== "object" || Array.isArray(selector))) throw Error("Semantic selectors must be objects");
-    }
-    async function query(args = {}, analyses = [], { runQuery, ports, bindings } = {}) {
-      validate(args, analyses);
-      if (args.operation !== "trace" && (args.mode || "reachability") === "reachability" && [args.from, args.to].some((s) => s?.kind === "line")) throw Error("Line endpoints require dataflow or controlflow mode");
-      if (args.operation === "flowmap" && (args.to || args.cursor || [args.from, args.target].some((s) => s?.parameter !== void 0 || s?.argument !== void 0))) throw Error("flowmap maps whole entry methods; omit parameter/argument, to and cursor");
-      let passportCandidates;
-      analyses = analyses.map((a) => {
-        if (a.ports) return a;
-        try {
-          const O = require_overrides(), ports2 = [], revisions = [], gaps = [], env = a.env ?? args.env;
-          const candidates = a.service ? [{ service: a.service, env, repo: a.repo, sha: a.sha }] : (passportCandidates ??= require_passport().list({ manual: false })).filter((p) => p.repo === a.repo && p.sha === a.sha && (env == null || p.env === env));
-          if (candidates.length > 1) gaps.push({ kind: "multiple-deployments", analysisId: a.id, candidates: candidates.slice(0, 100).map(({ service, env: env2 }) => ({ service, env: env2 })), detail: "The same source revision has multiple deployment identities; ports retain each service and environment" });
-          if (candidates.length > 100) gaps.push({ kind: "passport-deployment-budget", detail: "Exact deployment matches were capped at 100" });
-          for (const candidate of candidates.slice(0, 100)) {
-            let cursor;
-            do {
-              const response = O.ports({ service: candidate.service, env: candidate.env, repo: a.repo, revision: a.sha, limit: 500, cursor });
-              ports2.push(...response.ports.slice(0, 1e4 - ports2.length));
-              revisions.push([response.identity, response.revision]);
-              gaps.push(...response.gaps);
-              cursor = response.nextCursor;
-            } while (cursor && ports2.length < 1e4);
-            if (ports2.length >= 1e4) {
-              gaps.push({ kind: "passport-port-budget", detail: "Effective passport ports were capped at 10000" });
-              break;
-            }
-          }
-          return { ...a, ports: ports2, overlayRevision: revisions, portGaps: gaps };
-        } catch (error) {
-          return { ...a, ports: [], portGaps: [{ kind: "passport-port-unavailable", detail: error.message }] };
-        }
-      });
-      if (args.operation === "trace") return require_semantic_path_trace().trace(args, analyses, (request, analysis) => query(request, [analysis], { runQuery, ports, bindings }));
-      if (args.operation === "compare" && args.mode === "dataflow") return require_semantic_compare().compare(args, analyses, (request, analysis) => query(request, [analysis], { runQuery, ports, bindings }));
-      if (!analyses.length) return { protocol: "dt.semantic/v1", operation: args.operation || "symbols", results: [], analyses: [], readiness: "missing-analysis", gaps: [{ kind: "missing-analysis", detail: "Build or select an immutable semantic analysis; native code search remains available" }], truncated: false, proof: { status: "unavailable" } };
-      const E = require_execution();
-      E.check();
-      const workerFile = path3.join(__dirname, "semantic-query-worker.js");
-      const result = await require_limit().schedule("cpu", () => new Promise((resolve2, reject) => {
-        const worker = new Worker(workerFile, { workerData: { args, analyses, options: { ports, bindings } }, resourceLimits: { maxOldGenerationSizeMb: 192 } });
-        const release = E.resource(() => worker.terminate());
-        let settled = false;
-        const timer = setTimeout(() => finish(Object.assign(new Error("Semantic query exceeded its ingestion/query deadline"), { code: "DT_SEMANTIC_QUERY_TIMEOUT" })), Math.max(3e4, Math.min(12e4, (args.budgetMs || 5e3) + 3e4)));
-        const finish = (error, value) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          release();
-          worker.terminate().then(() => error ? reject(error) : resolve2(value), reject);
-        };
-        worker.on("message", (m) => m.ok ? finish(null, m.value) : finish(Object.assign(new Error(m.error.message), { code: m.error.code })));
-        worker.on("error", (e) => finish(e));
-        worker.on("exit", (code) => {
-          if (!settled) finish(E.signal()?.aborted ? E.abortError(E.signal().reason) : new Error(`Semantic navigation worker stopped (${code})`));
-        });
-      }));
-      if (result.flowPlan) await require_semantic_flow_map().hydrate(result, args, analyses, runQuery);
-      if (result.compositions?.length) {
-        const composed = result.compositions;
-        delete result.compositions;
-        delete result.deepRequests;
-        const unique = /* @__PURE__ */ new Map();
-        for (const path4 of composed) for (const segment of path4.segments) if (segment.request && !unique.has(segment.id)) unique.set(segment.id, segment);
-        const selected = [...unique.values()].slice(0, 16), responses = /* @__PURE__ */ new Map();
-        if (runQuery) {
-          for (const item of await require_util2().pool(selected, 1, async (segment) => ({ id: segment.id, response: await runQuery(analyses.find((a) => a.id === segment.analysisId), segment.request) }))) responses.set(item.item.id, item.error ? { error: item.error.message } : item.value.response);
-        }
-        for (const path4 of composed) {
-          for (const segment of path4.segments) {
-            delete segment.fromNodeIds;
-            delete segment.toNodeIds;
-            delete segment.request;
-            const response = responses.get(segment.id);
-            if (!response) {
-              if (segment.status === "pending") segment.status = "unavailable";
-              path4.gaps.push({ kind: "local-query-unavailable", segment: segment.id, detail: runQuery ? "The 16-segment query budget was exhausted" : "Retained CPG runtime is unavailable" });
-              continue;
-            }
-            if (response.error) {
-              segment.status = "failed";
-              path4.gaps.push({ kind: "local-query-failed", segment: segment.id, detail: response.error });
-              continue;
-            }
-            const analysis = analyses.find((a) => a.id === segment.analysisId);
-            segment.paths = (response.records || []).filter((r) => r.type === "path" && r.kind === "data-flow" && r.proof?.status === "static-dataflow").map((r) => normalizePath(r, analysis));
-            segment.ms = response.ms;
-            segment.status = segment.paths.length ? "static-dataflow" : "no-supported-flow";
-            if (!segment.paths.length) path4.gaps.push({ kind: "local-dataflow-gap", segment: segment.id, detail: "The bounded retained-CPG query did not establish this local value segment" });
-            if ((response.records || []).some((r) => r.truncated)) {
-              result.truncated = true;
-              path4.gaps.push({ kind: "local-query-truncated", segment: segment.id, detail: "Local data-flow coverage was bounded" });
-            }
-          }
-          const complete = path4.segments.length && path4.segments.every((s) => s.status === "static-dataflow") && path4.boundaries.every((b) => ["declared", "signature-binding"].includes(b.status)) && !path4.gaps.length;
-          path4.proof.status = complete ? "composed-static-lineage" : "partial-lineage";
-          path4.proof.note = "Local CPG data-flow segments are composed through explicit reviewed boundary mappings; this is not one Joern path or a runtime/path-feasibility proof";
-        }
-        result.results = composed;
-        result.total = composed.length;
-        result.proof = { kind: "composed-data-lineage", status: composed.some((p) => p.proof.status === "composed-static-lineage") ? "composed-static-lineage" : "partial-lineage", feasibility: "unknown", runtime: "unknown", fieldMappings: "declared" };
-        result.gaps.push(...composed.flatMap((p) => p.gaps));
-      }
-      if (result.deepRequests?.length) {
-        const requests = result.deepRequests;
-        delete result.deepRequests;
-        if (!runQuery) {
-          result.gaps.push({ kind: "deep-query-unavailable", detail: "Retained CPG query runtime is unavailable; no data-flow or control-flow proof was produced" });
-          result.proof.status = "unavailable";
-        } else {
-          const deep = await require_util2().pool(requests, 1, async (item) => {
-            const analysis = analyses.find((a) => a.id === item.analysisId);
-            const response = await runQuery(analysis, item.request);
-            return { analysisId: item.analysisId, ...response };
-          });
-          for (const item of deep) {
-            if (item.error) {
-              result.gaps.push({ kind: "deep-query-failed", analysisId: item.item.analysisId, detail: item.error.message });
-              continue;
-            }
-            const response = item.value;
-            if (!(response.records || []).some((r) => r.type === "summary")) {
-              result.truncated = true;
-              result.gaps.push({ kind: "deep-query-incomplete", analysisId: response.analysisId, detail: "Missing final query summary; evidence is incomplete" });
-            }
-            for (const record of response.records || []) {
-              if (record.type === "summary") {
-                result.truncated ||= record.truncated;
-                for (const gap of record.gaps || []) result.gaps.push({ kind: "deep-query-coverage", analysisId: response.analysisId, detail: gap });
-              } else if (record.type === "endpoints") {
-                (result.endpointResolution ||= []).push({ ...record, analysisId: response.analysisId });
-                if (record.status !== "resolved") result.gaps.push({ kind: "endpoint-resolution", analysisId: response.analysisId, detail: record.status });
-                if (record.status === "ambiguous") result.ambiguity.push({ analysisId: response.analysisId, from: record.from, to: record.to });
-              } else result.results.push({ ...normalizePath(record, analyses.find((a) => a.id === response.analysisId)), analysisId: response.analysisId, id: record.id || `semantic-path:${response.analysisId}:${result.results.length}` });
-            }
-          }
-          result.proof = { kind: args.mode || "dataflow", status: result.results.length ? "static-candidate" : "no-supported-path", feasibility: "unknown", scope: "single-cpg" };
-          result.total = result.results.length;
-          const size = Math.max(1, Math.min(200, args.limit || 30));
-          if (result.results.length > size) result.truncated = true;
-          result.results = result.results.slice(0, size);
-        }
-      }
-      result.gaps.push(...analyses.flatMap((a) => a.portGaps || []), ...analyses.flatMap((a) => (a.coverage?.gaps || []).filter((g) => g && typeof g === "object").map((g) => ({ ...g, analysisId: a.id }))));
-      return result;
-    }
-    function normalizePath(record, analysis = {}) {
-      return { ...record, analysisId: analysis.id, nodes: (record.nodes || []).map((node) => {
-        const source = (analysis.sources || analysis.manifest?.sources || []).filter((s) => s.prefix && node.file?.startsWith(s.prefix + "/")).sort((a, b) => b.prefix.length - a.prefix.length)[0];
-        return { ...node, id: node.id || `${analysis.id}:${node.nodeId}`, analysisId: analysis.id, repo: source?.repo || analysis.repo, sha: source?.sha || analysis.sha, library: !!source && source.repo !== analysis.repo, service: source && source.repo !== analysis.repo ? void 0 : analysis.service, revisionKey: source?.revisionKey || (!source ? analysis.revisionKey : void 0), workspace: source ? source.revisionKey?.startsWith("work/") : analysis.workspace, file: source ? node.file.slice(source.prefix.length + 1) : node.file, locator: { analysisId: analysis.id, generation: analysis.id, nodeId: node.nodeId } };
-      }), conditions: (record.conditions || []).map((condition) => ({ ...condition, analysisId: analysis.id, status: ["path_condition", "declared", "observed", "unknown", "counterexample"].includes(condition.status) ? condition.status : "unknown" })) };
-    }
-    module2.exports = { query, OPERATIONS };
-  }
-});
-
-// lib/semantic-code.js
-var require_semantic_code = __commonJS({
-  "lib/semantic-code.js"(exports2, module2) {
-    var fs3 = require("node:fs");
-    var path3 = require("node:path");
-    var crypto = require("node:crypto");
-    var { Readable: Readable2 } = require("node:stream");
-    var { pipeline } = require("node:stream/promises");
-    var C = require_config();
-    var A = require_access();
-    var E = require_execution();
-    var P = require_semantic_protocol();
-    var { readJson, writeJson } = require_util2();
-    var base = () => A.scopedDirectory(path3.join(C.PATHS.cache, "semantic"));
-    var config = () => C.getSemantic();
-    var analysisPath = (id) => {
-      if (!P.ID.test(id || "")) throw P.error("Invalid semantic analysis id");
-      return path3.join(base(), "analyses", id);
-    };
-    var summary = ({ root, dir, bindings, owner, sources, ...m }) => ({ ...m, ...sources ? { sources: sources.map(({ root: root2, ...s }) => s) } : {} });
-    function capabilities() {
-      const cfg = config(), info = readJson(path3.join(base(), "worker.json"));
-      return {
-        protocol: P.VERSION,
-        configured: !!(cfg.url && cfg.token),
-        backend: "vendored-joern",
-        languages: ["java", "js", "ts", "tsx"],
-        operations: ["symbols", "callers", "callees", "ports", "neighborhood", "paths", "slice", "assertions", "compare", "flowmap", "trace"],
-        retainedGenerations: true,
-        editablePorts: true,
-        ...info ? { worker: info } : {},
-        note: "Named semantic queries use retained revisions. Native code_search remains available without Joern. Configure semantic.url and semantic.token to parse."
-      };
-    }
-    function load(id) {
-      const dir = analysisPath(id), manifest = readJson(path3.join(dir, "manifest.json"));
-      if (!manifest || !A.visible(manifest.owner)) throw P.error("Semantic analysis is not available in this story", "DT_NOT_FOUND", 404);
-      return { ...manifest, dir, bindings: manifest.dependencies || [] };
-    }
-    function list(args = {}) {
-      const dir = path3.join(base(), "analyses");
-      let names = [];
-      try {
-        names = fs3.readdirSync(dir);
-      } catch {
-      }
-      let analyses = names.filter((name) => P.ID.test(name)).flatMap((name) => {
-        try {
-          return [load(name)];
-        } catch {
-          return [];
-        }
-      });
-      if (args.repo) analyses = analyses.filter((m) => m.repo === args.repo || m.revisionKey === args.repo || m.repo?.split("/").pop() === args.repo);
-      if (args.service) {
-        const passport = require_passport().load(args.service), keys = new Set([passport?.codeIndex, ...(passport?.libraries || []).map((l) => l.index)].filter(Boolean));
-        analyses = analyses.filter((m) => keys.has(m.revisionKey) || m.service === args.service);
-      }
-      if (args.ref) analyses = analyses.filter((m) => m.sha === args.ref || m.ref === args.ref);
-      if (args.language) analyses = analyses.filter((m) => m.language === args.language);
-      if (!args.versions) {
-        const aliases = path3.join(base(), "aliases");
-        let names2 = [];
-        try {
-          names2 = fs3.readdirSync(aliases);
-        } catch {
-        }
-        const ids = new Set(names2.map((n) => readJson(path3.join(aliases, n))?.id));
-        analyses = analyses.filter((m) => ids.has(m.id));
-      }
-      return { protocol: P.VERSION, analyses: analyses.map(summary).sort((a, b) => b.builtAt.localeCompare(a.builtAt)), total: analyses.length };
-    }
-    function resolve2(args = {}) {
-      if (args.revisionSet) {
-        const set = /^[a-f0-9]{64}$/.test(args.revisionSet) && readJson(path3.join(base(), "sets", `${args.revisionSet}.json`));
-        if (!set || !A.visible(set.owner)) throw P.error("Revision set is not available in this story", "DT_NOT_FOUND", 404);
-        return set.ids.map(load);
-      }
-      if (args.analysis || args.analyses?.length) return [].concat(args.analyses || args.analysis).map(load);
-      const all = list({ ...args, versions: true }).analyses, current = new Set(list({ ...args, versions: false }).analyses.map((m) => m.id));
-      const selectors = String(args.repos || args.revisionKey || args.repo || "").split(",").filter(Boolean);
-      let selected = all.filter((m) => (!selectors.length || selectors.some((s) => m.repo === s || m.revisionKey === s || m.id === s || m.repo.split("/").pop() === s)) && (!args.env || !m.env || m.env === args.env));
-      selected = selected.filter((m) => !m.workspace || selectors.some((s) => s === m.revisionKey || s === m.id || s === `work/${m.workspace}`));
-      const passport = args.service && require_passport().load(args.service);
-      if (passport) {
-        const keys = new Set([passport.codeIndex, ...(passport.libraries || []).map((l) => l.index)].filter(Boolean));
-        if (keys.size) selected = selected.filter((m) => keys.has(m.revisionKey));
-      }
-      const latest = /* @__PURE__ */ new Map();
-      for (const m of selected) {
-        const k = `${m.repo}:${m.language}`, old = latest.get(k);
-        if (!old || current.has(m.id) && !current.has(old.id) || current.has(m.id) === current.has(old.id) && m.builtAt > old.builtAt) latest.set(k, m);
-      }
-      selected = [...latest.values()];
-      if (passport?.codeIndex) {
-        const root = passport.codeIndex;
-        const composite = selected.find((m) => m.language === "java" && m.revisionKey === root && m.sources?.length);
-        if (composite) selected = selected.filter((m) => m === composite || m.language !== "java" || !(m.sources?.length ? m.sources : [m]).every((item) => composite.sources.some((s) => s.repo === item.repo && s.sha === item.sha && s.revisionKey === item.revisionKey)));
-      }
-      return selected.map((m) => ({ ...load(m.id), ...args.service ? { service: args.service } : {} }));
-    }
-    function headers() {
-      return { authorization: `Bearer ${config().token}`, "x-dt-owner": Buffer.from(JSON.stringify(A.owner())).toString("base64url") };
-    }
-    async function request(route, options = {}) {
-      const cfg = config();
-      if (!cfg.url || !cfg.token) throw P.error("Configure semantic.url and semantic.token; native code_search is still available", "DT_SEMANTIC_UNCONFIGURED", 503);
-      const url = new URL(cfg.url);
-      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.hash || url.search) throw P.error("semantic.url must be an HTTP(S) service URL without credentials or query");
-      const timeout = AbortSignal.timeout(options.timeoutMs || Math.min(12 * 36e5, Math.max(100, Number(cfg.timeoutMs || 30 * 6e4))));
-      const signal = options.detached ? timeout : E.signal() ? AbortSignal.any([E.signal(), timeout]) : timeout;
-      const response = await fetch(url.toString().replace(/\/$/, "") + route, { ...options, redirect: "error", signal, headers: { ...headers(), ...options.headers } });
-      if (!response.ok) {
-        let body = "";
-        for await (const chunk of response.body || []) {
-          body += Buffer.from(chunk).toString();
-          if (body.length > 1e4) break;
-        }
-        let error;
-        try {
-          error = JSON.parse(body).error;
-        } catch {
-        }
-        throw P.error(error?.message || `Semantic worker HTTP ${response.status}`, error?.code || "DT_SEMANTIC_BACKEND", response.status);
-      }
-      return response;
-    }
-    async function json(route, options) {
-      const response = await request(route, options);
-      let body = "";
-      const decoder = new TextDecoder();
-      for await (const chunk of response.body) {
-        body += decoder.decode(chunk, { stream: true });
-        if (Buffer.byteLength(body) > 1048576) throw P.error("Semantic status response too large", "DT_SEMANTIC_LIMIT", 413);
-      }
-      return JSON.parse(body + decoder.decode());
-    }
-    async function cancelRemote(id) {
-      await json(`/v1/jobs/${id}/cancel`, { method: "POST", detached: true, timeoutMs: 5e3 });
-      const until = Date.now() + 1e4;
-      while (Date.now() < until) {
-        const job = await json(`/v1/jobs/${id}`, { detached: true, timeoutMs: 3e3 });
-        if (["ready", "cancelled", "failed", "interrupted"].includes(job.state)) return;
-        await new Promise((r) => setTimeout(r, 100));
-      }
-      throw P.error("Semantic worker did not finish cancellation cleanup", "DT_SEMANTIC_CLEANUP", 504);
-    }
-    async function waitRemote(id, log = () => {
-    }) {
-      let previous;
-      while (true) {
-        E.check();
-        const job = await json(`/v1/jobs/${id}`);
-        if (job.state !== previous) {
-          log(`Joern ${job.state}`);
-          previous = job.state;
-        }
-        if (job.state === "ready") return job;
-        if (["failed", "cancelled", "interrupted"].includes(job.state)) throw P.error(job.error || `Semantic job ${job.state}`, job.code || "DT_SEMANTIC_EXECUTION", 500);
-        await require_limit().sleep(500, E.signal());
-      }
-    }
-    async function locked(name, fn) {
-      const dir = path3.join(base(), "locks");
-      fs3.mkdirSync(dir, { recursive: true });
-      const lock = path3.join(dir, name), until = Date.now() + 1e4;
-      while (true) {
-        try {
-          fs3.mkdirSync(lock);
-          writeJson(path3.join(lock, "owner.json"), { pid: process.pid, at: Date.now() });
-          break;
-        } catch (e) {
-          if (e.code !== "EEXIST") throw e;
-          const owner = readJson(path3.join(lock, "owner.json"));
-          if (owner && owner.pid !== process.pid) {
-            try {
-              process.kill(owner.pid, 0);
-            } catch {
-              fs3.rmSync(lock, { recursive: true, force: true });
-              continue;
-            }
-          }
-          if (Date.now() >= until) throw P.error("Semantic cache publication is busy", "DT_SEMANTIC_BUSY", 409);
-          await require_limit().sleep(25, E.signal());
-        }
-      }
-      try {
-        return fn();
-      } finally {
-        fs3.rmSync(lock, { recursive: true, force: true });
-      }
-    }
-    async function inputs(args) {
-      const CI = require_codeindex();
-      let keys = [], passport;
-      if (args.sourceRevisions) {
-        if (!Array.isArray(args.sourceRevisions) || !args.sourceRevisions.length) throw P.error("Pinned source revisions are required");
-        keys = args.sourceRevisions.map((pin) => {
-          if (!pin || typeof pin.key !== "string") throw P.error("Pinned semantic source revision is unavailable", "DT_SEMANTIC_REVISION_MISSING", 404);
-          const idx = CI.load(pin.key);
-          if (!idx || !pin.repo || !/^[a-f0-9]{40}$/i.test(pin.sha || "") || idx.sha !== pin.sha || (idx.baseKey || idx.key.split("@")[0]) !== pin.repo || idx.revisionKey !== pin.key)
-            throw P.error("Pinned semantic source revision is unavailable", "DT_SEMANTIC_REVISION_MISSING", 404);
-          return pin.key;
-        });
-      } else if (args.service) {
-        passport = require_passport().load(args.service);
-        if (!passport?.codeIndex) throw P.error("Build the service passport first so exact service/library revisions are known", "DT_SEMANTIC_SOURCE_MISSING", 409);
-        keys = [passport.codeIndex, ...(passport.libraries || []).filter((l) => l.index).map((l) => l.index)];
-      } else {
-        const selector = args.revisionKey || args.repos || (args.project && args.repo && !args.repo.includes("/") ? `${args.project.toUpperCase()}/${args.repo}` : args.repo);
-        if (args.ref && typeof selector === "string" && selector.startsWith("work/")) throw P.error("Workspace indexing snapshots its current files. Omit ref; file revisions from workspace_read are not Git commits. To select a branch/commit, use a repository index instead.", "DT_SEMANTIC_WORKSPACE_REF", 400);
-        if (selector) keys = CI.select(selector);
-        if (args.ref && !/^[a-f0-9]{40}$/i.test(args.ref)) {
-          const target = args.project && args.repo && !args.repo.includes("/") ? { project: args.project, repo: args.repo } : typeof selector === "string" && /^[^/@]+\/[^/@]+$/.test(selector) ? { project: selector.split("/")[0], repo: selector.split("/")[1] } : null;
-          if (!target) throw P.error("A branch/tag needs one repository so it can resolve to an exact SHA");
-          const source = await require_git().fetchRef(target.project, target.repo, args.ref);
-          const indexed = CI.build(source.path, `${source.project}/${target.repo}`, { project: source.project, repo: target.repo, ref: source.ref, sha: source.sha });
-          keys = [indexed.revisionKey || indexed.key];
-        }
-        if (args.ref && /^[a-f0-9]{40}$/i.test(args.ref)) keys = keys.flatMap((k) => CI.revisions(CI.load(k)?.baseKey || k, args.ref).map((i) => i.revisionKey));
-        if (!keys.length && args.project && args.repo && !args.revisionKey) {
-          const source = await require_git().fetchRef(args.project, args.repo, args.ref);
-          const indexed = CI.build(source.path, `${source.project}/${args.repo}`, { project: source.project, repo: args.repo, ref: source.ref, sha: source.sha });
-          keys = [indexed.revisionKey || indexed.key];
-        }
-        if (!keys.length) throw P.error("No selected source snapshot. Use code_index or a service passport first", "DT_SEMANTIC_SOURCE_MISSING", 404);
-      }
-      keys = args.sourceRevisions ? [...new Set(keys)] : CI.withLibraries(keys);
-      const snapshots = keys.map((k) => CI.load(k)).filter(Boolean).map((idx) => {
-        if (idx.workspace || String(idx.key).startsWith("work/")) {
-          require_workspace().index(String(idx.key).slice(5));
-          idx = CI.load(idx.key);
-        }
-        return { ...idx, key: idx.revisionKey || idx.key, repoName: idx.workspace && idx.project && idx.repo ? `${idx.project}/${idx.repo}` : idx.baseKey || String(idx.key).split("@")[0] };
-      });
-      if (args.ref && args.service && snapshots[0]?.sha !== args.ref && snapshots[0]?.ref !== args.ref) throw P.error("Requested revision does not match the pinned service passport", "DT_SEMANTIC_REVISION_MISSING", 404);
-      const dependencies = [];
-      for (const idx of snapshots) for (const lib of idx.libs || []) {
-        if (args.sourceRevisions && !keys.includes(lib.index)) continue;
-        const target = CI.load(lib.index), declared = passport?.libraries?.find((l) => l.index === lib.index) || args.sourceRevisions?.find((l) => l.key === lib.index);
-        const exact = declared ? declared.exactVersion === true : lib.exactVersion === true;
-        if (target) dependencies.push({ fromRepo: idx.repoName, fromSha: idx.sha, toRepo: target.baseKey || String(target.key).split("@")[0], toSha: target.sha, artifact: lib.artifactId || lib.library, version: lib.version, evidence: exact ? "pinned-index" : "approximate", exact });
-      }
-      if (passport) for (const lib of passport.libraries || []) {
-        const target = CI.load(lib.index);
-        if (target) dependencies.push({ fromRepo: snapshots[0].repoName, fromSha: snapshots[0].sha, toRepo: target.baseKey || String(target.key).split("@")[0], toSha: target.sha, artifact: lib.artifactId, version: lib.version, evidence: lib.exactVersion === true ? "passport" : "approximate", exact: lib.exactVersion === true });
-      }
-      if (args.sourceRevisions) for (const lib of args.sourceRevisions.slice(1)) dependencies.push({ fromRepo: snapshots[0].repoName, fromSha: snapshots[0].sha, toRepo: lib.repo, toSha: lib.sha, artifact: lib.artifactId, version: lib.version, evidence: lib.exactVersion === true ? "passport" : "approximate", exact: lib.exactVersion === true });
-      return { snapshots, dependencies };
-    }
-    async function* upload(source, metadata, staging) {
-      const facts = [];
-      yield JSON.stringify({ type: "request", protocol: P.VERSION, ...metadata }) + "\n";
-      for (const f of source.list) {
-        E.check();
-        const rel = P.relative(f.path), target = f.sourcePath || path3.join(source.root, rel);
-        const st = fs3.lstatSync(target);
-        if (!st.isFile() || st.isSymbolicLink() || st.size > 2 * 1048576) throw P.error("Source snapshot contains unsupported file");
-        const bytes = fs3.readFileSync(target);
-        if (metadata.language === "java") require_semantic_repository().collect(facts, rel, bytes);
-        yield JSON.stringify({ type: "file", path: rel, content: bytes.toString("base64") }) + "\n";
-      }
-      if (facts.length) writeJson(path3.join(staging, "repositories.json"), facts);
-      yield '{"type":"end"}\n';
-    }
-    async function buildOne(source, language, args, info, dependencies, log) {
-      const lifecycle = require_state_machine2().create(require_lifecycles().semanticPublication);
-      dependencies = dependencies.filter((d) => d.fromRepo === source.repoName && d.fromSha === source.sha);
-      const sourceDigest = source.sourceDigest || P.digest(source.list.map((f) => [f.path, P.digest(fs3.readFileSync(path3.join(source.root, f.path)))]));
-      const stableDependencies = [...new Map(dependencies.map(({ evidence, ...d }) => [P.digest(d), d])).entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, d]) => d);
-      const identity = { ...language === "java" ? { repositoryVersion: 1 } : {}, repo: source.repoName, sha: source.sha, sourceDigest, sources: source.sources?.map(({ root, ...s }) => s).sort((a, b) => a.repo.localeCompare(b.repo)), language, frontendDigest: info.frontendDigest, image: info.image, version: info.version, enrichmentDigest: info.enrichmentDigest || info.scriptsDigest, dependencies: stableDependencies, protocol: P.VERSION };
-      const key = P.digest(identity), alias = P.digest([source.workspace ? source.key : source.repoName, language]);
-      let ticket = crypto.randomBytes(16).toString("hex"), resumed = false;
-      const aliasFile = path3.join(base(), "aliases", `${alias}.json`), requestFile = path3.join(base(), "requests", `${alias}.json`);
-      if (!args.reparse) {
-        const cached = list({ versions: true }).analyses.filter((m) => m.key === key).sort((a, b) => b.builtAt.localeCompare(a.builtAt))[0];
-        if (cached) {
-          lifecycle.to("reused");
-          log(`Reused ${source.repoName}@${source.sha} (${language})`);
-          return { ...load(cached.id), reused: true };
-        }
-        let candidates = [];
-        try {
-          candidates = fs3.readdirSync(path3.join(base(), "analyses")).filter((n) => n.startsWith(key + "-") && n.endsWith(".tmp"));
-        } catch {
-        }
-        for (const name of candidates) {
-          const attempt2 = readJson(path3.join(base(), "analyses", name, "attempt.json"));
-          if (!attempt2?.accepted && attempt2?.state !== "uploading" || !A.visible(attempt2.owner)) continue;
-          let alive = false;
-          try {
-            process.kill(attempt2.processId, 0);
-            alive = true;
-          } catch {
-          }
-          if (alive) continue;
-          const previous = await json(`/v1/jobs/${attempt2.id}`).catch(() => null);
-          if (previous && !["failed", "cancelled", "interrupted"].includes(previous.state)) {
-            ticket = attempt2.ticket;
-            resumed = true;
-            log(`Rejoining retained remote attempt ${attempt2.id}`);
-            break;
-          }
-        }
-      }
-      await locked(alias, () => writeJson(requestFile, { ticket, sha: source.sha }));
-      const id = `${key}-${ticket}`, dir = analysisPath(id), staging = `${dir}.tmp`;
-      fs3.mkdirSync(staging, { recursive: true });
-      lifecycle.to("staging");
-      const attempt = { id, key, ticket, owner: A.owner(), processId: process.pid, accepted: resumed, state: resumed ? "accepted" : "uploading" };
-      writeJson(path3.join(staging, "attempt.json"), attempt);
-      const release = E.resource(() => cancelRemote(id));
-      try {
-        if (!resumed) {
-          await json("/v1/jobs", { method: "POST", headers: { "content-type": "application/x-ndjson" }, body: Readable2.from(upload(source, { id, key, language, sourceDigest, full: !!args.reparse }, staging)), duplex: "half" });
-          attempt.accepted = true;
-          attempt.state = "accepted";
-          writeJson(path3.join(staging, "attempt.json"), attempt);
-        }
-        lifecycle.to("accepted");
-        lifecycle.to("waiting");
-        const remote = await waitRemote(id, log);
-        lifecycle.to("downloading");
-        const response = await request(`/v1/jobs/${id}/projection`), hash = crypto.createHash("sha256");
-        let bytes = 0;
-        const maximum = P.integer(config().maxProjectionBytes, 256 * 1048576, 1024, 2 * 1024 ** 3);
-        async function* bounded() {
-          for await (const chunk of response.body) {
-            E.check();
-            bytes += chunk.length;
-            if (bytes > maximum) throw P.error("Semantic projection exceeds client byte budget", "DT_SEMANTIC_LIMIT", 413);
-            hash.update(chunk);
-            yield chunk;
-          }
-        }
-        await pipeline(Readable2.from(bounded()), fs3.createWriteStream(path3.join(staging, "projection.jsonl")));
-        E.check();
-        const manifest = {
-          protocol: P.VERSION,
-          id,
-          key,
-          owner: A.owner(),
-          state: "ready",
-          repo: source.repoName,
-          sha: source.sha,
-          ref: source.ref,
-          sourceDigest,
-          revisionKey: source.key,
-          root: source.root,
-          language,
-          ...source.workspace ? { workspace: source.workspace } : {},
-          service: args.service || source.service || null,
-          env: args.env || null,
-          dependencies,
-          ...source.sources ? { sources: source.sources, composite: true } : {},
-          builtAt: (/* @__PURE__ */ new Date()).toISOString(),
-          engine: { version: info.version, image: info.image, scriptsDigest: info.scriptsDigest, enrichmentDigest: info.enrichmentDigest, queryDigest: info.queryDigest },
-          projection: { bytes, digest: hash.digest("hex") },
-          timings: remote.timings,
-          jvm: remote.jvm,
-          incremental: remote.incremental,
-          capabilities: remote.meta?.capabilities,
-          coverage: { truncated: !!remote.summary?.truncated, gaps: [...remote.summary?.gaps || [], ...dependencies.filter((d) => !d.exact).map((d) => ({ kind: "library-version-unverified", repo: d.toRepo, sha: d.toSha, requestedVersion: d.version, message: "This source SHA is retained, but the requested artifact version was not verified" }))], counts: remote.summary?.counts || {} }
-        };
-        writeJson(path3.join(staging, "manifest.json"), manifest);
-        lifecycle.to("verified");
-        fs3.renameSync(staging, dir);
-        lifecycle.to("committed");
-        await locked(alias, () => {
-          E.check();
-          if (readJson(requestFile)?.ticket === ticket) {
-            writeJson(aliasFile, { id, key, sha: source.sha });
-            lifecycle.to("published");
-          } else lifecycle.to("superseded");
-        });
-        return load(id);
-      } catch (e) {
-        if (lifecycle.is("committed")) lifecycle.to("alias-failed");
-        else if (!lifecycle.terminal) lifecycle.to("compensating");
-        fs3.rmSync(staging, { recursive: true, force: true });
-        try {
-          await cancelRemote(id);
-          if (lifecycle.is("compensating")) lifecycle.to("aborted");
-        } catch (cleanup) {
-          if (lifecycle.is("compensating")) lifecycle.to("cleanup-failed");
-          if (cleanup.statusCode !== 404) e.message += `; cleanup outcome unknown: ${cleanup.message}`;
-        }
-        throw e;
-      } finally {
-        release();
-      }
-    }
-    async function waitJob(job, waitMs = config().waitMs) {
-      if (job.state !== "running") {
-        const view = require_jobs().get(job.id);
-        return { job: view.id, state: view.state, ...view.result || {}, ...view.error ? { error: view.error } : {} };
-      }
-      const done = await require_jobs().wait(job, P.integer(waitMs, 1e3, 0, 3e4));
-      if (!done) return { job: job.id, state: "running", note: "Parsing/querying continues as an owned job. Inspect or cancel it using existing job tools." };
-      return { job: done.id, state: done.state, ...done.result || {}, ...done.error ? { error: done.error } : {} };
-    }
-    async function index(args = {}) {
-      const J = require_jobs();
-      if (args.job) {
-        const job2 = J.find(args.job);
-        if (!job2 || !String(job2.key).startsWith("semantic:")) throw P.error("Semantic job is not available", "DT_NOT_FOUND", 404);
-        return waitJob(job2, args.waitMs);
-      }
-      if (!args.repo && !args.service && !args.revisionKey && !args.repos && !args.sourceRevisions) return list(args);
-      const { waitMs: observationWait, ...operationArgs } = args;
-      const job = J.start(`semantic:index:${P.digest(operationArgs)}`, `semantic index ${args.service || args.revisionKey || args.repo || args.repos || args.sourceRevisions?.[0]?.repo}`, async (log) => {
-        const { snapshots, dependencies } = await inputs(args), info = await json("/v1/info");
-        if (info.protocol !== P.VERSION || !info.scriptsDigest) throw P.error("Semantic worker protocol mismatch", "DT_SEMANTIC_CONTRACT", 502);
-        writeJson(path3.join(base(), "worker.json"), info);
-        const javaSources = snapshots.filter((s) => s.list.some((f) => /\.java$/i.test(f.path)));
-        const root = javaSources[0], connected = new Set(root ? [root.repoName] : []);
-        if (args.composite == null && javaSources.length > 1) {
-          const byRepo = new Map(javaSources.map((s) => [s.repoName, s.sha]));
-          const edges = /* @__PURE__ */ new Map();
-          for (const d of dependencies) {
-            if (byRepo.get(d.fromRepo) !== d.fromSha || byRepo.get(d.toRepo) !== d.toSha) continue;
-            if (!edges.has(d.fromRepo)) edges.set(d.fromRepo, []);
-            edges.get(d.fromRepo).push(d.toRepo);
-          }
-          for (const name of connected) for (const child of edges.get(name) || []) connected.add(child);
-        }
-        const combine = args.composite ?? connected.size === javaSources.length;
-        const composite = combine && javaSources.length > 1 ? compositeSource(javaSources) : null;
-        const tasks = snapshots.flatMap((source) => {
-          const languages = [...new Set(source.list.flatMap((f) => /\.java$/i.test(f.path) ? ["java"] : /\.(?:[cm]?js|jsx|ts|tsx)$/i.test(f.path) ? ["js"] : []))];
-          if (!languages.length) log(`No supported Java/JS/TS source in ${source.repoName}`);
-          return languages.filter((language) => (!args.language || args.language === language) && (!composite || language !== "java")).map((language) => () => buildOne(source, language, args, info, dependencies, log));
-        });
-        if (composite && (!args.language || args.language === "java")) tasks.push(() => buildOne(composite, "java", args, info, dependencies, log));
-        if (!tasks.length) throw P.error("Selected snapshots contain no Java or JS/TS sources");
-        const analyses = [];
-        for (let i = 0; i < tasks.length; i += 2) analyses.push(...await Promise.all(tasks.slice(i, i + 2).map((fn) => fn())));
-        const ids = analyses.map((a) => a.id).sort(), revisionSet = P.digest(ids);
-        writeJson(path3.join(base(), "sets", `${revisionSet}.json`), { ids, owner: A.owner() });
-        return { protocol: P.VERSION, revisionSet, analyses: analyses.map(summary), ready: true, reused: analyses.every((a) => a.reused) };
-      });
-      return waitJob(job, args.waitMs);
-    }
-    async function runQuery(analysis, query2) {
-      const lifecycle = require_state_machine2().create(require_lifecycles().deepQuery);
-      let info, offline = false;
-      try {
-        info = await json("/v1/info", { timeoutMs: 5e3 });
-        writeJson(path3.join(base(), "worker.json"), info);
-      } catch (error) {
-        E.check();
-        info = readJson(path3.join(base(), "worker.json"));
-        if (!info) throw error;
-        offline = true;
-      }
-      if (info.image !== analysis.engine.image || info.version !== analysis.engine.version || (analysis.engine.enrichmentDigest ? info.enrichmentDigest !== analysis.engine.enrichmentDigest : info.scriptsDigest !== analysis.engine.scriptsDigest)) throw P.error("Retained CPG requires its original compatible engine/enrichment bundle; select a compatible worker or reparse", "DT_SEMANTIC_ENGINE_MISMATCH", 409);
-      const cacheFile = path3.join(base(), "queries", `${P.digest([analysis.id, info.queryDigest || info.scriptsDigest, query2])}.json`), cached = readJson(cacheFile);
-      if (cached && A.visible(cached.owner)) {
-        lifecycle.to("reused");
-        return { records: cached.records, ms: 0, reused: true, ...offline ? { offline: true } : {} };
-      }
-      if (offline) throw P.error("Semantic worker is unavailable and this exact deep query is not cached", "DT_SEMANTIC_UNAVAILABLE", 503);
-      const id = `${P.digest([analysis.id, query2])}-${crypto.randomBytes(16).toString("hex")}`, start = Date.now();
-      const release = E.resource(() => cancelRemote(id));
-      try {
-        lifecycle.to("submitting");
-        await json("/v1/queries", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, analysisId: analysis.id, request: query2 }) });
-        lifecycle.to("waiting");
-        const remote = await waitRemote(id);
-        lifecycle.to("reading");
-        const response = await request(`/v1/jobs/${id}/result`), records = [];
-        for await (const line of P.lines(response.body, { maxBytes: 4 * 1048576, maxLineBytes: 512 * 1024, signal: E.signal() })) {
-          if (records.length >= 1e3) throw P.error("Deep query record budget exceeded", "DT_SEMANTIC_LIMIT", 413);
-          records.push(JSON.parse(line));
-        }
-        const result = { timings: remote.timings, jvm: remote.jvm, records: records.map((record) => ({ ...record, queryBundle: info.queryDigest || info.scriptsDigest })), ms: Date.now() - start };
-        lifecycle.to("saving");
-        writeJson(cacheFile, { owner: A.owner(), records: result.records });
-        lifecycle.to("ready");
-        return result;
-      } catch (e) {
-        lifecycle.to("compensating");
-        try {
-          await cancelRemote(id);
-          lifecycle.to("failed");
-        } catch (cleanup) {
-          lifecycle.to("cleanup-failed");
-          if (cleanup.statusCode !== 404) e.message += `; cleanup outcome unknown: ${cleanup.message}`;
-        }
-        throw e;
-      } finally {
-        release();
-      }
-    }
-    async function query(args = {}) {
-      const J = require_jobs();
-      if (args.job) {
-        const job2 = J.find(args.job);
-        if (!job2 || !String(job2.key).startsWith("semantic:query:")) throw P.error("Semantic query job is not available", "DT_NOT_FOUND", 404);
-        return waitJob(job2, args.waitMs);
-      }
-      if (args.operation === "trace" && !args.analysis && !args.analyses?.length) return { protocol: P.VERSION, operation: "trace", ready: false, analyses: [], gaps: [{ kind: "missing-selection", message: "Select one exact analysis, or two analyses ordered before, after. List retained snapshots using semantic_index with versions:true." }] };
-      const analyses = resolve2(args);
-      if (!analyses.length) return { protocol: P.VERSION, ready: false, analyses: [], nodes: [], paths: [], gaps: [{ kind: "semantic-index-missing", message: "Run semantic_index for the selected exact source revisions" }], coverage: { complete: false }, backend: "native-search-available" };
-      const operation = args.operation || "symbols";
-      if (operation === "trace") require_semantic_path_trace().validate(args, analyses);
-      if (operation === "compare" && args.mode === "dataflow") require_semantic_compare().validate(args, analyses);
-      if (!["slice", "paths", "assertions", "flowmap", "trace"].includes(operation) && !(operation === "compare" && args.mode === "dataflow")) return require_semantic_query().query({ ...args, operation }, analyses, { runQuery });
-      const job = J.start(`semantic:query:${P.digest([analyses.map((a) => a.id), args])}`, `semantic ${operation}`, () => require_semantic_query().query({ ...args, operation }, analyses, { runQuery }));
-      return waitJob(job, args.waitMs);
-    }
-    function compositeSource(snapshots) {
-      const counts = /* @__PURE__ */ new Map();
-      for (const s of snapshots) counts.set(s.repoName, (counts.get(s.repoName) || 0) + 1);
-      const sources = snapshots.map((s) => ({ repo: s.repoName, sha: s.sha, sourceDigest: s.sourceDigest, revisionKey: s.key, prefix: `repos/${P.digest(counts.get(s.repoName) === 1 ? s.repoName : s.key).slice(0, 16)}`, root: s.root }));
-      const list2 = snapshots.flatMap((s, i) => s.list.map((f) => ({ path: `${sources[i].prefix}/${f.path}`, sourcePath: path3.join(s.root, f.path) }))).sort((a, b) => a.path.localeCompare(b.path));
-      const hash = crypto.createHash("sha256");
-      for (const f of list2) hash.update(f.path).update("\0").update(fs3.readFileSync(f.sourcePath)).update("\0");
-      return { ...snapshots[0], sources, list: list2, sourceDigest: hash.digest("hex") };
-    }
-    module2.exports = { capabilities, list, load, resolve: resolve2, index, query, runQuery, inputs, base, request, waitJob, compositeSource };
-  }
-});
-
 // lib/workspace-analysis.js
 var require_workspace_analysis = __commonJS({
   "lib/workspace-analysis.js"(exports2, module2) {
@@ -69016,7 +69300,7 @@ var require_workspace_analysis = __commonJS({
         return { sourceDigest: start, libraryGraphComplete: !warnings.length, warnings, libraries: libs.map((l) => l.index), revisionSet, joern: revisionSet ? "ready" : "not configured or no Java" };
       });
     }
-    module2.exports = { prepare, settle };
+    module2.exports = { prepare, settle, closure };
   }
 });
 
@@ -69156,7 +69440,7 @@ var require_behavior_proof = __commonJS({
         }
       }
     }
-    module2.exports = { begin, finish, discover, verify };
+    module2.exports = { begin, finish, discover, verify, concrete };
   }
 });
 
@@ -71294,9 +71578,9 @@ var require_codeindex = __commonJS({
         throw e;
       }
     }
-    function buildIndex(root, key, meta = {}, { extracted, force = false, _output } = {}) {
+    function buildIndex(root, key, meta = {}, { extracted, force = false, _output, publishAlias = true } = {}) {
       if (!_output && !meta.workspace && !key.startsWith("work/") && /^[a-f0-9]{40}$/i.test(meta.sha || "")) {
-        return buildVersion(root, key, meta, { extracted, force });
+        return buildVersion(root, key, meta, { extracted, force, publishAlias });
       }
       const started = Date.now();
       const files = walk(root);
@@ -71343,7 +71627,7 @@ var require_codeindex = __commonJS({
     function atomicJson(file, value) {
       require_atomic_file().atomicFile(file, JSON.stringify(value));
     }
-    function buildVersion(root, key, meta, { extracted, force }) {
+    function buildVersion(root, key, meta, { extracted, force, publishAlias }) {
       const lifecycle = require_state_machine2().create(require_lifecycles().publication);
       const started = Date.now(), files = walk(root);
       const { ref, ...identity } = meta;
@@ -71373,6 +71657,10 @@ var require_codeindex = __commonJS({
       const revisionKey = `${key}@${meta.sha.toLowerCase()}-${fingerprint}`, final = keyDir(revisionKey);
       const publish = () => {
         try {
+          if (!publishAlias) {
+            lifecycle.to("published");
+            return load(revisionKey);
+          }
           atomicJson(path3.join(keyDir(key), "files.json"), { alias: revisionKey, versionInput: input, manifest, ref });
           memo.delete(keyDir(key));
           const result = { ...load(revisionKey), key, immutable: false, versionInput: input, manifest, ref };
@@ -75389,6 +75677,7 @@ var require_semantic_navigation = __commonJS({
       const summary = { ...raw.request?.arguments?.from?.name ? { entry: raw.request.arguments.from.name } : {}, ...distinctSinks.length === 1 ? { traceSinkCall: distinctSinks[0].traceSinkCall, argumentExpression: distinctSinks[0].argumentExpression } : { sinkCandidates: distinctSinks }, controlAssumptionStatus: status(control), dataAssumptionStatus: status(data), behaviorVerified: raw.proof?.behaviorVerified === true, traceView: raw.view, proofLimits, ...unmatchedAssumptions.length ? { unmatchedAssumptions, observedPredicates } : {} };
       return {
         evidenceType: "value-trace",
+        transportEndpoints: raw.sides?.[0]?.data?.transportEndpoints,
         repositoryEffects: (raw.sides || []).flatMap((s) => s.data?.repositoryEffects || []),
         traceView: raw.view,
         mapView: null,
@@ -75806,7 +76095,7 @@ var require_views = __commonJS({
       "frame-ancestors *"
     ].join("; ");
     function policy(view) {
-      return ["notebook", "code", "data-lineage", "mapping-debugger", "service-environment", "ui-page", "ui-trace", "capabilities", "ci", "workspace-coverage", "workbench", "semantic-analysis", "semantic-flow-map", "semantic-path-trace"].includes(view.name) && view.builtin ? CSP.replace("allow-popups ", "allow-popups allow-popups-to-escape-sandbox ") : CSP;
+      return ["notebook", "code", "data-lineage", "mapping-debugger", "service-environment", "ui-page", "ui-trace", "capabilities", "ci", "workspace-coverage", "workbench", "semantic-snapshot", "semantic-analysis", "semantic-flow-map", "semantic-path-trace"].includes(view.name) && view.builtin ? CSP.replace("allow-popups ", "allow-popups allow-popups-to-escape-sandbox ") : CSP;
     }
     function parse(text) {
       const m = text.match(/^\s*<!--\s*(\{[\s\S]*?\})\s*-->\s*/);
@@ -75894,7 +76183,7 @@ dt.diffLines = ${diffLines.toString()};
       const uiPage = name === "ui-page" ? "<style>" + fs3.readFileSync(path3.join(BUILTIN, "../pages.css"), "utf8") + "</style><script>" + fs3.readFileSync(path3.join(BUILTIN, "../page-primitives.js"), "utf8") + "</script>" : "";
       const notebook = ["notebook", "code"].includes(name) ? "<script>" + fs3.readFileSync(path3.join(BUILTIN, "../notebook-snapshot.js"), "utf8") + "</script>" : "";
       const repoModel = name === "repo-model" ? "<style>" + fs3.readFileSync(path3.join(BUILTIN, "../repo-model.css"), "utf8") + "</style><script>" + fs3.readFileSync(path3.join(BUILTIN, "../repo-model.js"), "utf8") + "</script>" : "";
-      const semantic = ["semantic-analysis", "semantic-path-trace", "semantic-flow-map"].includes(name) && v.builtin;
+      const semantic = ["semantic-snapshot", "semantic-analysis", "semantic-path-trace", "semantic-flow-map"].includes(name) && v.builtin;
       const sourceFlow = semantic ? "<style>" + fs3.readFileSync(path3.join(BUILTIN, "../source-flow.css"), "utf8") + "</style><script>" + fs3.readFileSync(path3.join(BUILTIN, "../source-flow.js"), "utf8") + "</script>" : "";
       let bitbucketUrl;
       if (semantic) {
@@ -78898,7 +79187,7 @@ var require_tools_semantic = __commonJS({
       const r = job.result;
       if (job.state !== "done" || !r) return job;
       if (job.key?.startsWith("semantic:navigation:") && r.traceView) return { ...job, view: r.traceView };
-      if (job.key?.startsWith("paired-flow:") && r.view) return { ...job, view: r.view };
+      if (/^(paired-flow|joern_service|joern_compare):/.test(job.key) && r.view) return { ...job, view: r.view };
       if (!job.key?.startsWith("semantic:query:") || !["paths", "slice", "flowmap", "trace", "compare"].includes(r.operation)) return job;
       const view = r.sides ? "semantic-path-trace" : r.flowMap ? "semantic-flow-map" : "semantic-analysis";
       const saved = present(r, { view, title: "Joern \xB7 " + r.operation });
@@ -79018,6 +79307,14 @@ var require_change_investigate = __commonJS({
       }
       return [...pairs.values()];
     }
+    function flowEndpoint(value, source) {
+      if (/^[\w$]+$/.test(value || "")) return { kind: source ? "method" : "call", name: value };
+      const topic = /^kafka:([\w.-]+)$/.exec(value);
+      if (topic) return { kind: source ? "kafka-consume" : "kafka-produce", topic: topic[1] };
+      const http2 = /^(GET|HEAD|PUT|POST|DELETE|PATCH|OPTIONS) (\/\S*)$/i.exec(value);
+      if (http2) return { kind: source ? "http-ingress" : "http-egress", method: http2[1].toUpperCase(), route: http2[2] };
+      throw Error("Use an entry method or sink call name, kafka:topic, or HTTP method and path such as POST /orders");
+    }
     async function flow({ repos, repo, sha, workspace, target, sink, env }, log) {
       A.checkEnv(env);
       A.checkTool("semantic_query");
@@ -79026,7 +79323,10 @@ var require_change_investigate = __commonJS({
       if (!!key === !!workspace || repos && repo && repos !== repo || key?.startsWith("work/"))
         throw Error("Choose a workspace or one exact indexed repository");
       const file = !sink && !workspace ? target : null;
-      if (!file && ![target, sink].every((x) => /^[\w$]+$/.test(x))) throw Error("Use entry and sink method names without signatures");
+      if (!file) {
+        flowEndpoint(target, true);
+        flowEndpoint(sink, false);
+      }
       let revisionSet, sourceDigest, revision, warnings = [];
       if (workspace) {
         if (sha) throw Error("Use an indexed repository to pin a commit, or omit sha for checkout contents");
@@ -79055,19 +79355,20 @@ var require_change_investigate = __commonJS({
       }
       if (!revisionSet) throw Error("No matching Joern revision set");
       const paths = {}, gaps = [], results = [], analyses = /* @__PURE__ */ new Map(), effects = /* @__PURE__ */ new Map();
-      let truncated = false;
+      let truncated = false, transportEndpoints;
       for (const mode of ["dataflow", "controlflow"]) {
         const result = await preparation.settle(await call("semantic_query", {
           revisionSet,
           operation: "paths",
           mode,
-          from: { kind: "method", name: target },
-          to: { kind: "call", name: sink },
+          from: flowEndpoint(target, true),
+          to: flowEndpoint(sink, false),
           maxHops: 30,
           waitMs: 0,
           format: "full"
         }));
         const matches = (result.results || []).filter((p) => p.kind === (mode === "dataflow" ? "data-flow" : "control-flow") && (!file || p.nodes.some((n) => n.file === file)));
+        transportEndpoints ||= result.transportEndpoints;
         results.push(...matches);
         truncated ||= !!result.truncated;
         for (const a of result.analyses || []) analyses.set(a.id, a);
@@ -79095,6 +79396,7 @@ var require_change_investigate = __commonJS({
         operation: "paths",
         mode: "paired",
         results,
+        transportEndpoints,
         repositoryEffects,
         analyses: [...analyses.values()],
         truncated,
@@ -79106,6 +79408,7 @@ var require_change_investigate = __commonJS({
         target,
         sink,
         view,
+        transportEndpoints,
         visualizationError,
         revisionSet,
         sourceDigest,
@@ -79119,7 +79422,7 @@ var require_change_investigate = __commonJS({
         next: "For each path, all listed guards must have the shown truth values to reach the sink. Check equality and both sides of each boundary with tests. Static paths do not establish feasibility."
       };
     }
-    module2.exports = { investigate, flow, localCalls };
+    module2.exports = { investigate, flow, localCalls, flowEndpoint };
   }
 });
 
@@ -81927,7 +82230,7 @@ var require_tools_code = __commonJS({
           group: "code",
           strictInput: true,
           description: "Start before editing. Who consumes a topic, uses a table or calls this method? Return indexed owners, callers, possible library and Spring advice effects, test candidates, gaps and the next check. Use repo and full sha to match retained semantic evidence.",
-          input: { sink: str("For Joern dataflow and controlflow use target=entry method, sink=call name"), joern: bool("Require Joern for workspace discovery or trace a unique local call in an indexed source file"), job: str("Poll a workspace investigation with same workspace and target"), workspace: str("Only a checkout ID from workspace_resume. For PROJECT/repo omit workspace and set repos. Task edits require the exact source path as target."), target: { ...str("Exact topic, schema.table, Class#method, source path or canonical id"), minLength: 1, maxLength: 2048 }, env, db: str("Exact database"), repos, repo: str("Exact retained repository"), sha: str("Exact retained revision") },
+          input: { sink: str("Joern paths: target=entry method, sink=call name. Either can be kafka:topic or POST /path"), joern: bool("Require Joern for workspace discovery or trace a unique local call in an indexed source file"), job: str("Poll a workspace investigation with same workspace and target"), workspace: str("Only a checkout ID from workspace_resume. For PROJECT/repo omit workspace and set repos. Task edits require the exact source path as target."), target: { ...str("Exact topic, schema.table, Class#method, source path or canonical id"), minLength: 1, maxLength: 2048 }, env, db: str("Exact database"), repos, repo: str("Exact retained repository"), sha: str("Exact retained revision") },
           required: ["target"],
           run: async (a) => {
             if (a.sink || a.joern && !a.workspace && /\.(java|kt)$/.test(a.target)) {
@@ -87899,7 +88202,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "06b1f276c565ed64459bff7179a128ffabb906526d4e2eb058f8641d13a2b520";
+      if (true) return "f850531e18d78afce4511780922858aabb3aec9537c6298dfe79fb1cb1a6702e";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -88266,6 +88569,7 @@ var require_handbook_content = __commonJS({
           "Use impact for candidate affected endpoints, resources and tests. Read returned depth/budget/ambiguity and source identities. An impact candidate is not a guarantee that a test executes the affected behavior. Check internal library versions in build files and passport resolution before traversing across module boundaries."
         ], { examples: [example("code_search", { repo: "{{repo}}", pattern: "refund", limit: 30 }, "Search one repository", "Source hits with bounded context; select exact revisions for historical analysis."), example("semantic_capabilities", {}, "Inspect semantic readiness", "Configured/retained capabilities and limits; no implicit CPG build.")] }),
         section("trace", "Use the guided Joern workbench", [
+          "In Admin \u2192 Semantic & ports, enter the service and a branch. Build or reopen saves a Java graph with its exact library revisions. Saved snapshots lets you choose a baseline and compare it with another branch or a workspace including uncommitted changes. A saved ID stays pinned when the branch moves.",
           "In Joern & ports, select a retained analysis or enter service/repository/source revision. Build missing analysis starts an owned parse job; cancel or inspect it with the returned ID. Symbol search does not silently start a parse. If parsing is unavailable, continue with native code search and record the missing semantic evidence.",
           "Choose Trace calls or Trace values. Search/select the source entry and target exit symbols, review their source identity and exact arguments, then Run investigation. The UI follows the project/symbol-first interaction used by file-projections. Raw arguments remain available for callers, slices, guards, comparisons and cross-analysis selectors.",
           "Call reachability answers whether a supported call chain exists. Dataflow/controlflow modes answer narrower supported questions over recorded generations. A local CPG segment, a declared Kafka/HTTP mapping and a database usage edge have different proof. No chain through all three proves an end-to-end value arrived in production.",
@@ -88550,6 +88854,7 @@ node cli.js tool label_stats '{"label":"refund approved"}'` }
       "scenario-run": ["Where did the scenario fail?", "Read outcome/target, select actions/assertions, inspect actual versus expected and cleanup."],
       "semantic-path-trace": ["Did the change alter the required path?", "Select value or local control evidence, inspect paired expressions and exact source, review explicit path assumptions, copy a regression briefing or export JSON/SVG/Mermaid. Static differences are not execution or behavior proof."],
       "semantic-flow-map": ["Where do control and data change from entry to exits?", "Select the call overview or a retained method, inspect decisions, assignments, argument bindings and source, trace inputs and export JSON/SVG/Mermaid. Static dependencies and unresolved exceptions are not runtime proof."],
+      "semantic-snapshot": ["What changed between these Java snapshots?", "Review boundaries, method bodies, calls and guards. Reopen with pinned analysis IDs."],
       "semantic-analysis": ["How can this call/value travel?", "Navigate source paths/guards, filter/select results and read mode, coverage, proof and feasibility."],
       table: ["Which rows answer the question?", "Filter/sort rows, inspect matching/total counts and use More for CSV/JSON exports."],
       tests: ["What failed and where?", "Summary first; inspect first failing test, expected/actual, focused stack and executed/skipped counts."],
@@ -88859,7 +89164,7 @@ var require_tool_profiles = __commonJS({
       workbench: { description: "Clickable ticket/service/context exploration, saved actions, separate branch checkouts and retained deployment status. A small starting set for interactive task work.", includeCore: false, names: [...DISCOVERY, "workbench_open", "workbench_search", "workbench_inspect", "workbench_save", "context_find", "context_get", "context_read", "context_run", "consul_service", "workspace_list", "workspace_branches", "workspace_branch"] },
       ci: { description: "Pinned Jenkins builds, draft PR checks and review iteration with resumable waits and task checkpoints.", includeCore: false, prefixes: ["jenkins_", "bitbucket_pr_"], names: [...DISCOVERY, "workspace_patch", "workspace_push", "context_open", "context_read", "context_write", "chat_context_status", "chat_compaction_request"] },
       architecture: { description: "Shared architecture explanations, C4 and feature/data flows, environment observations and exports. Admins publish; everyone reads.", prefixes: ["ui_trace", "architecture_", "project_context_"], names: [...CORE, "semantic_query", "semantic_trace", "repo_model", "passport", "consul_service"] },
-      semantic: { description: "Entry-to-exit change paths, before/after branches, conditions, loops, stream callbacks and inherited library logic; whole-entry maps, exact revisions and editable passport ports.", includeCore: false, names: [...DISCOVERY, "which_analyses_exist", "what_happens_from", "where_value_flows", "semantic_capabilities", "semantic_index", "semantic_search", "semantic_query", "semantic_trace", "repo_model", "semantic_ports", "passport_adjustments", "passport_adjust", "passport", "code_search", "code_read", "job_cancel", "call_history"] },
+      semantic: { description: "Entry-to-exit change paths, before/after branches, conditions, loops, stream callbacks and inherited library logic; whole-entry maps, exact revisions and editable passport ports.", includeCore: false, names: [...DISCOVERY, "which_analyses_exist", "what_happens_from", "where_value_flows", "joern_service", "joern_compare", "semantic_capabilities", "semantic_index", "semantic_search", "semantic_query", "semantic_trace", "repo_model", "semantic_ports", "passport_adjustments", "passport_adjust", "passport", "code_search", "code_read", "job_cancel", "call_history"] },
       map: { description: "Microservice map, saved feature flows and bounded graph exploration, with inspection tools and discovery for the rest.", includeCore: false, names: [...DISCOVERY, "map", "map_search", "map_neighbors", "map_path", "map_node", "map_adjustments", "map_adjust", "map_layers", "map_save", "map_ui_preview", "passport", "pg_table", "pg_query", "kafka_topic", "kafka_last", "logs_search", "es_search"] },
       tester: { description: "Testing by name: ready-made checks (service, environment, versions, table, trace, test data capture and reuse), test data and scratch databases, scenarios, API and UI capture, scripts and suites, tests in a workspace; tool_search reaches the rest.", includeCore: false, names: TESTER },
       direct: { description: "Everyday tools by name (databases, indices, topics, logs, repo files and PRs, code, docs); tool_search, tool_describe and tool_execute reach the rest.", includeCore: false, names: DIRECT },
@@ -88868,7 +89173,7 @@ var require_tool_profiles = __commonJS({
       "lean-find": { description: "Five tools: cached catalog search plus discovery; expand capabilities on request.", includeCore: false, names: [...DISCOVERY, "find"] },
       investigate: { description: "Find services and data, inspect evidence, follow logs and visualize dependencies.", names: [...CORE, "mapping_debug", "passport", "passports", "pg_query", "pg_usage", "data_readers", "data_writers", "data_trace", "data_index", "es_search", "kafka_last", "logs_search", "logs_trace", "health", "overview", "impact", "code_search", "feature", "experiment_list", "experiment_run"] },
       testing: { description: "Build reproducible fixtures, scenario contracts, collections and isolated test runs.", prefixes: ["service_env_", "fixture_", "scenario_", "collection_", "testdb_", "test_"], names: [...CORE, "workspace_coverage_plan", "workspace_coverage", "workspace_open", "workspace_read", "workspace_write", "workspace_delete", "workspace_patch", "script_search", "script_list", "script_get", "script_save", "script_delete", "script_run"] },
-      develop: { description: "Inspect code, make a workspace change, compile and verify its behavior.", prefixes: ["service_env_", "workspace_", "code_", "test_", "semantic_", "passport_adjust", "jenkins_", "bitbucket_pr_"], names: [...CORE, "change_investigate", "who_uses", "which_analyses_exist", "what_happens_from", "where_value_flows", "service_debug", "passport", "repo_fetch", "impact", "experiment_save", "experiment_run", "experiment_compare"] },
+      develop: { description: "Inspect code, make a workspace change, compile and verify its behavior.", prefixes: ["service_env_", "workspace_", "code_", "test_", "semantic_", "joern_", "passport_adjust", "jenkins_", "bitbucket_pr_"], names: [...CORE, "change_investigate", "who_uses", "which_analyses_exist", "what_happens_from", "where_value_flows", "service_debug", "passport", "repo_fetch", "impact", "experiment_save", "experiment_run", "experiment_compare"] },
       knowledge: { description: "Inspect source-neutral documentation, contracts, architecture and provenance.", prefixes: ["knowledge_", "docs_", "architecture_", "project_context_"], names: [...CORE, "feature", "passport", "who_uses"] },
       api: { description: "Explore API/UI traffic and run mixed collections across HTTP, UI, Postgres, Elasticsearch and Kafka.", groups: ["api", "browser"], prefixes: ["api_", "collection_"], names: [...CORE, "mapping_debug", "pg_query", "es_search", "kafka_checkpoint", "kafka_wait", "kafka_produce", "script_search", "script_list", "script_get", "script_run", "script_save", "script_delete", "script_transfer", "workflow_share", "pg_table", "pg_function", "script_collection", "routes_discover", "routes_learn"] },
       all: { description: "Every enabled tool; compatible with existing installations." }
@@ -94361,6 +94666,211 @@ var require_tools_service_environments = __commonJS({
         { name: "service_env_request", description: "Act on or inspect only an owned disposable runtime through its backend worker. HTTP uses a service-relative path and may mutate; PG SQL is read-only; ES searches only declared indices; Kafka produces/reads only declared topics. Results persist as private evidence and work in saved collection tool steps. Never uses source-environment endpoints as fallback.", input: { id, kind: { type: "string", enum: ["http", "pg", "es", "kafka-produce", "kafka-read"] }, service: str("HTTP service name"), path: str("HTTP relative path, e.g. /orders/42"), method: { type: "string", enum: ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] }, headers: object("HTTP headers"), body: { description: "HTTP body, Elasticsearch search JSON or Kafka message JSON" }, database: str("PG logical database"), sql: str("Read-only PostgreSQL SQL"), params: { type: "array", items: {} }, index: str("Declared ES index"), topic: str("Declared Kafka topic"), limit: int("Kafka maximum records", 5), timeout_ms: int("HTTP deadline 100..120000", 15e3) }, required: ["id", "kind"], run: (a) => E().query(a) },
         { name: "service_debug", description: "JDWP/JDI debug an owned Spring JVM launched with debug=true. Attach, set/clear class-line or method breakpoints, read bounded events/threads/stack locals, resume or detach. No expression evaluation. Breakpoints suspend only the event thread, auto-resume after 60 seconds and may perturb timeouts/rebalances. Static Joern paths are suggestions; breakpoint-hit events are execution evidence.", input: { id, service: str("Debug-enabled Spring service"), action: { type: "string", enum: ["attach", "breakpoint", "clear", "events", "threads", "stack", "resume", "detach"] }, class_name: str("Exact loaded Java class including package"), line: int("Executable source line"), method: str("Or exact method name"), breakpoint: str("Breakpoint id for clear"), thread: str("Thread id from events/threads"), cursor: int("Event sequence cursor", 0) }, required: ["id", "service", "action"], run: (a) => E().debug(a) }
       ].map((t) => ({ ...t, group: "runtime", origin: "built-in", strictInput: true }));
+    };
+  }
+});
+
+// lib/joern-service.js
+var require_joern_service = __commonJS({
+  "lib/joern-service.js"(exports2, module2) {
+    var fs3 = require("node:fs");
+    var path3 = require("node:path");
+    var os = require("node:os");
+    var S = require_semantic_code();
+    var P = require_semantic_protocol();
+    var A = require_access();
+    var J = require_jobs();
+    var E = require_execution();
+    var W = require_workspace();
+    var CI = require_codeindex();
+    var { readJson, writeJson } = require_util2();
+    var passport = require_passport();
+    var git = require_git();
+    var { settle, closure, prepare } = require_workspace_analysis();
+    var directory = (service) => path3.join(S.base(), "services", P.digest(service));
+    function check(tool, group) {
+      A.checkTool(tool);
+      if (!require_tools().enabled(require_config().getTools())({ name: tool, group })) throw Error(tool + " disabled");
+    }
+    function saved(service) {
+      const dir = directory(service);
+      if (!fs3.existsSync(dir)) return [];
+      return fs3.readdirSync(dir).filter((name) => name.endsWith(".json")).flatMap((name) => {
+        const item = readJson(path3.join(dir, name));
+        if (item?.service !== service || !A.visible(item.owner)) return [];
+        const { owner, ...data } = item;
+        return [data];
+      }).sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+    }
+    async function repository(service) {
+      const p = !service.includes("/") && passport.loadDetected(service)?.repo;
+      const target = p?.project && p?.repo ? p : await passport.resolveRepo(service, service.includes("/") ? service : void 0);
+      git.validateRepo(target.project, target.repo);
+      return { project: target.project.toUpperCase(), repo: target.repo };
+    }
+    async function branchIndex(service, branch, log) {
+      check("code_index", "code");
+      const { project, repo } = await repository(service), key = project + "/" + repo;
+      const dir = fs3.mkdtempSync(path3.join(os.tmpdir(), "dt-joern-"));
+      try {
+        log("Resolve " + key + " @ " + branch);
+        const info = await git.fetchRef(project, repo, branch, { dir, gitKey: path3.basename(dir) });
+        if (info.fallback || !/^([a-f0-9]{40})$/i.test(info.sha) || git.isSha(branch) && !info.sha.startsWith(branch.toLowerCase())) throw Error("Git did not resolve the requested revision");
+        E.check();
+        const extracted = passport.extractSource(info.path), deps = extracted.dependencies.internal;
+        const libraries = deps.length ? await passport.fetchLibraries(deps, git, { log }) : [];
+        const { pins, warnings } = closure(deps, libraries);
+        const root = CI.build(info.path, key, { project, repo, ref: branch, sha: info.sha, service, libs: pins.map(({ index, artifactId, version, exactVersion }) => ({ index, artifactId, version, exactVersion })) }, { extracted, publishAlias: false });
+        const sourceRevisions = [{ key: root.revisionKey, repo: key, sha: info.sha }, ...pins.map((l) => ({ key: l.index, repo: CI.load(l.index).baseKey, sha: l.sha, artifactId: l.artifactId, version: l.version, exactVersion: true }))];
+        log("Index " + info.sha + " with " + pins.length + " verified libraries");
+        const built = await settle(await S.index({ sourceRevisions, composite: true, language: "java", detached: true, waitMs: 0 }));
+        return { ...built, warnings, repo: key };
+      } finally {
+        fs3.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    async function resolve2(service, ref, workspace, log) {
+      if (P.ID.test(ref || "")) {
+        const item = saved(service).find((s) => s.analysis === ref);
+        if (!item) throw Error("No saved analysis for this service and scope. Use joern_service with list=true.");
+        return { snapshot: { ...item, reused: true }, analysis: S.load(ref) };
+      }
+      check("semantic_index", "semantic");
+      let result, repo;
+      if (workspace) {
+        check("workspace_read", "code");
+        const meta = W.checkId(workspace), target = await repository(service);
+        repo = target.project + "/" + target.repo;
+        if (meta.project?.toUpperCase() + "/" + meta.repo !== repo) throw Error("Workspace belongs to a different repository");
+        result = await prepare(workspace, { joern: true, log });
+      } else {
+        result = await branchIndex(service, ref, log);
+        repo = result.repo;
+      }
+      E.check();
+      const matches = S.resolve({ revisionSet: result.revisionSet }).filter((x) => x.language === "java" && x.repo === repo);
+      if (matches.length !== 1) throw Error("No unique service Java CPG in this revision set");
+      const analysis = matches[0];
+      const snapshot = {
+        service,
+        repo,
+        branch: workspace ? void 0 : ref,
+        workspace,
+        analysis: analysis.id,
+        revisionSet: result.revisionSet,
+        sha: analysis.sha,
+        sourceDigest: analysis.sourceDigest,
+        builtAt: analysis.builtAt,
+        savedAt: (/* @__PURE__ */ new Date()).toISOString(),
+        warnings: result.warnings || [],
+        truncated: !!analysis.coverage?.truncated
+      };
+      writeJson(path3.join(directory(service), P.digest([analysis.id, workspace, ref]) + ".json"), { ...snapshot, owner: A.owner() });
+      return { analysis, snapshot: { ...snapshot, reused: result.reused } };
+    }
+    async function run(a, compare, log) {
+      const { service, target, sink, workspace, offset = 0 } = a;
+      const refs = compare ? [a.before, a.after] : [a.branch || (!workspace ? "HEAD" : void 0)];
+      const selected = [];
+      for (const [i, ref] of refs.entries()) {
+        E.check();
+        const item = await resolve2(service, ref, i === refs.length - 1 ? workspace : null, log);
+        if (i && item.analysis.repo !== selected[0].analysis.repo) throw Error("Comparisons require the same repository");
+        selected.push(item);
+      }
+      const snapshots = selected.map((s) => s.snapshot), analyses = selected.map((s) => s.analysis);
+      log(compare ? "Compare saved Joern projections" : "Read retained service boundaries");
+      const data = await require_semantic_query().query({ operation: "snapshot", offset }, analyses.map((a2) => ({ ...a2, ports: [] })));
+      const present = require_tools_semantic().present, ids = snapshots.map((s) => s.analysis);
+      const title = service + " \xB7 " + snapshots.map((s) => s.workspace ? "work/" + s.workspace : s.branch).join(" \u2192 ");
+      const replay = compare ? { service, before: ids[0], after: ids[1] } : { service, branch: ids[0] };
+      if (target) Object.assign(replay, { target, sink });
+      const warnings = snapshots.flatMap((s) => s.warnings);
+      if (compare) {
+        try {
+          check("test_run", "code");
+          data.observations = require_semantic_observations().load(analyses, snapshots);
+        } catch {
+        }
+      }
+      const views = [];
+      if (target) {
+        const from = require_change_investigate().flowEndpoint(target, true);
+        const to = sink && require_change_investigate().flowEndpoint(sink, false);
+        const distinct = [...new Set(ids)];
+        const requests = to ? [{ operation: "trace", analyses: distinct, from, to }] : distinct.map((analysis) => ({ operation: "flowmap", analysis, from }));
+        for (const request of requests) {
+          let raw;
+          try {
+            raw = await settle(await S.query({ ...request, waitMs: 0 }));
+          } catch (error) {
+            E.check();
+            warnings.push("Path view unavailable. " + error.message);
+            continue;
+          }
+          const label = to ? "Value and control paths" : "Entry map \xB7 " + (snapshots[ids.indexOf(request.analysis)].branch || snapshots[ids.indexOf(request.analysis)].workspace);
+          const { view: view2, visualizationError: visualizationError2 } = present(raw, { title: label, view: to ? "semantic-path-trace" : "semantic-flow-map" });
+          if (view2) views.push({ label, view: view2 });
+          else warnings.push(visualizationError2);
+        }
+      }
+      const { view, visualizationError } = present({ operation: "snapshot", snapshots, ...data, views, replay, warnings }, { title, view: "semantic-snapshot" });
+      if (visualizationError) warnings.push(visualizationError);
+      const result = {
+        view,
+        snapshots,
+        views,
+        counts: data.counts,
+        changes: data.changes,
+        total: data.total,
+        truncated: data.truncated,
+        warnings,
+        potentialImpacts: data.impacted.length,
+        pathsLimited: data.pathsLimited,
+        observedDifferences: data.observations?.total,
+        preview: data.rows.slice(0, 4).map((r) => ({ ...r, ...Object.fromEntries(["before", "after"].map((k) => {
+          if (!r[k]) return [k, null];
+          const { frames, inputs, ...site } = r[k];
+          return [k, site];
+        })) })),
+        replay,
+        next: data.nextOffset == null ? void 0 : { ...replay, offset: data.nextOffset },
+        meaning: "Static Java CPG changes and possible caller impact. " + (data.observations ? "Matching generated replay differences in view." : "Runtime behavior is unverified.")
+      };
+      writeJson(path3.join(directory(service), "runs", P.digest([ids, target, sink, offset]) + ".json"), { ...replay, target, sink, offset, view, views, owner: A.owner(), savedAt: (/* @__PURE__ */ new Date()).toISOString() });
+      return result;
+    }
+    async function invoke(a, compare) {
+      const name = compare ? "joern_compare" : "joern_service", prefix = name + ":";
+      check("semantic_query", "semantic");
+      let job;
+      if (a.job) {
+        job = J.find(a.job);
+        if (!job?.key?.startsWith(prefix)) throw Error("No matching Joern job in this scope");
+      } else {
+        if (!/^[\w.~-]+(?:\/[\w.~-]+)?$/.test(a.service || "") || a.service.split("/").some((s) => s === "." || s === "..")) throw Error("Use a service name or PROJECT/repo");
+        if (a.list) {
+          const dir = path3.join(directory(a.service), "runs");
+          const runs = fs3.existsSync(dir) ? fs3.readdirSync(dir).map((f) => readJson(path3.join(dir, f))).filter((r) => r && A.visible(r.owner)).map(({ owner, ...r }) => r).sort((a2, b) => b.savedAt.localeCompare(a2.savedAt)) : [];
+          return { snapshots: saved(a.service), runs };
+        }
+        if (compare && (!a.before || !!a.after === !!a.workspace)) throw Error("Use before and either after or workspace");
+        if (!compare && a.workspace && a.branch) throw Error("Choose a branch or a workspace");
+        if (a.sink && !a.target) throw Error("Provide target with sink");
+        if (a.target) require_change_investigate().flowEndpoint(a.target, true);
+        if (a.sink) require_change_investigate().flowEndpoint(a.sink, false);
+        const { waitMs, all, ...input } = a;
+        job = J.start(prefix + P.digest(input), name + " " + a.service, (log) => run(input, compare, log));
+      }
+      const result = await S.waitJob(job, a.waitMs ?? 0);
+      return result.state === "running" ? { ...result, next: { tool: name, arguments: { job: job.id, waitMs: 3e4 } } } : result;
+    }
+    module2.exports = ({ str, int }) => {
+      const common = { service: str("Service name or PROJECT/repo"), workspace: str("Current uncommitted workspace ID"), target: str("Optional entry method, kafka:topic or METHOD /path"), sink: str("Optional sink call, kafka:topic or METHOD /path"), job: str("Poll returned job"), waitMs: { ...int("Wait up to 30 seconds", 0), minimum: 0, maximum: 3e4 }, offset: { type: "integer", minimum: 0 } };
+      return [
+        { name: "joern_service", description: "Build and save a full Java Joern graph for service and branch (default HEAD). Optional target opens an entry map. Add sink for paths. Use list=true to find saved analysis IDs and comparisons.", input: { ...common, branch: str("Git branch, commit or saved analysis ID"), list: { type: "boolean" } } },
+        { name: "joern_compare", description: "Compare two saved Java Joern graphs or Git branches for a service. Pass before and after, or before and workspace for uncommitted changes. Optional target and sink add before/after paths.", input: { ...common, before: str("Baseline branch or saved analysis ID"), after: str("Candidate branch or saved analysis ID") } }
+      ].map((tool, i) => ({ ...tool, group: "semantic", origin: "built-in", strictInput: true, run: (a) => invoke(a, i === 1) }));
     };
   }
 });
@@ -100265,6 +100775,7 @@ var require_tools = __commonJS({
     TOOLS.push(...require_tools_runtime()({ str, int }));
     TOOLS.push(...require_tools_service_environments()({ str, int }));
     TOOLS.push(...require_tools_semantic()({ str, int, env }));
+    TOOLS.push(...require_joern_service()({ str, int }));
     TOOLS.push(...require_tools_data_lineage()({ str, int, env }));
     TOOLS.push(...require_tools_passport_edit()({ str, int, env }).map((tool) => ({ ...tool, run: async (args) => require_tools_semantic().present(await tool.run(args), { view: "passport-ports", title: tool.name === "passport_adjust" ? "Saved passport adjustment" : "Passport ports" }) })));
     TOOLS.push(...require_tools_dev()({ str, int, env }).map((t) => ({ ...t, origin: "built-in" })));
@@ -108940,6 +109451,9 @@ Live
   dt kafka <topic> [--n 5]                 last n messages
   dt consul [service]                      services, or instances + /version
   dt tool [name] ['{"json":"args"}']        call any agent tool (list without name)
+  dt joern <service> [branch]              build a saved Java CPG, or use --list to find saved analysis IDs
+      [--compare branch | --workspace id]  compare against another branch or uncommitted checkout
+      [--target entry] [--sink call]       also save an entry map or trace (accepts kafka:topic and "POST /path")
   dt doctor [--repo PROJECT/slug] [--deep]  why fetching repos or running tests fails here, with fixes
   dt showcase <service> [Class#method] [--envs a,b] [--ref branch] [--test-file Test.java]
                                            health, versions, passport, impact, a test run on master: one page
@@ -109108,6 +109622,19 @@ var commands = {
     const r = await S.run({ service, target, envs: opts.envs, ref: opts.ref, test, log: (l) => console.error(l) });
     if (!r.ok) process.exitCode = 1;
     return S.summary(r);
+  },
+  async joern(opts) {
+    const [service, branch, extra] = opts._;
+    if (!service || extra || opts.compare && opts.workspace) throw Error("Use dt joern SERVICE [BRANCH] [--compare BRANCH | --workspace ID]");
+    const compare = !!(opts.compare || opts.workspace && branch);
+    const name = compare ? "joern_compare" : "joern_service";
+    const args = opts.list ? { service, list: true } : { service, ...compare ? { before: branch || "HEAD", after: opts.compare } : { branch }, workspace: opts.workspace, target: opts.target, sink: opts.sink };
+    const call = (input) => require_tools().call(name, JSON.parse(JSON.stringify(input)), { source: "cli" });
+    let result = await call(args);
+    if (result.state === "running") console.error("Joern job " + result.job);
+    while (result.state === "running") result = await call({ job: result.job, waitMs: 3e4 });
+    if (result.error) process.exitCode = 1;
+    return result;
   },
   async tool(opts) {
     const [name, json] = opts._;

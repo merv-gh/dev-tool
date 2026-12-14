@@ -6995,9 +6995,12 @@ Workflow: [Explore a service and its surroundings](README.md#services) · Origin
 - [`code_search`](#tool-code_search)
 - [`code_symbols`](#tool-code_symbols)
 - [`code_read`](#tool-code_read)
+- [`service_boundaries`](#tool-service_boundaries)
+- [`change_investigate`](#tool-change_investigate)
 - [`impact`](#tool-impact)
 - [`ddl_snapshot`](#tool-ddl_snapshot)
 - [`workspace_open`](#tool-workspace_open)
+- [`workspace_resume`](#tool-workspace_resume)
 - [`workspace_list`](#tool-workspace_list)
 - [`workspace_read`](#tool-workspace_read)
 - [`workspace_write`](#tool-workspace_write)
@@ -7291,6 +7294,178 @@ Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) 
 
 </details>
 
+<a id="tool-service_boundaries"></a>
+
+### service_boundaries
+
+List all indexed service boundaries, including inbound and outbound REST, Kafka, database access and possible Spring advice. Use compare with an earlier snapshot to see changes. Includes timing and matching Joern ports.
+
+Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "oneOf": [
+    {
+      "required": [
+        "workspace"
+      ]
+    },
+    {
+      "required": [
+        "repo"
+      ]
+    },
+    {
+      "required": [
+        "service"
+      ]
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "workspace": {
+      "type": "string",
+      "description": "Checkout ID"
+    },
+    "repo": {
+      "type": "string",
+      "description": "Exact PROJECT/repo"
+    },
+    "service": {
+      "type": "string",
+      "description": "Passport service"
+    },
+    "env": {
+      "type": "string",
+      "enum": [
+        "dev"
+      ],
+      "default": "dev",
+      "description": "Environment"
+    },
+    "joern": {
+      "type": "boolean",
+      "default": false,
+      "description": "Require Joern"
+    },
+    "job": {
+      "type": "string",
+      "description": "Poll with the same arguments"
+    },
+    "compare": {
+      "type": "string",
+      "description": "Earlier snapshot for added and removed sites"
+    },
+    "kind": {
+      "type": "string",
+      "description": "Exact kind from counts"
+    },
+    "snapshot": {
+      "type": "string",
+      "description": "Pin subsequent pages"
+    },
+    "offset": {
+      "type": "integer",
+      "description": "Next offset",
+      "default": 0,
+      "minimum": 0
+    },
+    "limit": {
+      "type": "integer",
+      "description": "Page size",
+      "default": 30,
+      "minimum": 1,
+      "maximum": 100
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}
+```
+
+</details>
+
+<a id="tool-change_investigate"></a>
+
+### change_investigate
+
+Start before editing. Who consumes a topic, uses a table or calls this method? Return indexed owners, callers, possible library and Spring advice effects, test candidates, gaps and the next check. Use repo and full sha to match retained semantic evidence.
+
+Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "sink": {
+      "type": "string",
+      "description": "Joern paths: target=entry method, sink=call name. Either can be kafka:topic or POST /path"
+    },
+    "joern": {
+      "type": "boolean",
+      "default": false,
+      "description": "Require Joern for workspace discovery or trace a unique local call in an indexed source file"
+    },
+    "job": {
+      "type": "string",
+      "description": "Poll a workspace investigation with same workspace and target"
+    },
+    "workspace": {
+      "type": "string",
+      "description": "Only a checkout ID from workspace_resume. For PROJECT/repo omit workspace and set repos. Task edits require the exact source path as target."
+    },
+    "target": {
+      "type": "string",
+      "description": "Exact topic, schema.table, Class#method, source path or canonical id",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "env": {
+      "type": "string",
+      "enum": [
+        "dev"
+      ],
+      "default": "dev",
+      "description": "Environment"
+    },
+    "db": {
+      "type": "string",
+      "description": "Exact database"
+    },
+    "repos": {
+      "description": "Index keys: PROJECT/repo, name, glob, workspace id or immutable revisionKey from code_index; comma separated. Empty: latest fetched repos.",
+      "type": "string"
+    },
+    "repo": {
+      "type": "string",
+      "description": "Exact retained repository"
+    },
+    "sha": {
+      "type": "string",
+      "description": "Exact retained revision"
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [
+    "target"
+  ],
+  "additionalProperties": false
+}
+```
+
+</details>
+
 <a id="tool-impact"></a>
 
 ### impact
@@ -7305,6 +7480,11 @@ Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) 
 {
   "type": "object",
   "properties": {
+    "include_effects": {
+      "type": "boolean",
+      "default": false,
+      "description": "Also trace outbound effects through indexed libraries and possible Spring advice"
+    },
     "target": {
       "type": "string",
       "description": "Canonical ID or legacy name; ambiguous names return candidates"
@@ -7436,7 +7616,7 @@ Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) 
 
 ### workspace_open
 
-Open/reuse a writable repo/ref checkout in the current authenticated task. Reconnects and restarts preserve its files and build state; reuse never pulls or resets. fresh=true creates a separate checkout. Different principals/tasks remain isolated. Indexed for code_search, impact and test_context. Edit with workspace_write, run test_run, export workspace_patch; workspace_push publishes only when requested and enabled.
+Open/reuse a writable repo/ref checkout. Open WebUI can reuse a matching checkout from another chat. Reconnects and restarts preserve its files and build state; reuse never pulls or resets. fresh=true creates a separate checkout. Different principals/tasks remain isolated. Indexed for code_search, impact and test_context. Edit with workspace_write, run test_run, export workspace_patch; workspace_push publishes only when requested and enabled.
 
 Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) · Origin: built-in
 
@@ -7491,11 +7671,68 @@ Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) 
 
 </details>
 
+<a id="tool-workspace_resume"></a>
+
+### workspace_resume
+
+Resume work across Open WebUI chats. Without arguments show the selection, last local save and choices. Pass project to inspect private project checkouts. Pass workspace and optional project to select for this chat. Read/write/test tools then use it directly. clear=true disconnects.
+
+Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "offset": {
+      "type": "integer",
+      "description": "Start at nextOffset",
+      "default": 0,
+      "minimum": 0
+    },
+    "workspace": {
+      "type": "string",
+      "description": "Exact checkout id"
+    },
+    "project": {
+      "type": "string",
+      "description": "Private global context id"
+    },
+    "local": {
+      "type": "boolean",
+      "default": false,
+      "description": "Inspect this chat instead of the selected project"
+    },
+    "clear": {
+      "type": "boolean",
+      "default": false,
+      "description": "Disconnect"
+    },
+    "revision": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Previous selection revision, null for initial selection"
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}
+```
+
+</details>
+
 <a id="tool-workspace_list"></a>
 
 ### workspace_list
 
-Retained workspaces in this authenticated task: id, repo, ref, commit, last use and whether files still exist. Another chat/task scope has its own list.
+List retained checkouts. Open WebUI includes this user’s other chats by last use. Select an id with workspace_resume to continue.
 
 Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) · Origin: built-in
 
@@ -7758,7 +7995,7 @@ Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) 
 
 ### workspace_patch
 
-Export workspace changes against its base commit as a downloadable Git patch, file counts and recorded test proof. Does not commit, push or run tests. Use workspace_push only when publishing is requested.
+Export current changes from this checkout, including other Open WebUI chats, against its base commit as a downloadable Git patch, file counts and recorded test proof. Does not commit, push or run tests. Use workspace_push only when publishing is requested.
 
 Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) · Origin: built-in
 
@@ -7770,16 +8007,14 @@ Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) 
   "properties": {
     "workspace": {
       "type": "string",
-      "description": "Workspace id"
+      "description": "Exact checkout id. Omit for selected or sole Open WebUI checkout"
     },
     "all": {
       "type": "boolean",
       "description": "Full available output; source and model context limits apply."
     }
   },
-  "required": [
-    "workspace"
-  ]
+  "required": []
 }
 ```
 
@@ -11232,7 +11467,7 @@ Workflow: [Capture and replay a minimal failing state](README.md#reproduce) · O
 
 ### scenario_run
 
-Run a verified scenario end to end. The node-container adapter arranges isolated reads, starts the actual service, invokes actions, independently observes effects and always stops. The test-run adapter runs reviewed real project tests with verified multi-DB fixtures and checks the independent observation report. Poll with job if still running; proof levels and unsupported boundaries remain explicit.
+Workspace alone runs automatic JVM regression checks against Git HEAD with temporary test sources. Supply package for a verified scenario. The node-container adapter arranges isolated reads, starts the actual service, invokes actions, independently observes effects and always stops. The test-run adapter runs reviewed real project tests with verified multi-DB fixtures and checks the independent observation report. Poll with job if still running; proof levels and unsupported boundaries remain explicit.
 
 Workflow: [Capture and replay a minimal failing state](README.md#reproduce) · Origin: built-in
 
@@ -11254,6 +11489,10 @@ Workflow: [Capture and replay a minimal failing state](README.md#reproduce) · O
       "type": "boolean",
       "description": "Include an interactive result view; default true",
       "default": true
+    },
+    "joern": {
+      "type": "boolean",
+      "description": "Require Java semantic indexing in automatic mode"
     },
     "job": {
       "type": "string",
@@ -16481,6 +16720,8 @@ Workflow: [Run a branch in a persistent service environment](README.md#service-e
 - [`which_analyses_exist`](#tool-which_analyses_exist)
 - [`what_happens_from`](#tool-what_happens_from)
 - [`where_value_flows`](#tool-where_value_flows)
+- [`joern_service`](#tool-joern_service)
+- [`joern_compare`](#tool-joern_compare)
 
 <a id="tool-repo_model"></a>
 
@@ -16728,8 +16969,7 @@ Workflow: [Code search, impact and Joern](README.md#joern) · Origin: built-in
     },
     "composite": {
       "type": "boolean",
-      "default": false,
-      "description": "Parse the exact service Java dependency closure together"
+      "description": "Java dependencies share one graph by default. False separates them, true also combines unrelated roots."
     },
     "reparse": {
       "type": "boolean",
@@ -18473,6 +18713,135 @@ Workflow: [Code search, impact and Joern](README.md#joern) · Origin: built-in
       "default": 30000,
       "minimum": 0,
       "maximum": 30000
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}
+```
+
+</details>
+
+<a id="tool-joern_service"></a>
+
+### joern_service
+
+Build and save a full Java Joern graph for service and branch (default HEAD). Optional target opens an entry map. Add sink for paths. Use list=true to find saved analysis IDs and comparisons.
+
+Workflow: [Code search, impact and Joern](README.md#joern) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "service": {
+      "type": "string",
+      "description": "Service name or PROJECT/repo"
+    },
+    "workspace": {
+      "type": "string",
+      "description": "Current uncommitted workspace ID"
+    },
+    "target": {
+      "type": "string",
+      "description": "Optional entry method, kafka:topic or METHOD /path"
+    },
+    "sink": {
+      "type": "string",
+      "description": "Optional sink call, kafka:topic or METHOD /path"
+    },
+    "job": {
+      "type": "string",
+      "description": "Poll returned job"
+    },
+    "waitMs": {
+      "type": "integer",
+      "description": "Wait up to 30 seconds",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 30000
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "branch": {
+      "type": "string",
+      "description": "Git branch, commit or saved analysis ID"
+    },
+    "list": {
+      "type": "boolean"
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}
+```
+
+</details>
+
+<a id="tool-joern_compare"></a>
+
+### joern_compare
+
+Compare two saved Java Joern graphs or Git branches for a service. Pass before and after, or before and workspace for uncommitted changes. Optional target and sink add before/after paths.
+
+Workflow: [Code search, impact and Joern](README.md#joern) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "service": {
+      "type": "string",
+      "description": "Service name or PROJECT/repo"
+    },
+    "workspace": {
+      "type": "string",
+      "description": "Current uncommitted workspace ID"
+    },
+    "target": {
+      "type": "string",
+      "description": "Optional entry method, kafka:topic or METHOD /path"
+    },
+    "sink": {
+      "type": "string",
+      "description": "Optional sink call, kafka:topic or METHOD /path"
+    },
+    "job": {
+      "type": "string",
+      "description": "Poll returned job"
+    },
+    "waitMs": {
+      "type": "integer",
+      "description": "Wait up to 30 seconds",
+      "default": 0,
+      "minimum": 0,
+      "maximum": 30000
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "before": {
+      "type": "string",
+      "description": "Baseline branch or saved analysis ID"
+    },
+    "after": {
+      "type": "string",
+      "description": "Candidate branch or saved analysis ID"
     },
     "all": {
       "type": "boolean",

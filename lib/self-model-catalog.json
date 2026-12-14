@@ -1,7 +1,7 @@
 {
   "protocol": "dt.repo-source/v1",
   "repo": "dev-tool",
-  "sourceDigest": "06b1f276c565ed64459bff7179a128ffabb906526d4e2eb058f8641d13a2b520",
+  "sourceDigest": "f850531e18d78afce4511780922858aabb3aec9537c6298dfe79fb1cb1a6702e",
   "machines": [
     {
       "id": "IO.atomic-file",
@@ -1475,7 +1475,7 @@
       "consumers": [
         {
           "file": "lib/tools.js",
-          "line": 1058,
+          "line": 1059,
           "snippet": "const activation=require('./state-machine').create(require('./lifecycles').registry,prior?'active':'missing');"
         }
       ],
@@ -3319,7 +3319,7 @@
       "consumers": [
         {
           "file": "lib/semantic-code.js",
-          "line": 180,
+          "line": 185,
           "snippet": "const lifecycle = require('./state-machine').create(require('./lifecycles').semanticPublication);"
         }
       ],
@@ -3407,7 +3407,7 @@
       "consumers": [
         {
           "file": "lib/semantic-code.js",
-          "line": 281,
+          "line": 286,
           "snippet": "const lifecycle = require('./state-machine').create(require('./lifecycles').deepQuery);"
         }
       ],

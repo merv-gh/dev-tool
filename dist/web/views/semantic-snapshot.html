@@ -1,0 +1,207 @@
+<!-- {"description":"Pinned Java service boundaries and structural Joern changes across branches or workspace snapshots.","sample":{"snapshots":[{"service":"orders","repo":"P/orders","branch":"master","sha":"434bba3","analysis":"example","sourceDigest":"120bda1"}],"counts":[{"symbol":38,"call":97,"port":1}],"rows":[{"category":"port","change":"detected","handler":"OrderController.submit","after":{"repo":"P/orders","file":"OrderController.java","line":19,"type":"http-ingress","boundary":{"method":"POST","path":"/orders"}}}],"total":1}} -->
+<style>
+.jsnap{font-size:13px;overflow-wrap:anywhere}
+.jsnap h1{font-size:18px;margin:0 0 12px}
+.jsnap .pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:10px}
+.jsnap .card,.jsnap article{border:1px solid var(--line);border-radius:8px;margin-bottom:10px;padding:12px;min-width:0}
+.jsnap .card{background:var(--soft)}
+.jsnap .key{color:var(--muted);font-size:12px}
+.jsnap h2{font-size:15px;margin:5px 0}
+.jsnap header{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.jsnap .added{color:#168663}.jsnap .removed{color:#db624d}.jsnap .changed{color:var(--accent)}
+.jsnap pre{overflow-wrap:anywhere;white-space:pre-wrap;margin:5px 0;font-size:12px}
+.jsnap section{min-width:0;border-left:3px solid var(--line);padding-left:10px}
+.jsnap section.after{border-color:#168663}.jsnap section.before{border-color:#db624d}
+.jsnap input,.jsnap select{max-width:100%;box-sizing:border-box}
+.jsnap .stats{display:flex;gap:10px;flex-wrap:wrap;margin:8px 0}
+.jsnap details{margin:8px 0}
+.jsnap summary{cursor:pointer}
+.jsnap .warn{background:var(--warn-bg);color:var(--warn);padding:10px}
+</style>
+<div class="jsnap">
+ <h1 data-title></h1>
+ <div id="snap-cards" class="pair"></div>
+ <div id="snap-limits"></div>
+ <div id="snap-paths" class="stats"></div>
+ <details><summary>Reopen using pinned analysis IDs</summary><pre id="snap-replay"></pre></details>
+ <header><h2 id="snap-summary"></h2><select aria-label="Record type" id="snap-category"><option value="">All types</option></select><input id="snap-search" type="search" placeholder="Method, file, topic or route" aria-label="Filter this page"><span id="snap-matches" class="key"></span></header>
+<style>
+.jsnap .toolbar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:10px 0}
+.jsnap button{cursor:pointer;border:1px solid var(--line);border-radius:5px;background:var(--soft);color:inherit;padding:5px 10px;font:inherit}
+.jsnap button[aria-pressed=true]{color:white;background:#2959ac}
+.jsnap .tracks{overflow:auto;max-height:420px;padding-bottom:4px}
+.jsnap .tracks>div{display:grid;gap:2px;margin-bottom:2px}
+.jsnap .tracks button{border:0;border-radius:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left;font:12px/18px ui-monospace,monospace;color:#12233e;background:#d9e7fc;padding:5px 9px}
+.jsnap .tracks .repo{background:#364968;color:white}
+.jsnap .tracks .method{background:#dcdaf9}
+.jsnap .tracks .added{background:#a2e8cc}
+.jsnap .tracks .removed{background:#ffbbb4}
+.jsnap .tracks .changed{background:#ffda90}
+.jsnap .tracks .potential{background:#dce1ea}
+.jsnap .tracks .blank{background:var(--soft)}
+.jsnap .tracks button:hover,.jsnap .tracks button:focus,.jsnap .tracks button.active{box-shadow:inset 0 0 0 2px #2654bd}
+.jsnap .inspector{margin:10px 0 18px;border:1px solid var(--line);padding:12px;border-radius:7px}
+.jsnap .inspector pre{padding:5px;background:var(--soft)}
+.jsnap mark{color:#442508;background:#ffe4a6}
+.jsnap .before mark{background:#ffcdc9}.jsnap .after mark{background:#abefd2}
+.jsnap .fields{display:grid;grid-template-columns:minmax(70px,1fr) repeat(2,minmax(0,2fr));margin-top:8px;font-size:12px}
+.jsnap .fields>*{border-top:1px solid var(--line);padding:6px 5px;white-space:pre-wrap}
+.jsnap .fields code{font-size:12px}
+.jsnap .toolbar h2{margin-right:auto}
+.jsnap .card{padding:8px 12px}.jsnap .stats:empty{display:none}
+.jsnap .card h2,.jsnap .card .stats,.jsnap .card details{display:inline-block;margin:2px 6px}
+.jsnap .card .stats span{margin-right:8px}
+</style>
+<div id="snap-observed"></div>
+<div class="toolbar"><h2>Change map</h2><div id="snap-kinds"></div><button id="snap-depth">Collapse calls</button><button id="snap-reset">Reset zoom</button></div>
+<div id="snap-caption" class="key"></div>
+<div id="snap-chart" class="tracks"></div>
+<div id="snap-inspector"></div>
+ <h2>Source records</h2><div id="snap-items"></div>
+ <div id="snap-more"></div>
+</div>
+<script>
+(()=>{
+ const d=DATA,E=dt.esc,$=id=>document.getElementById(id),pair=d.snapshots.length===2;
+ dt.title(META.title||'Joern service');
+ $('snap-cards').innerHTML=d.snapshots.map((s,i)=>{
+   const counts=d.counts[i];
+   return '<div class="card"><span class="key">'+(pair?(i?'AFTER':'BEFORE'):'SNAPSHOT')+' · '+E(s.repo)+'</span><h2>'+E(s.workspace?'Workspace '+s.workspace:s.branch)+'</h2><code>'+E((s.sha||'').slice(0,12))+' · source '+E(s.sourceDigest.slice(0,12))+'</code><div class="stats">'+
+     [['symbol','methods'],['call','calls'],['guard','guards'],['port','boundaries']].map(([key,label])=>'<span><b>'+(counts[key]||0)+'</b> '+label+'</span>').join('')+'</div><details><summary>Saved analysis</summary><pre>'+E(JSON.stringify(s,null,2))+'</pre></details></div>';
+ }).join('');
+ const limits=[...(d.pathsLimited?['Caller or effect preview limited.']:[]),...(d.truncated?['Projection truncated. Missing records can affect this comparison.']:[]),...d.warnings||[]];
+ $('snap-limits').innerHTML=(limits.length?'<div class="warn">'+limits.map(x=>E(x)).join('<br>')+'</div>':'')+'<p class="key">Static source evidence. '+(pair?'Effects paired by content, destination, then order. ':'')+'One possible caller chain per effect. Reachability alone cannot prove value flow.</p>';
+ for(const item of d.views||[]){
+   const link=document.createElement('a');
+   if(!/^https?:\/\//.test(item.view))continue;
+   link.href=item.view;link.target='_blank';link.rel='noopener noreferrer';link.textContent=item.label+' ↗';$('snap-paths').append(link);
+ }
+ const tool=pair?'joern_compare':'joern_service';
+ $('snap-replay').textContent=tool+'('+JSON.stringify(d.replay,null,2)+')';
+ $('snap-summary').textContent=pair?['added','changed','removed'].map(k=>(d.changes[k]||0)+' '+k).join(' · '):d.total+' boundaries';
+ for(const category of new Set(d.rows.map(r=>r.category)))$('snap-category').add(new Option(category,category));
+ function cell(r,side){
+   if(!r)return '<section class="key">No corresponding record</section>';
+   const b=r.boundary||{},label=[r.type,b.method,b.path||b.pathExpression,b.topic||b.pattern||b.topicExpression||b.operation,[b.schema,b.table].filter(Boolean).join('.')].filter(Boolean).join(' · ');
+   const location=[r.repo,r.file,r.line].filter(Boolean).join(' · '),url=DTSourceFlow.links(r,META)[0]?.[1];
+   const code=r.guard||r.code||r.sql||r.signature||r.kind||'';
+   return '<section class="'+(pair?side:'')+'"><div class="key">'+(pair?side.toUpperCase()+' · ':'')+(url?'<a target="_blank" rel="noopener noreferrer" href="'+E(url)+'">'+E(location)+'</a>':E(location))+'</div><strong>'+E(label)+'</strong><pre>'+E(code)+'</pre>'+(r.bodyDigest?'<span class="key">Body '+E(r.bodyDigest.slice(0,12))+'</span>':'')+'</section>';
+ }
+ function label(r){
+   const b=r.boundary||{};
+   return [b.method,b.path||b.topic||b.pattern||b.topicExpression||[b.schema,b.table].filter(Boolean).join('.')||b.operation].filter(Boolean).join(' ')||r.type||r.kind||r.guard||r.code||r.signature||'';
+ }
+ function highlight(a,b){
+   if(!a||!b||a===b)return E(a||'');
+   let i=0,j=0;
+   while(i<a.length&&a[i]===b[i])i++;
+   while(j<Math.min(a.length,b.length)-i&&a.at(-j-1)===b.at(-j-1))j++;
+   return E(a.slice(0,i))+'<mark>'+E(a.slice(i,a.length-j))+'</mark>'+E(a.slice(a.length-j));
+ }
+ function fields(a,b){
+   let html='';
+   for(const k of new Set([...Object.keys(a),...Object.keys(b)])){
+     const x=a[k],y=b[k];
+     html+='<span class="key">'+E(k)+'</span><code class="before">'+(x===undefined?'—':highlight(x,y))+'</code><code class="after">'+(y===undefined?'—':highlight(y,x))+'</code>';
+   }
+   return html?'<div class="fields"><b>Field</b><b>Before</b><b>After</b>'+html+'</div>':'';
+ }
+ function link(r){
+   const url=DTSourceFlow.links(r,META)[0]?.[1],loc=E(r.repo+' / '+r.file+':'+r.line+(r.column?':'+r.column:''));
+   return url?'<a target="_blank" rel="noopener noreferrer" href="'+E(url)+'">'+loc+'</a>':loc;
+ }
+ const signals=d.observations;
+ if(pair){
+   $('snap-observed').innerHTML=signals?'<details open><summary><b>Observed effects</b> · '+signals.cases+' replay cases · '+signals.total+' differing events'+(signals.limited?' · preview limited':'')+'</summary><p class="key">Generated HEAD and workspace runs · paired by case, destination and event position. Empty means the probe saw zero events.</p>'+signals.events.map(e=>'<details><summary>'+E(e.id+' · '+e.key+' · '+e.beforeCount+' → '+e.afterCount+' · event '+e.index)+'</summary>'+fields(e.before,e.after)+'</details>').join('')+'</details>':'<div class="key">No matching replay. Database rows, serialized messages and HTTP requests are unverified.</div>';
+ }
+ const current=r=>r.after||r.before;
+ const family=r=>({'db':'Database',kafka:'Kafka',http:'HTTP'})[current(r).type?.split('-')[0]]||'Code';
+ const marks={changed:'∆',added:'+',removed:'−',potential:'?',detected:'•'};
+ let filter='',zoom=null,expanded=true,selected;
+ const short=n=>(n||'').split(':')[0].split('.').slice(-2).join('.');
+ function stack(r){
+   const x=current(r),frames=x.frames||[],path=[];
+   function push(kind,name,key=name){path.push({kind,name,key});}
+   for(const f of frames.length?frames:[{repo:x.repo,name:r.handler}]){
+     if(path.at(-1)?.repo!==f.repo)push('repo',f.repo);
+     if(f.entry)push('route',label({boundary:f.entry})||'Entry');
+     if(expanded){
+       push('method',(f.callback?'↳ candidate · ':'')+short(f.name)+' · '+f.line,f.name);
+       if(f.site&&f.site.category!=='symbol'&&(!f.site.code||f.site.code!==x.code))push('changed','∆ L'+f.site.line+' '+(f.site.guard||f.site.code||f.site.kind));
+     }
+     path.at(-1).repo=f.repo;
+   }
+   return path;
+ }
+ function inspect(r){
+   const inputs=v=>v?{...(v.sourceOrder?{'Source order':String(v.sourceOrder)}:{}),...(v.sql?{[v.queryKind||'SQL']:v.sql}:{}),...v.inputs}:{};
+   const side=(v,k,other)=>{
+     if(!v)return '<section class="key">No corresponding record</section>';
+     const sites=(v.frames||[]).filter(f=>f.site&&f.site.category!=='symbol'&&(!f.site.code||f.site.code!==v.code));
+     return '<section class="'+k+'"><div class="key">'+k.toUpperCase()+' · '+link(v)+'</div>'+
+       (v.declaration?'<div>Declaration · '+link(v.declaration)+'</div>':'')+
+       sites.map(f=>'<div class="key">'+E(f.site.category)+' · '+link(f.site)+'</div><pre>'+E(f.site.guard||f.site.code||'')+'</pre>').join('')+
+       '<pre>'+highlight(v.guard||v.code||v.signature,other?.guard||other?.code||other?.signature)+'</pre>'+
+       (v.frames?.length?'<details><summary>Call sites ('+v.frames.length+')</summary>'+v.frames.map(f=>'<p>'+E((f.callback?'Possible callback · ':'')+f.name)+'<br>'+link(f)+'</p>').join('')+'</details>':'')+'</section>';
+   };
+   const keys=new Set([r.before,r.after].filter(Boolean).map(x=>{
+     const b=x.boundary||{};
+     if(x.type==='db-write'&&b.table)return 'table '+[b.schema,b.table].filter(Boolean).join('.');
+     if(x.type==='kafka-produce'&&b.topic)return 'kafka '+b.topic;
+     if(x.type==='http-egress'&&b.method&&b.path)return 'http '+b.method+' '+(b.host||'')+b.path;
+   }));
+   const replay=(signals?.events||[]).filter(e=>keys.has(e.key)).map(e=>'<h2>Observed at '+E(e.key)+' · '+E(e.id)+' · event '+e.index+'</h2><div class="key">Same destination · '+e.beforeCount+' → '+e.afterCount+' events. The probe does not identify a unique call site.</div>'+fields(e.before,e.after)).join('');
+   $('snap-inspector').innerHTML='<div class="inspector"><header><b>'+E(marks[r.change]+' '+r.change+' · '+(current(r).type||r.category))+'</b><code>'+E(label(current(r)))+'</code></header><div class="pair">'+(pair?side(r.before,'before',r.after):'')+side(r.after,pair?'after':'source',r.before)+'</div>'+replay+(pair?fields(inputs(r.before),inputs(r.after)):'')+'</div>';
+ }
+ function chart(rows){
+   const effects=rows.filter(r=>r.category==='port');
+   const groups={'Effects':effects,'Database':effects.filter(r=>family(r)==='Database'),'Kafka':effects.filter(r=>family(r)==='Kafka'),'HTTP':effects.filter(r=>family(r)==='HTTP'),'Code':rows.filter(r=>r.category!=='port')};
+   if(!groups[filter]?.length)filter=effects.length?'Effects':'Code';
+   $('snap-kinds').innerHTML='';
+   for(const [name,list] of Object.entries(groups))if(list.length){
+     const b=document.createElement('button');b.textContent=name+' '+list.length;b.setAttribute('aria-pressed',name===filter);
+     b.onclick=()=>{filter=name;zoom=null;chart(rows)};$('snap-kinds').append(b);
+   }
+   const tracks=(zoom||groups[filter]).map(r=>({r,path:stack(r)})).sort((a,b)=>a.path.map(f=>f.key).join('/').localeCompare(b.path.map(f=>f.key).join('/'))||current(a.r).line-current(b.r).line);
+   const box=$('snap-chart');box.innerHTML='';$('snap-inspector').innerHTML='';
+   $('snap-reset').disabled=!zoom;
+   $('snap-depth').textContent=expanded?'Collapse calls':'Expand calls';
+   $('snap-depth').onclick=()=>{expanded=!expanded;chart(rows)};
+   $('snap-reset').onclick=()=>{zoom=null;chart(rows)};
+   $('snap-caption').textContent=tracks.length?'One column per record · select a frame to zoom, a leaf to inspect · ∆ changed   + added   − removed   ? possible impact':'';
+   if(!tracks.length)return;
+   if(!tracks.some(t=>t.r===selected))selected=tracks[0].r;
+   const depth=Math.max(...tracks.map(t=>t.path.length));
+   for(let level=0;level<=depth;level++){
+     const line=document.createElement('div');
+     line.style.gridTemplateColumns='repeat('+tracks.length+',minmax(152px,1fr))';
+     for(let i=0;i<tracks.length;){
+       const {r,path}=tracks[i],leaf=level===depth;
+       const f=leaf?{kind:r.change,name:marks[r.change]+' '+(current(r).type||r.category)+' · '+label(current(r))}:path[level];
+       let j=i+1;
+       while(!leaf&&j<tracks.length&&path.slice(0,level+1).every((p,k)=>p.key===tracks[j].path[k]?.key)&&f&&f.name===tracks[j].path[level]?.name)j++;
+       const b=document.createElement(f?'button':'span');b.style.gridColumn='span '+(j-i);b.className=f?.kind||'blank';
+       if(f){
+         b.title=b.textContent=f.name;
+         const slice=tracks.slice(i,j).map(t=>t.r);
+         if(leaf&&selected===r)b.classList.add('active');
+         b.onclick=()=>{if(leaf){selected=r;box.querySelector('.active')?.classList.remove('active');b.classList.add('active');inspect(r)}else{zoom=slice;chart(rows)}};
+       }
+       line.append(b);i=j;
+     }
+     box.append(line);
+   }
+   inspect(selected);
+ }
+ function render(){
+   const q=$('snap-search').value.toLowerCase(),category=$('snap-category').value;
+   const rows=d.rows.filter(r=>(!category||r.category===category)&&JSON.stringify(r).toLowerCase().includes(q));
+   zoom=null;
+   chart([...rows,...(d.impacted||[]).filter(r=>(!category||category==='port')&&JSON.stringify(r).toLowerCase().includes(q))]);
+   $('snap-matches').textContent=rows.length+' of '+d.rows.length+' on this page';
+   $('snap-items').innerHTML=rows.map(r=>'<article><header><b class="'+E(r.change)+'">'+E(r.change)+'</b><span>'+E(r.category)+'</span><code>'+E(r.handler||'')+'</code></header><div class="pair">'+(pair?cell(r.before,'before'):'')+cell(r.after,'after')+'</div></article>').join('')||'<p class="key">'+(d.rows.length?'No matches on this page.':pair?'No differences on this page.':'No retained boundaries on this page.')+'</p>';
+ }
+ $('snap-search').oninput=render;$('snap-category').onchange=render;render();
+ if(d.nextOffset!=null)$('snap-more').textContent='Next page · '+tool+'('+JSON.stringify({...d.replay,offset:d.nextOffset})+')';
+})();
+</script>

@@ -6,7 +6,7 @@
     const kind=/kafka|topic/.test(type)?'Kafka':/^(db-|pg-|table|postgres|function)/.test(type)?'Postgres':
       /http|rest|^api$/.test(type)?'REST':n.kind==='port'||n.boundary?'Boundary':n.service?'Service':n.library?'Library':'Repository';
     const boundary=!['Repository','Service','Library'].includes(kind);
-    const label=boundary ? b.topic || [b.method,b.path].filter(Boolean).join(' ') ||
+    const label=boundary ? b.topic || b.pattern || b.topicExpression || (b.defaultTopic?'Default topic':b.operation) || [b.method,b.path||b.pathExpression].filter(Boolean).join(' ') ||
       [b.schema||n.schema,b.table||(type==='table'?n.name:null)].filter(Boolean).join('.') || b.target || n.evidence?.code || n.name || n.code || kind :
       n.service || n.repo?.split('/').pop() || 'Unresolved source';
     const file=n.file?.split('/').pop(), owner=n.owner?.split('.').pop() || file?.replace(/\.[^.]*$/,'');
@@ -82,7 +82,7 @@
           const end=port?describe(port).label:n.code||n.kind;
           // Multiple ingress annotations are alternatives, never consecutive hops.
           const route=port?[...nodes,port]:nodes;
-          paths.push({nodes:ingress.length===1?[ingress[0],...route]:route,label:end,proof:{status:'Static control / call route'},effect:!!port});
+          paths.push({entryAlternatives:ingress.length>1?ingress:undefined,nodes:ingress.length===1?[ingress[0],...route]:route,label:end,proof:{status:'Static control / call route'},effect:!!port});
         }
       }
       for(const {to,kind} of out.get(id)||[])if(!prev.has(to)){
@@ -105,6 +105,28 @@
     });
   }
 
+  // Keep alternative annotations out of the numbered native CPG steps.
+  function endpoints(anchor,ports,meta,side){
+    const row=document.createElement('div');
+    row.className='sf-endpoints';
+    if(side)row.append(side+' · ');
+    for(const [key,title] of [['from','Source'],['to','Sink']]){
+      if(!ports[key]?.length)continue;
+      const group=document.createElement('div');
+      group.append(title+' · ');
+      ports[key].forEach((port,i)=>{
+        if(i)group.append(' or ');
+        const d=describe(port),url=links(port,meta)[0]?.[1];
+        const node=document.createElement(url?'a':'strong');
+        node.textContent=d.kind+' · '+d.label;
+        node.title=[port.portType,port.repo,port.file,port.line].filter(Boolean).join(' · ');
+        if(url){node.href=url;node.target='_blank';node.rel='noopener noreferrer';}
+        group.append(node);
+      });
+      row.append(group);
+    }
+    anchor.after(row);
+  }
   function mount(host,paths,{meta=root.META||{},onStep,initial=0}={}){
     paths=paths.filter(p=>p?.nodes?.length);
     host.replaceChildren();host.hidden=!paths.length;
@@ -127,6 +149,7 @@
     const first=button('Source',()=>step(0)),last=button('Sink',()=>step(path.nodes.length-1));
     const scrub=el('div','sf-scrub');scrub.append(bars,slider);overview.append(first,scrub,last);
     bar.append(levels);chart.append(track);box.append(bar,overview,index,chart,info,note);host.append(box);
+    if(paths[0].entryAlternatives)endpoints(bar,{from:paths[0].entryAlternatives},meta);
     chart.tabIndex=0;chart.setAttribute('aria-label','Source to sink in retained order');
     const open=new Set(),expanded=new Set();
     let path,groups,active,depths;
@@ -298,6 +321,6 @@
     section.append('Static mapping only. Execution, parameter binding and affected rows are unverified.');
     anchor.after(section);
   }
-  const api={repositoryEffects,runs,describe,links,routes,nesting,mount};
+  const api={endpoints,repositoryEffects,runs,describe,links,routes,nesting,mount};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.DTSourceFlow=api;
 })(globalThis);

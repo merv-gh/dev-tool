@@ -223,3 +223,34 @@ Index the Java revision again after upgrading. New analyses retain repository an
 Use `semantic_query` with `operation:"ports"` to find candidate reads and writes. Select a unique boundary by port ID, or use e.g. `to:{"kind":"db-write","schema":"sales","name":"orders","argument":2}` in a dataflow query. The endpoint is the second Java argument at the repository call. SQL execution and parameter binding require runtime evidence. A boundary can exist even when Joern finds no value path.
 
 Literal native queries, simple JPQL entity references and Spring Data method names produce different evidence. Inferred snake-case names are marked. Dynamic queries, custom proxies, ambiguous targets and missing entity mappings may remain unresolved. No database or deployment identity is inferred from a table name.
+
+### Service snapshots and branch comparisons
+
+Run one command per investigation. The CLI starts an owned job and waits for it.
+
+```sh
+node cli.js joern orders master
+node cli.js joern orders feature/audit
+node cli.js joern orders --list
+node cli.js joern orders "$BASELINE_ID"
+node cli.js joern orders "$BASELINE_ID" --compare "$CANDIDATE_ID"
+node cli.js joern orders master --compare feature/audit
+node cli.js joern orders "$BASELINE_ID" --workspace "$WORKSPACE_ID"
+node cli.js joern orders "$BASELINE_ID" --compare "$CANDIDATE_ID" --target 'POST /orders' --sink 'kafka:orders.created'
+```
+
+In Open WebUI use `joern_service({"service":"orders","branch":"master"})` and `joern_compare({"service":"orders","before":"master","after":"feature/audit"})`. Poll the same tool with the returned `job` and `waitMs:30000`. For a dirty checkout substitute `workspace` for `after`. The service can also be `PROJECT/repo`. Without a branch, a build uses the default Git head. Branch names resolve again on each request. Use the returned `snapshots[].analysis` IDs to avoid fetching or rebuilding, including for a workspace that has since changed. `joern_service` with `list:true` finds saved IDs and comparison links. A view can expire from result history. Pass the pinned `replay` arguments to regenerate it.
+
+In Admin → Semantic & ports, use **Open baseline** and **Open candidate** to build or read either side independently. In **Saved snapshots**, choose **Open snapshot** to inspect one version, or **Use as baseline** and **Use as candidate** followed by **Compare** to diff the pinned versions without fetching branches. The single-snapshot view lists retained boundaries. Comparison scans both retained Java projections and pages the differences in groups of 200. It compares method body digests, calls, guards, recorded facts and ports by source and occurrence. It ignores line-only shifts. A moved or inserted occurrence can change how repeated calls pair up. A truncated projection or missing library limits what can be inferred.
+
+An optional `target` adds entry maps. Adding `sink` also selects the value and control path comparison. For example, use `target:"kafka:orders.created"` with `sink:"POST /audit"`. The same selectors work in `change_investigate`. Literal paths include controller prefixes. Multiple listener topics are alternatives. Template operations such as flush and metadata reads are visible as `kafka-operation`, while send and sendDefault are producer candidates. Dynamic names remain expressions. A link between deployments requires separate cluster or host and routing evidence.
+
+### Reading the change map
+
+Select a repository, route or method to zoom into its effects. Collapse calls for a service-level overview. Select a leaf for the two pinned source locations, guard or assignment, SQL or declared JPQL, Java arguments and call sites. Select **Code** for changes without a detected effect. Filters and search apply to the current page. Each column represents one record, with its candidate caller chain above it. Width counts records, independent of execution time.
+
+Within a method the comparison pairs identical effects first, then matches destinations and finally pairs remaining effects by kind in source order. The map shows one static chain per effect. A question mark flags an unchanged sink reachable from a method with changes, including possible Spring callbacks. A method can have many callers and a changed guard can be unrelated to the sink. Use a focused target and sink for Joern value flow. The preview searches up to 24 frames, 16 parents per frame, 96 methods per sink and 12,000 methods per side. It checks up to 4,000 unchanged sinks and displays up to 60 possible impacts. Missing edges, dynamic SQL, ORM-generated statements and serializer internals can leave details unknown.
+
+For local synthetic test data, set `DT_SEMANTIC_VALUES=1` on the dt process before running `test_run({"workspace":"ID","behavior":true,"joern":true})`. Then compare that workspace with its HEAD commit via `joern_compare`. This opts into retaining masked field previews in the scoped semantic cache and saved views. Use disposable inputs only. The generated replay compares identical inputs by case, destination and ordered event position. It displays up to 50 differing events, 80 fields per side and 512 characters per field. Kafka keys and values are decoded from captured bytes when readable. Opaque bytes display their length. Database fields come from captured row mutations. SQL in the source inspector comes from the projection. A matching destination alone cannot attribute a row to a particular call. Differences remain visible even if the regression assertion fails.
+
+Only complete paired generated reports for matching HEAD, root source digests, workspace revision set and library pins supply values. Arbitrary branch comparisons, reviewed project contracts and missing reports use static evidence. A zero event count requires an explicit empty event array. Saved views retain their original evidence until pruned.

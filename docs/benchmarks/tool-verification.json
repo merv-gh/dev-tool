@@ -1,6 +1,6 @@
 {
   "protocol": "dt.release-inventory/v1",
-  "sourceDigest": "06b1f276c565ed64459bff7179a128ffabb906526d4e2eb058f8641d13a2b520",
+  "sourceDigest": "f850531e18d78afce4511780922858aabb3aec9537c6298dfe79fb1cb1a6702e",
   "tools": [
     {
       "name": "find",
@@ -393,6 +393,7 @@
       "inputSchema": true,
       "resultContract": false,
       "referenceTests": [
+        "test/admin-semantic.test.js",
         "test/workbench-explorer-ui.test.js"
       ],
       "integrationReferences": [
@@ -3136,6 +3137,28 @@
       "integrationReferences": []
     },
     {
+      "name": "joern_service",
+      "group": "semantic",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/semantic-runtime.test.js"
+      ],
+      "integrationReferences": []
+    },
+    {
+      "name": "joern_compare",
+      "group": "semantic",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/semantic-runtime.test.js"
+      ],
+      "integrationReferences": []
+    },
+    {
       "name": "data_index",
       "group": "pg",
       "origin": "built-in",
@@ -4506,6 +4529,7 @@
     "semantic-analysis",
     "semantic-flow-map",
     "semantic-path-trace",
+    "semantic-snapshot",
     "service-environment",
     "table",
     "task-run",

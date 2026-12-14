@@ -3,7 +3,7 @@ const source=fs.readFileSync(path.join(__dirname,'../web/admin-semantic.js'),'ut
 function harness(call=async()=>({result:{}})){
  const elements=new Map(),element=()=>({value:'',textContent:'',innerHTML:'',hidden:false,disabled:false,style:{},dataset:{},options:[],children:[],addEventListener(){},querySelectorAll:()=>[],replaceChildren(){this.innerHTML='';this.children=[];},focus(){}}),$=id=>{if(!elements.has(id))elements.set(id,element());return elements.get(id);};let discard=true;const requests=[];
  const context=vm.createContext({ DTState: require('../lib/state-machine'),$,URLSearchParams,JSON,console,location:{hash:'#semantic'},env:()=> 'dev',runtimeScopeVersion:new (require('../lib/state-machine').Revision)(),tab:'semantic',setTimeout:()=>1,clearTimeout(){},confirm:()=>discard,rtEsc:value=>String(value??'').replace(/</g,'&lt;'),rtNativeView:()=>null,rtDisclosure:(_,value)=>JSON.stringify(value),api:async(url,args)=>{requests.push({url,args});return call(url,args);},show(){},showJob(){},document:{addEventListener(){}},window:{addEventListener(){}}});vm.runInContext(source,context);
- const schemas=[...require('../lib/tools-semantic')({str:description=>({type:'string',description}),int:(description,value)=>({type:'integer',default:value,description}),env:{type:'string'}}),...require('../lib/tools-passport-edit')({str:description=>({type:'string',description}),int:(description,value)=>({type:'integer',default:value,description})})].map(({input,required,...tool})=>({...tool,inputSchema:{type:'object',properties:input,required:required||[]}}));
+ const schemas=[...require('../lib/joern-service')({str:description=>({type:'string',description}),int:(description,value)=>({type:'integer',default:value,description})}),...require('../lib/tools-semantic')({str:description=>({type:'string',description}),int:(description,value)=>({type:'integer',default:value,description}),env:{type:'string'}}),...require('../lib/tools-passport-edit')({str:description=>({type:'string',description}),int:(description,value)=>({type:'integer',default:value,description})})].map(({input,required,...tool})=>({...tool,inputSchema:{type:'object',properties:input,required:required||[]}}));
  context.schemas=schemas;vm.runInContext('semanticAdminTools=schemas; semanticAdminLoaded=true;semanticAdminInit()',context);
  return {$,requests,run:code=>vm.runInContext(code,context),discard:value=>discard=value};
 }
@@ -24,4 +24,29 @@ test('entry-to-exit preset uses the selected exact analysis and prepares without
 test('semantic replies are ignored across stories and drafts typed during a call remain dirty',async()=>{
  let finish;const waiting=new Promise(resolve=>finish=resolve),h=harness(async()=>waiting);h.run("semanticAdminPrepare('semantic_query')");const pending=h.run('semanticAdminRun()');h.$('smArgs').value='{"operation":"symbols","query":"new draft"}';h.$('smArgs').oninput();finish({result:{results:[]}});await pending;assert.equal(h.run('semanticAdminDirty.value'),true);assert.match(h.$('smArgs').value,/new draft/);
  let finishOld;const waitOld=new Promise(resolve=>finishOld=resolve),other=harness(async()=>waitOld);other.run("semanticAdminPrepare('semantic_query')");const old=other.run('semanticAdminRun()');other.run('runtimeScopeVersion.value++;semanticAdminClear()');finishOld({result:{secret:'old story result'}});await old;assert.equal(other.$('smAdminOutput').innerHTML,'');assert.equal(other.run('semanticAdminPorts'),null);
+});
+
+test('snapshot action uses the selected service, baseline and one candidate',async()=>{
+ const h=harness();h.$('smService').value='orders';h.$('smBase').value='master';
+ await h.$('smBuildSnapshot').onclick();
+ assert.equal(h.requests[0].url,'/api/tool/joern_service');
+ assert.deepEqual(JSON.parse(JSON.stringify(h.requests[0].args)),{service:'orders',branch:'master'});
+ h.$('smWork').value='draft';h.$('smAfter').value='feature';
+ await h.$('smCompareSnapshot').onclick();assert.equal(h.requests.length,1);
+ h.$('smAfter').value='';h.$('smTarget').value='POST /orders';h.$('smSink').value='kafka:orders.created';
+ await h.$('smCompareSnapshot').onclick();
+ assert.equal(h.requests[1].url,'/api/tool/joern_compare');
+ assert.deepEqual(JSON.parse(JSON.stringify(h.requests[1].args)),{service:'orders',before:'master',workspace:'draft',target:'POST /orders',sink:'kafka:orders.created'});
+});
+
+test('candidate opens independently without applying a baseline or losing the selected pair',async()=>{
+ const h=harness();h.$('smService').value='orders';h.$('smBase').value='master';h.$('smAfter').value='feature/audit';
+ await h.$('smBuildCandidate').onclick();
+ assert.equal(h.requests[0].url,'/api/tool/joern_service');
+ assert.deepEqual(JSON.parse(JSON.stringify(h.requests[0].args)),{service:'orders',branch:'feature/audit'});
+ await h.$('smCompareSnapshot').onclick();
+ assert.deepEqual(JSON.parse(JSON.stringify(h.requests[1].args)),{service:'orders',before:'master',after:'feature/audit'});
+ h.$('smAfter').value='';h.$('smWork').value='draft';
+ await h.$('smBuildCandidate').onclick();
+ assert.deepEqual(JSON.parse(JSON.stringify(h.requests[2].args)),{service:'orders',workspace:'draft'});
 });

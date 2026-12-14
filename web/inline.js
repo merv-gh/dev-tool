@@ -112,6 +112,8 @@ const dtInline = {
       const counts=d.flowMap?.counts||{};
       failed ||= ['failed','interrupted'].includes(d.state);
       summary = [d.state, `${counts.entries||0} entries`,`${counts.states||0} states`,`${counts.changes||0} changes`,`${counts.exits||0} exits`,d.truncated?'map bounded':null].filter(Boolean).join(' · ');
+    } else if (view === 'semantic-snapshot') {
+      summary = (d.total||0)+(d.snapshots?.length===2?' changes':' boundaries');
     } else if (view === 'semantic-analysis') {
       const state = typeof d.job === 'object' ? d.job.state : d.state;
       failed ||= ['failed', 'interrupted'].includes(state);
@@ -140,7 +142,7 @@ const dtInline = {
     else if (view === 'json') summary = Array.isArray(data) ? `${data.length} items` : data && typeof data === 'object' ? `${Object.keys(data).length} fields` : 'Result';
     else if (view === 'list-diff') summary = d.counts ? `${(c.onlyFirst || 0) + (c.onlyLast || 0)} differences` : 'Compare values';
     else if (view === 'text-diff') summary = 'Compare changes';
-    return { title: meta.title || ({ code: 'JavaScript', 'code-cell': 'Code cell', 'semantic-analysis': 'Semantic analysis', 'passport-ports': 'Passport ports', tests: 'Test run', 'collection-report': d.collection || 'Collection suite', patch: `${d.repo || 'Workspace'} patch` })[view] || view.replace(/-/g, ' '), summary, open: failed || view === 'semantic-path-trace' && !!d.sides?.length || view === 'semantic-flow-map' && !!d.flowMap?.nodes?.length || ['diagram', 'knowledge-map'].includes(view) || view === 'code-cell' && ['queued', 'running', 'cancelling', 'draining'].includes(d.state) || view === 'semantic-analysis' && ['paths', 'slice'].includes(d.operation) && !!(d.results?.length || d.repositoryEffects?.length), failed };
+    return { title: meta.title || ({ code: 'JavaScript', 'code-cell': 'Code cell', 'semantic-analysis': 'Semantic analysis', 'passport-ports': 'Passport ports', tests: 'Test run', 'collection-report': d.collection || 'Collection suite', patch: `${d.repo || 'Workspace'} patch` })[view] || view.replace(/-/g, ' '), summary, open: failed || view === 'semantic-snapshot' || view === 'semantic-path-trace' && !!d.sides?.length || view === 'semantic-flow-map' && !!d.flowMap?.nodes?.length || ['diagram', 'knowledge-map'].includes(view) || view === 'code-cell' && ['queued', 'running', 'cancelling', 'draining'].includes(d.state) || view === 'semantic-analysis' && ['paths', 'slice'].includes(d.operation) && !!(d.results?.length || d.repositoryEffects?.length || d.transportEndpoints), failed };
   },
 
   mount(target, { title = 'Tool result', summary = '', open = false, failed = false } = {}) {

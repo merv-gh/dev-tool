@@ -251,3 +251,133 @@ class Order {}`);
  assert.match(e.sql,/update Order o/);
  assert.equal(e.runtime,'unverified');
 });
+
+test('HTTP controller → library KafkaTemplate and KafkaListener → HTTP retain exact call sites and isolate alternatives',async()=>{
+ const facts=[],transport=require('../lib/semantic-transport');
+ const app='repos/app/App.java',lib='repos/lib/Publisher.java';
+ transport.collect(facts,app,`package p;
+@RestController
+@RequestMapping("/api")
+class App {
+ @PostMapping("/orders")
+ public void submit(String body) { publisher.publish(body); }
+}`);
+ transport.collect(facts,lib,`package common;
+class Publisher {
+ private final KafkaTemplate<String, String> events;
+ private final RestTemplate client;
+ void publish(String body) {
+   events.send("orders", body);
+   events.sendDefault(body);
+   events.flush();
+ }
+ @KafkaListener(topics={"orders","retry"},groupId="sales")
+ public void consume(String key, String body) { client.postForEntity("/audit", body, String.class); }
+ @KafkaListener(topics="\${topic}")
+ void another(String event) {}
+}`);
+ const method=(id,name,owner,file,line,extra)=>symbol(id,name,owner+'.'+name,{owner,file,line,...extra});
+ const site=(id,caller,line,recv,name,args,full='<unresolvedNamespace>')=>({
+   ...call(id,caller,null,full+'.'+name+':void()'),name,file:lib,line,code:recv+'.'+name+'('+args.join(',')+')',
+   arguments:[recv,...args].map((code,index)=>({index,code,id:id+'-'+index}))});
+ const a=analysis('P/orders',sha('a'),[
+   method(1,'submit','p.App',app,6),method(2,'publish','common.Publisher',lib,5),
+   method(3,'consume','common.Publisher',lib,11,{parameters:[{id:'key',index:1,name:'key'},{id:'body',index:2,name:'body'}]}),
+   method(4,'another','common.Publisher',lib,13),
+   {...call(20,1,2,'common.Publisher.publish'),file:app,name:'publish',line:6},
+   site(21,2,6,'events','send',['"orders"','body'],'org.springframework.kafka.core.KafkaTemplate'),
+   site(22,2,7,'events','sendDefault',['body']),site(23,2,8,'events','flush',[]),
+   site(24,3,11,'client','postForEntity',['"/audit"','body','String.class']),
+   site(25,2,6,'other','send',['"unrelated"','body'],'other.Client'),
+   {type:'port',id:'native',portType:'kafka-produce',call:'21',method:'2',file:lib,line:6},
+   {type:'port',id:'consume',portType:'kafka-consume',method:'3',file:lib,line:11,code:'@KafkaListener(topics={"orders","retry"})'}
+ ],{sources:[{repo:'P/orders',prefix:'repos/app',sha:sha('a')},{repo:'P/common',prefix:'repos/lib',sha:sha('b')}]});
+ fs.writeFileSync(path.join(a.dir,'transports.json'),JSON.stringify(facts));
+ const ports=(await Q.query({operation:'ports'},[a])).results;
+ assert.deepEqual(ports.map(p=>p.portType).sort(),['http-egress','http-ingress','kafka-consume','kafka-consume','kafka-consume','kafka-operation','kafka-produce','kafka-produce']);
+ assert.equal(ports.find(p=>p.callId==='22').boundary.defaultTopic,true);
+ assert.equal(ports.find(p=>p.callId==='23').boundary.operation,'flush');
+ assert.equal(ports.find(p=>p.handlerName==='another').boundary.topic,undefined);
+ const from={kind:'http-ingress',method:'POST',route:'/api/orders'},to={kind:'kafka-produce',topic:'orders',argument:2};
+ const paths=await Q.query({operation:'paths',from,to},[a]);
+ assert.deepEqual(paths.results[0].nodes.map(n=>n.portType||n.name),['http-ingress','submit','publish','kafka-produce']);
+ assert.equal(paths.results[0].nodes.at(-1).repo,'P/common');
+ assert.equal(paths.results[0].nodes.at(-1).file,'Publisher.java');
+ assert.ok(paths.gaps.some(g=>g.kind==='unresolved-call'&&g.line===6));
+ assert.ok(!paths.gaps.some(g=>g.kind==='unresolved-call'&&g.line===7));
+ const queries=[],runQuery=async(_,q)=>{queries.push(q);return {records:[{type:'path',kind:'data-flow',nodes:[{file:lib,nodeId:'21-2',code:'body'}]},{type:'summary',gaps:[]}]};};
+ const flow=await Q.query({operation:'paths',mode:'dataflow',from,to},[a],{runQuery});
+ assert.deepEqual(queries[0].toNodeIds,['21-2']);
+ assert.equal(flow.transportEndpoints.from[0].boundary.path,'/api/orders');
+ assert.equal(flow.transportEndpoints.to[0].boundary.topic,'orders');
+ const consume={kind:'kafka-consume',topic:'retry',parameter:'body'},http={kind:'http-egress',route:'/audit',argument:2};
+ const outbound=await Q.query({operation:'paths',mode:'dataflow',from:consume,to:http},[a],{runQuery});
+ assert.deepEqual(queries[1].fromNodeIds,['body']);
+ assert.equal(outbound.transportEndpoints.to[0].boundary.method,'POST');
+ assert.equal((await Q.query({operation:'paths',from,to:http},[a])).results.length,0,'no inferred cluster join');
+});
+
+test('older retained exports recover literal listener topics and typed template calls without a checkout',async()=>{
+ const a=analysis('P/old',sha('e'),[
+   symbol(1,'listen','Listener.listen'),
+   {type:'port',portType:'kafka-consume',id:'in',method:'1',file:'src/App.java',line:1,code:'@KafkaListener(topics="inbox")'},
+   {...call(2,1,null,'org.springframework.kafka.core.KafkaTemplate.sendDefault:void(Object)'),name:'sendDefault'},
+   {...call(3,1,null,'org.springframework.kafka.core.KafkaTemplate.send:void(Object)'),name:'send',arguments:[{index:1,id:'33',code:'new ProducerRecord<>("outbox", body)'}]}
+ ]);
+ const r=await Q.query({operation:'paths',from:{kind:'kafka-consume',topic:'inbox'},to:{kind:'kafka-produce',topic:'outbox'}},[a]);
+ assert.equal(r.results.length,1);
+ assert.equal(r.results[0].nodes.at(-1).callId,'3');
+ const byName=await Q.query({operation:'paths',from:{kind:'method',name:'listen'},to:{kind:'call',name:'sendDefault'}},[a]);
+ assert.equal(byName.transportEndpoints.from[0].boundary.topic,'inbox');
+ assert.equal(byName.transportEndpoints.to[0].boundary.defaultTopic,true);
+});
+
+test('snapshot comparison scans beyond the first page, ignores line shifts and compares resolved topics and method bodies',async()=>{
+ const build=(commit,shift)=>analysis('P/checkout',sha(commit),[
+  symbol(1,'checkout','Checkout.checkout',{line:1+shift,bodyDigest:'body-'+commit}),
+  ...Array.from({length:210},(_,i)=>({type:'port',id:String(i),method:'1',portType:'kafka-produce',file:'src/App.java',line:10+i+shift,boundary:{topic:commit+i}})),
+  {...call(600,1,null,'Client.audit'),line:101+shift},
+  {type:'guard',id:'601',method:'1',kind:'condition',file:'src/App.java',expression:'amount > 0',line:104+shift}
+ ]);
+ const left=build('a',0),right=build('b',14);
+ const diff=await Q.query({operation:'snapshot'},[left,right]);
+ assert.equal(diff.total,211);
+ assert.equal(diff.changes.changed,211);
+ assert.equal(diff.rows.length,200);
+ assert.equal(diff.rows[0].before.boundary.topic,'a0');
+ const last=await Q.query({operation:'snapshot',offset:diff.nextOffset},[left,right]);
+ assert.equal(last.rows.length,11);assert.equal(last.nextOffset,null);
+ assert.equal(last.rows.at(-1).after.bodyDigest,'body-b');
+ const same=await Q.query({operation:'snapshot'},[left,left]);
+ assert.equal(same.total,0);
+});
+
+test('change map matches inserted sends and traces unchanged JDBC writes to changed upstream guards',async()=>{
+ const build=(commit,added)=>analysis('P/check',sha(commit),[
+  symbol(1,'submit','Controller.submit'),symbol(2,'save','Library.save'),call(8,1,2,'Library.save'),
+  {type:'guard',method:'1',id:'7',expression:added?'n >= 0':'n > 0',file:'src/App.java',line:9},
+  {...call(9,2,null,'JdbcTemplate.update'),name:'update',arguments:[{index:1,code:'"update sales.orders set n = ?"'},{index:2,code:'n'}]},
+  {type:'port',portType:'db-write',call:'9',method:'2',id:'jdbc',file:'src/App.java',line:21},
+  ...[...(added?['audit']:[]),'out'].flatMap((topic,i)=>[
+   {...call(20+i,2,null,'KafkaTemplate.send'),name:'send',code:'send("'+topic+'", value)',arguments:[{index:1,code:'"'+topic+'"'},{index:2,code:'value'}]},
+   {type:'port',portType:'kafka-produce',call:String(20+i),method:'2',id:topic,file:'src/App.java',line:15+i}])
+ ]);
+ const diff=await Q.query({operation:'snapshot'},[build('a',false),build('b',true)]);
+ const ports=diff.rows.filter(r=>r.category==='port');
+ assert.equal(ports[0].after.boundary.topic,'audit');assert.equal(ports[0].after.inputs.Value,'value');
+ const db=diff.impacted.find(r=>r.after.type==='db-write');
+ assert.equal(db.after.sql,'update sales.orders set n = ?');
+ assert.equal(db.after.boundary.table,'sales.orders');
+ assert.equal(db.after.frames[0].site.guard,'n >= 0');
+ assert.equal(db.before.frames[0].site.line,9);
+});
+
+test('effect pairing reports reordered writes even when their calls are identical across revisions',async()=>{
+ const make=(commit,topics)=>analysis('P/check',sha(commit),[symbol(1,'emit','Publisher.emit'),
+   ...topics.map((topic,i)=>({type:'port',id:String(i),method:'1',file:'src/App.java',line:i+2,portType:'kafka-produce',boundary:{topic}}))]);
+ const d=await Q.query({operation:'snapshot'},[make('a',['begin','end']),make('b',['end','begin'])]);
+ assert.equal(d.changes.changed,2);
+ assert.equal(d.rows[0].before.sourceOrder,1);
+ assert.equal(d.rows[0].after.sourceOrder,2);
+ assert.equal(d.rows[0].after.boundary.topic,'begin');
+});
