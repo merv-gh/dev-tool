@@ -172,13 +172,13 @@ test('default chat connection follows Qwen, configured profile and environment o
   const W=require('../lib/webui');
   const current=()=>W.dtConnection('http://dt:4000').path;
   config();
-  assert.equal(current(),'openapi/qwen.json');
+  assert.equal(current(),'openapi/qwen.json?deferred=1');
   assert.equal(W.prompt(),W.prompt('qwen'));
   try {
     config({profile:'direct'});
     assert.equal(current(),'openapi/direct.json');
     process.env.DT_TOOL_PROFILE='production';
-    assert.equal(current(),'openapi/production.json');
+    assert.equal(current(),'openapi/production.json?deferred=1');
     assert.equal(W.prompt(),W.prompt('production'));
   } finally { delete process.env.DT_TOOL_PROFILE; config(); }
 });
@@ -259,4 +259,22 @@ test('checks/service and checks/table read their sources, test the results and f
   const table = await S.run(def('table'), { table: 'sales.orders', where: 'id > 0' }, { call: call({ pg_table: [{ columns: [{ name: 'id', type: 'bigint', nullable: false }] }], pg_query: { preview: [{ rows: '7' }], view: 'v' }, pg_usage: { rows: [{ user: 'order-service', role: 'write', where: 'OrderDao.java:10' }] } }) });
   assert.equal(table.ok, true, table.error); assert.equal(table.results.check.rows, 7); assert.deepEqual(table.results.check.columns, ['id bigint not null']); assert.deepEqual(table.results.check.usedBy, ['order-service write OrderDao.java:10']);
   await assert.rejects(Promise.resolve(S.run(def('table'), { table: 'x; drop table y' }, { call: call({}) })).then(r => { if (!r.ok) throw new Error(r.error); }), /schema\.table/);
+});
+
+test('WebUI discovery adds authorized deferred operations without changing slim or custom profiles',async()=>{
+ const get=async endpoint=>(await (await fetch(base+'/'+endpoint)).json()).paths;
+ config({disable:['workspace_delete']});
+ try{
+  const slim=await get('openapi.json');
+  assert.equal(Object.keys(slim).length,7);
+  for(const endpoint of ['openapi.json?deferred=1','openapi/qwen.json?deferred=1','openapi/production.json?deferred=1']){
+   const paths=await get(endpoint);
+   assert.ok(paths['/oapi/workspace_patch']&&paths['/oapi/pg_query']&&paths['/oapi/kafka_last']);
+   assert.deepEqual(paths['/oapi/service_boundaries'],slim['/oapi/service_boundaries']);
+   assert.ok(!paths['/oapi/workspace_delete']);
+  }
+  assert.deepEqual(await get('openapi/semantic-read.json?deferred=1'),await get('openapi/semantic-read.json'));
+  config({profiles:{qwen:{includeCore:false,names:['find']}}});
+  assert.deepEqual(Object.keys(await get('openapi.json?deferred=1')),['/oapi/find']);
+ }finally{config();}
 });

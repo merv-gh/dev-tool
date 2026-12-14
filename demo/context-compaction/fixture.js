@@ -11,7 +11,7 @@ if(process.argv[2]==='dt'){
  const fresh=()=>({rounds:0,summaries:0,compactionRequests:0,maxRequestBytes:0,requests:[],protocolErrors:[],summaryTexts:[],summaryModel:process.env.CONTEXT_SUMMARY_URL?(process.env.CONTEXT_SUMMARY_MODEL||'qwen3.5:4b'):'deterministic-fixture'});let stats=fresh();
  const window=Number(process.env.CONTEXT_TEST_WINDOW||32768),requestCap=(window-(process.env.CONTEXT_TEST_THRESHOLD==='default'?512:Math.min(8192,Math.floor(window/4))))*4;
  const server=http.createServer(async(req,res)=>{
-  if(req.url==='/reset'&&req.method==='POST'){stats=fresh();let data='';for await(const chunk of req)data+=chunk;const opts=JSON.parse(data||'{}');stats.summaryLimit=opts.summaryLimit;stats.rejectAt=opts.rejectAt;stats.generic=opts.generic;stats.malformed=opts.malformed;res.setHeader('content-type','application/json');return res.end('{\"reset\":true}');}
+  if(req.url==='/reset'&&req.method==='POST'){stats=fresh();let data='';for await(const chunk of req)data+=chunk;const opts=JSON.parse(data||'{}');if(opts.discovery)stats.discovered=[];stats.summaryLimit=opts.summaryLimit;stats.rejectAt=opts.rejectAt;stats.generic=opts.generic;stats.malformed=opts.malformed;res.setHeader('content-type','application/json');return res.end('{\"reset\":true}');}
   if(req.url==='/stats'){res.setHeader('content-type','application/json');return res.end(JSON.stringify({...stats,requestCapBytes:requestCap}));}
   if(req.url==='/v1/models'){res.setHeader('content-type','application/json');return res.end(JSON.stringify({object:'list',data:[{id:'context-fixture',object:'model',owned_by:'disposable-fixture'}]}));}
   if(req.url!=='/v1/chat/completions'){res.writeHead(404);return res.end('{}');}
@@ -43,20 +43,36 @@ if(process.argv[2]==='dt'){
   }
   if(n>requestCap){console.error(JSON.stringify({requestCap,...stats.requests.at(-1)}));res.writeHead(400,{'content-type':'application/json'});return res.end(JSON.stringify({error:{code:'context_length_exceeded',message:'Synthetic serving limit exceeded'}}));}
   let message,finish='stop';
-  if(!body.stream){
+  // Check real WebUI search responses before dispatching the deferred fixture tool.
+  const queries=['workspace_patch','service_boundaries','context_payload'];
+  if(body.stream&&stats.discovered&&stats.rounds===0){
+   const names=body.tools.map(t=>t.function.name);
+   if(!names.includes('search_tools')||!names.includes('call_tool')||!names.includes('service_boundaries')||names.includes('workspace_patch'))stats.protocolErrors.push('incorrect active tools');
+   if(stats.pending){
+    let first;
+    try{first=JSON.parse(messages.at(-1).content).tools?.[0];}catch{stats.protocolErrors.push('invalid search response');}
+    if(first?.name!==stats.pending||!first.parameters)stats.protocolErrors.push('missing native result for '+stats.pending);
+    stats.discovered.push(first?.name);
+   }
+   stats.pending=queries[stats.discovered.length];
+  }
+  if(body.stream&&stats.pending){
+   message={role:'assistant',content:null,tool_calls:[{id:'search-'+stats.pending,type:'function',function:{name:'search_tools',arguments:JSON.stringify({query:stats.pending})}}]};
+   finish='tool_calls';
+  }else if(!body.stream){
    stats.summaries++;
    let summary='CTX-17: do not push. Continue the synthetic calculation, retaining the latest step/total and result IDs. No production effects occurred. Read exact tool evidence with result_read; no action should be replayed.';
    if(process.env.CONTEXT_SUMMARY_URL){const native=process.env.CONTEXT_SUMMARY_NATIVE==='1',prompt=messages.map(m=>m.content||'').join('\n');const r=await fetch(process.env.CONTEXT_SUMMARY_URL+(native?'/chat':'/chat/completions'),{method:'POST',headers:{'content-type':'application/json'},signal:AbortSignal.timeout(90000),body:JSON.stringify({model:process.env.CONTEXT_SUMMARY_MODEL||'qwen3.5:4b',messages:messages.map(m=>({role:m.role,content:m.content})),stream:false,...(native?{think:false,options:{num_ctx:8192,num_predict:512,temperature:0}}:{max_tokens:512,temperature:0})})});const result=await r.json();if(!r.ok)throw Error(JSON.stringify(result));summary=native?result.message?.content:result.choices?.[0]?.message?.content||'';}
    stats.summaryTexts.push(summary);message={role:'assistant',content:summary};
   }else if(stats.rounds<12){
-   const tool=(body.tools||[]).find(t=>t.function.name.endsWith('context_payload'))||(body.tools||[]).find(t=>t.function.name.endsWith('tool_execute'));
+   const tool=stats.discovered?body.tools.find(t=>t.function.name==='call_tool'):(body.tools||[]).find(t=>t.function.name.endsWith('context_payload'))||(body.tools||[]).find(t=>t.function.name.endsWith('tool_execute'));
    if(!tool){res.writeHead(400,{'content-type':'application/json'});return res.end(JSON.stringify({error:{message:'Fixture tool was not enabled',tools:(body.tools||[]).map(t=>t.function.name)}}));}
    if(stats.malformed&&stats.rounds===5&&!stats.injected){
     stats.injected=true;
     message={role:'assistant',content:null,tool_calls:[{id:'fixture-truncated',type:'function',function:{name:tool.function.name,arguments:'{"step":'}}]};
     finish='tool_calls';
    }else{
-   const step=++stats.rounds;message={role:'assistant',content:null,tool_calls:[{id:'fixture-step-'+step,type:'function',function:{name:tool.function.name,arguments:JSON.stringify(tool.function.name.endsWith('tool_execute')?{name:'context_payload',arguments:{step}}:{step})}}]};finish='tool_calls';
+   const step=++stats.rounds;message={role:'assistant',content:null,tool_calls:[{id:'fixture-step-'+step,type:'function',function:{name:tool.function.name,arguments:JSON.stringify(stats.discovered?{tool_name:'context_payload',params:JSON.stringify({step})}:tool.function.name.endsWith('tool_execute')?{name:'context_payload',arguments:{step}}:{step})}}]};finish='tool_calls';
    }
   }else if(process.env.CONTEXT_TEST_MODEL_COMPACT==='1'&&!stats.compactionRequests){
    const tool=(body.tools||[]).find(t=>t.function.name.endsWith('context_compact'));

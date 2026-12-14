@@ -3,6 +3,7 @@ const home=fs.mkdtempSync(path.join(os.tmpdir(),'dt-webui-context-'));process.en
 for(const k of ['DT_CONFIG_DIR','DT_CACHE_DIR','DT_TOOL_PROFILE','LLM_CONTEXT_WINDOW','LLM_COMPACT_AT','LLM_CONTEXT_RESERVE','LLM_COMPACTION_MODE','ENABLE_CONTEXT_COMPACTION'])delete process.env[k];
 fs.writeFileSync(path.join(home,'config.json'),JSON.stringify({envs:{dev:{}},llm:{compactionMode:'auto',contextWindows:{wide:65536}}}));
 const W=require('../lib/webui');let server,base,broken=false,custom='',imports=[],models=[],separate=false,available=['small','wide'],denied=false,collision=false,alias=false,previousThreshold,contextTool;
+let missingDt=0;
 const settings={'chat.context_compaction.enable':false,'unrelated.value':'preserved'},presets=new Map();
 test.before(async()=>{server=http.createServer(async(req,res)=>{let text='';for await(const b of req)text+=b;const body=text?JSON.parse(text):null;res.setHeader('content-type','application/json');
  const reply=(x,code=200)=>{res.statusCode=code;res.end(JSON.stringify(x));};
@@ -10,7 +11,11 @@ test.before(async()=>{server=http.createServer(async(req,res)=>{let text='';for 
  assert.equal(req.headers.authorization,'Bearer fixture-admin');
  if(req.url==='/api/v1/tools/id/dt_chat_context')return contextTool?reply(contextTool):reply({},404);
  if(req.url==='/api/v1/tools/create'||req.url==='/api/v1/tools/id/dt_chat_context/update'){contextTool=body;return reply(body);}
- if(req.url==='/api/v1/tools/')return reply([{id:'dt'}]);if(req.url==='/api/models')return reply({data:available.map(id=>({id}))});
+ if(req.url==='/api/v1/tools/'){
+  if(missingDt>0){missingDt--;return reply([{id:'server:graph'},{id:'dt_chat_context'}]);}
+  return reply([{id:'server:dt'}]);
+ }
+ if(req.url==='/api/models')return reply({data:available.map(id=>({id}))});
  if(req.url==='/api/v1/configs/namespace/chat')return broken?reply({error:'unsupported'},404):reply({...settings,'chat.context_compaction.prompt_template':custom||settings['chat.context_compaction.prompt_template']||''});
  if(req.url==='/api/v1/configs/import'){imports.push(body.config);Object.assign(settings,body.config);return reply(settings);}
  if(req.url.startsWith('/api/v1/models/model?id=dt-context-summary-'))return collision?reply({meta:{custom:true}}):presets.has(req.url.split('=')[1])?reply(presets.get(req.url.split('=')[1])):reply({error:'missing'},404);
@@ -112,4 +117,12 @@ test('Qwen profile keeps seven tools loaded and discovers the rest',async()=>{
  assert.match(models.at(-1).params.system,/service_boundaries/);
  for(const name of M.qwen)assert.ok(setup.contextCompaction.alwaysLoaded.includes(name),name);
  assert.match(require('../lib/tool-profiles').instructions('qwen'),/service_boundaries/);
+});
+
+test('setup waits specifically for dt and never accepts just graph or context tools',async()=>{
+ const auth={authorization:'Bearer fixture-admin'};
+ missingDt=1;
+ assert.deepEqual(await W.waitForDtTools(base,auth,2,1),['server:dt']);
+ missingDt=1;
+ await assert.rejects(W.waitForDtTools(base,auth,1,1),/Model defaults unchanged/);
 });

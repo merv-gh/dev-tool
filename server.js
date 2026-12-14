@@ -111,9 +111,17 @@ const viewPage = page('view.html');
 // Open WebUI embeds a tool result as an iframe when the response carries
 // `Content-Disposition: inline` + `Location`, and gives the model the second element of a
 // two-element JSON array body. So table results show up as the live viewer inside the chat.
-async function openapi(profile = require('./lib/config').getTools().profile) {
+async function openapi(profile = require('./lib/config').getTools().profile, deferred = false) {
   const paths = {};
-  for (const t of await tools.schemas({ profile })) {
+  // Native WebUI search can only index operations in its OpenAPI document.
+  // Keep the normal profile API slim, and never expand custom profiles.
+  let schemas = await tools.schemas({ profile });
+  if (deferred && ['qwen','production'].includes(profile) && !Object.hasOwn(require('./lib/config').getTools().profiles || {}, profile)) {
+    const loaded = new Set(schemas.map(t => t.name));
+    const extra = (await tools.schemas({profile:'all'})).filter(t => !loaded.has(t.name));
+    schemas = schemas.concat(extra.map(require('./lib/model-tools').compact));
+  }
+  for (const t of schemas) {
     paths[`/oapi/${t.name}`] = {
       post: {
         operationId: t.name,
@@ -190,8 +198,8 @@ const routes = [
     try { send(res, 200, { result: await tools.call(url.pathname.split('/').pop(), await readJsonBody(req), { source: 'api', session: req.headers['x-openwebui-chat-id'] || req.headers['x-chat-id'], signal:req.dtSignal }) }); }
     catch (e) { send(res, e.statusCode || 400, errorPayload(e)); }
   }],
-  ['GET', '/openapi.json', false, async (req, res, url) => send(res, 200, await openapi(url.searchParams.get('profile') || undefined))],
-  ['GET', '/openapi/*', false, async (req, res, url) => { const name = url.pathname.slice('/openapi/'.length); if (!/^[a-z][\w-]*\.json$/.test(name)) return send(res, 404, { error: 'Unknown profile URL' }); send(res, 200, await openapi(name.slice(0, -5))); }],
+  ['GET', '/openapi.json', false, async (req, res, url) => send(res, 200, await openapi(url.searchParams.get('profile') || undefined, url.searchParams.get('deferred') === '1'))],
+  ['GET', '/openapi/*', false, async (req, res, url) => { const name = url.pathname.slice('/openapi/'.length); if (!/^[a-z][\w-]*\.json$/.test(name)) return send(res, 404, { error: 'Unknown profile URL' }); send(res, 200, await openapi(name.slice(0, -5), url.searchParams.get('deferred') === '1')); }],
   ['GET', '/contracts/*', false, (req, res, url) => { const full = require('./lib/contracts').resolve(url.pathname.slice('/contracts/'.length)); if (!full) return send(res, 404, { error: 'Unknown contract' }); send(res, 200, fs.readFileSync(full, 'utf8')); }],
   ['POST', '/oapi/*', true, oapi],
 

@@ -184,7 +184,7 @@ With the default profiles this starts `dt`, the browser, graph, JDK/build runner
 To keep using plain `git pull && ./run.sh up -d`, set `COMPOSE_PROFILES=browser,graph,jdk,testdb,semantic` in `.env`. If this Compose project already has a bundled chat running, stop it once with `./run.sh stop webui setup`; excluding its profile does not stop an existing container. Its data volume is preserved.
 
 1. Make dt reachable from Open WebUI. If they run on different hosts, set `DT_API_KEY` in `.env`, and set `DT_BIND=0.0.0.0` and `DT_TRUST_NETWORK=0`.
-2. Register dt as a tool server: Admin Settings → Tools → add an **OpenAPI** connection at `http://<dt-host>:4000` with path `openapi.json`, bearer auth with the key. Or let dt do it, along with the system prompt and tools for each model:
+2. Register dt as a tool server: Admin Settings → Tools → add an **OpenAPI** connection at `http://<dt-host>:4000` with ID `dt`, path `openapi.json?deferred=1` and bearer auth with the key. Enable native tool search with a deferral threshold of zero before using this path. Use plain `openapi.json` for clients without deferred tools. Or let dt do it, along with the system prompt and tools for each model:
    ```bash
    node cli.js webui-setup --url https://chat.example.com --key <open-webui-admin-api-key> \
      --dt-url http://<dt-host>:4000 --dt-key <DT_API_KEY> [--model model-a,model-b]

@@ -280,7 +280,7 @@ services:
       TOOL_SEARCH_ALWAYS_LOADED: find,result_read,tool_search,tool_describe,tool_execute,code
       # dt over OpenAPI so results can embed the viewer/dashboard in the chat; browser over MCP.
       TOOL_SERVER_CONNECTIONS: >-
-        [{"type":"openapi","url":"http://dt:4000","path":"openapi.json","auth_type":"none","key":"",
+        [{"type":"openapi","url":"http://dt:4000","path":"openapi.json?deferred=1","auth_type":"none","key":"",
           "config":{"enable":true},
           "info":{"id":"dt","name":"dt","description":"Postgres, Elasticsearch, Kafka, Consul, logs, Bitbucket, service passports (read-only)"}},
          {"type":"mcp","url":"http://browser:8931/mcp","path":"","auth_type":"none","key":"",
@@ -311,6 +311,7 @@ services:
       dev-tool.bundle: ${DT_BUNDLE_REVISION:-manual}
     environment:
       WEBUI_URL: http://webui:8080
+      DT_TOOL_PROFILE: ${DT_TOOL_PROFILE:-}
       LLM_MODEL: ${LLM_MODEL:-}
       DT_HOME: /dt
     volumes:

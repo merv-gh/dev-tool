@@ -18271,7 +18271,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "bf92e6e956c5cdfe9ea7ac92aa20c2c0aee55299ec485de7026392ac7eb02cfc",
+      sourceDigest: "b2465dfa69a3b7273c1cdacfe0926e69686c0cd1f348d79250bad0f7f02b271a",
       machines: [
         {
           id: "IO.atomic-file",
@@ -87534,7 +87534,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "bf92e6e956c5cdfe9ea7ac92aa20c2c0aee55299ec485de7026392ac7eb02cfc";
+      if (true) return "b2465dfa69a3b7273c1cdacfe0926e69686c0cd1f348d79250bad0f7f02b271a";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -102006,7 +102006,7 @@ ${source}
       return {
         type: "openapi",
         url: dtUrl.replace(/\/$/, ""),
-        path: `openapi/${profile}.json`,
+        path: `openapi/${profile}.json` + (["qwen", "production"].includes(profile) ? "?deferred=1" : ""),
         auth_type: dtKey ? "bearer" : "none",
         key: dtKey || "",
         config: { enable: true },
@@ -102018,6 +102018,18 @@ ${source}
       const list = (cur.TOOL_SERVER_CONNECTIONS || []).filter((c) => c.info?.id !== conn.info.id && c.url !== conn.url);
       await http2(`${base}/api/v1/configs/tool_servers`, { method: "POST", headers: auth, body: { TOOL_SERVER_CONNECTIONS: [...list, conn] } });
       log(`webui: tool server ${conn.info.id} -> ${conn.url}/${conn.path}`);
+    }
+    async function waitForDtTools(base, auth, attempts = 20, delay = 3e3) {
+      for (let i = 0; i < attempts; i++) {
+        const tools = await http2(base + "/api/v1/tools/", { headers: auth }).catch((error) => {
+          if (/ -> (401|403) /.test(error.message)) throw error;
+          return [];
+        });
+        const ids = tools.map((t) => t.id);
+        if (ids.includes("server:dt") || ids.includes("server:openapi:dt")) return ids;
+        if (i + 1 < attempts) await new Promise((resolve2) => setTimeout(resolve2, delay));
+      }
+      throw new Error("Open WebUI did not load the dt tool server. Check its OpenAPI URL and credentials, then rerun webui-setup. Model defaults unchanged.");
     }
     async function setup({
       base = process.env.WEBUI_URL || "http://127.0.0.1:3000",
@@ -102034,12 +102046,7 @@ ${source}
       const token = key || (await http2(`${base}/api/v1/auths/signin`, { method: "POST", body: { email: "", password: "" } })).token;
       const auth = { authorization: `Bearer ${token}` };
       if (dtUrl) await register(base, auth, dtConnection(dtUrl, dtKey, { profile }), log);
-      let tools = [];
-      for (let i = 0; i < 20 && !tools.length; i++) {
-        tools = await http2(`${base}/api/v1/tools/`, { headers: auth }).catch(() => []);
-        if (!tools.length) await new Promise((r) => setTimeout(r, 3e3));
-      }
-      const toolIds = tools.map((t) => t.id);
+      const toolIds = await waitForDtTools(base, auth);
       const available = (await http2(`${base}/api/models`, { headers: auth })).data.filter((m) => !/^dt-context-summary-[a-f0-9]{12}$/.test(m.id)).map((m) => m.id);
       const targets = model ? model.split(",").map((s) => s.trim()).filter(Boolean) : available;
       if (!targets.length) throw new Error("No Open WebUI models are available to configure");
@@ -102073,7 +102080,7 @@ ${source}
       }
       return { models: done, toolIds, contextCompaction: compaction };
     }
-    module2.exports = { setup, prompt, modelPrompt, dtConnection, configureCompaction, configureContextTools };
+    module2.exports = { setup, waitForDtTools, prompt, modelPrompt, dtConnection, configureCompaction, configureContextTools };
   }
 });
 
@@ -107971,9 +107978,15 @@ var require_server2 = __commonJS({
       res.end(pageHtml(file));
     };
     var viewPage = page("view.html");
-    async function openapi(profile = require_config().getTools().profile) {
+    async function openapi(profile = require_config().getTools().profile, deferred = false) {
       const paths = {};
-      for (const t of await tools.schemas({ profile })) {
+      let schemas = await tools.schemas({ profile });
+      if (deferred && ["qwen", "production"].includes(profile) && !Object.hasOwn(require_config().getTools().profiles || {}, profile)) {
+        const loaded = new Set(schemas.map((t) => t.name));
+        const extra = (await tools.schemas({ profile: "all" })).filter((t) => !loaded.has(t.name));
+        schemas = schemas.concat(extra.map(require_model_tools().compact));
+      }
+      for (const t of schemas) {
         paths[`/oapi/${t.name}`] = {
           post: {
             operationId: t.name,
@@ -108105,11 +108118,11 @@ var require_server2 = __commonJS({
           send(res, e.statusCode || 400, errorPayload(e));
         }
       }],
-      ["GET", "/openapi.json", false, async (req, res, url) => send(res, 200, await openapi(url.searchParams.get("profile") || void 0))],
+      ["GET", "/openapi.json", false, async (req, res, url) => send(res, 200, await openapi(url.searchParams.get("profile") || void 0, url.searchParams.get("deferred") === "1"))],
       ["GET", "/openapi/*", false, async (req, res, url) => {
         const name = url.pathname.slice("/openapi/".length);
         if (!/^[a-z][\w-]*\.json$/.test(name)) return send(res, 404, { error: "Unknown profile URL" });
-        send(res, 200, await openapi(name.slice(0, -5)));
+        send(res, 200, await openapi(name.slice(0, -5), url.searchParams.get("deferred") === "1"));
       }],
       ["GET", "/contracts/*", false, (req, res, url) => {
         const full = require_contracts().resolve(url.pathname.slice("/contracts/".length));

@@ -30,7 +30,11 @@ These are `result_read` arguments. `id` accepts `modelContext.resultId`, an owne
 
 ## Search discovery
 
-Use **`tool_search`** to discover capabilities and specialized searches. It searches enabled tool names/descriptions, not the underlying code, catalog or saved scripts. `search_tools` is accepted as a compatibility alias for `tool_search`, with identical grants and tracing; it is not listed as a second tool.
+Use **`tool_search`** to discover capabilities and specialized searches. It searches enabled tool names and descriptions. Direct dt clients can also use `search_tools` as an alias with the same grants and tracing.
+
+**Open WebUI** supplies its own `search_tools`. For the built-in Qwen and production profiles, the WebUI connection uses `?deferred=1` to index the authorized catalog while loading just the profile's starting schemas. Custom profiles keep their own tool lists. The bundled connector includes already loaded dt tools in search results and sends a compact list of deferred names. Stock WebUI searches only deferred tools. Use `search_tools({"query":"workspace_patch"})` to check discovery, then `call_tool` with the exact returned name and JSON-encoded parameters.
+
+After updating a bundled deployment, run `./run.sh up -d --force-recreate dt webui setup`. Confirm that setup lists `server:dt` and that dt is selected in the chat's tools menu. Existing chats can retain an earlier tool selection.
 
 | Need | Tool and example arguments |
 |---|---|

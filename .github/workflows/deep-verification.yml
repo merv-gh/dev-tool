@@ -78,6 +78,7 @@ jobs:
           CONTEXT_TEST_RESULT_BYTES: '12288'
           CONTEXT_TEST_MODE: manual
           CONTEXT_TEST_SUMMARY_LIMIT: '13000'
+          CONTEXT_TEST_SEARCH: qwen
         run: |
           docker compose -p dt-context-ci -f demo/context-compaction/compose.yml up -d --force-recreate
           for attempt in $(seq 1 90); do

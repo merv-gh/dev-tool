@@ -9,15 +9,16 @@ async function main(){
  try{
   assert.equal((await request(model,'/v1/models')).data[0].id,'context-fixture');
   const recovery=process.env.CONTEXT_TEST_RECOVERY, malformed=recovery==='malformed', noUsage=recovery==='no-usage', generic=recovery==='generic'||noUsage, rejectAt=noUsage?5:generic?0:recovery===undefined||malformed?undefined:Number(recovery);
+  const discovery=process.env.CONTEXT_TEST_SEARCH;
   const summaryLimit=Number(process.env.CONTEXT_TEST_SUMMARY_LIMIT)||undefined;
-  await request(model,'/reset',{rejectAt,generic,malformed,summaryLimit});
+  await request(model,'/reset',{rejectAt,generic,malformed,summaryLimit,discovery});
   const tools=await request(dt,'/api/tools?profile=context-fixture');assert.ok(tools.some(t=>t.name==='context_payload'),'Not the disposable source fixture');
   token=(await request(webui,'/api/v1/auths/signin',{email:'',password:''})).token;assert.ok(token);
   assert.ok((await request(webui,'/api/models')).data.some(m=>m.id==='context-fixture'),'Not the disposable Open WebUI model');
   Object.assign(process.env,{DT_HOME:home,DT_LOG:'quiet',DT_NO_DOCTOR:'1'});for(const key of ['DT_CONFIG_DIR','DT_CACHE_DIR'])delete process.env[key];
   const window=Number(process.env.CONTEXT_TEST_WINDOW||32768),modelCompact=process.env.CONTEXT_TEST_MODEL_COMPACT==='1',mode=process.env.CONTEXT_TEST_MODE||'auto',defaultPolicy=process.env.CONTEXT_TEST_THRESHOLD==='default',threshold=defaultPolicy?undefined:Number(process.env.CONTEXT_TEST_THRESHOLD||5000);
   fs.writeFileSync(path.join(home,'config.json'),JSON.stringify({envs:{dev:{}},tools:{profiles:require('../demo/context-compaction/profile')},llm:{contextWindow:window,...(defaultPolicy?{}:{compactAt:threshold,contextReserve:Math.min(8192,Math.floor(window/4))}),compaction:true,compactionMode:mode,compactionModel:''}}));
-  const setup=await require('../lib/webui').setup({base:webui,dtUrl:process.env.CONTEXT_TEST_DT_URL===dt?dt:'http://dt:4000',profile:'context-fixture',model:'context-fixture',key:token,log:()=>{}});
+  const setup=await require('../lib/webui').setup({base:webui,dtUrl:process.env.CONTEXT_TEST_DT_URL===dt?dt:'http://dt:4000',profile:discovery||'context-fixture',model:'context-fixture',key:token,log:()=>{}});
   const histories=[],messages={};let parent=null;
   const noise=generic&&!noUsage?1800:window<16000?40:200;
   for(let i=0;i<6;i++){const id=crypto.randomUUID(),message={id,role:i%2?'assistant':'user',content:i===0?'CTX-17: do not push. Explore calculation evidence. '+('Synthetic earlier context. '.repeat(noise*2)):('Earlier calculation evidence '+i+'. ').repeat(noise),parentId:parent,childrenIds:[],...(i%2?{model:'context-fixture',done:true}:{})};if(parent)messages[parent].childrenIds=[id];messages[id]=message;histories.push(message);parent=id;}
@@ -29,6 +30,10 @@ async function main(){
   let saved,output=[];const deadline=Date.now()+600000;
   while(Date.now()<deadline){saved=await request(webui,'/api/v1/chats/'+chat.id);const message=saved.chat.history.messages[aid];assert.ok(!message.error,JSON.stringify(message.error));output=message.output||[];if(message.done&&JSON.stringify(output).includes('sum 1 through 12 = 78'))break;await new Promise(r=>setTimeout(r,500));}
   let stats=await request(model,'/stats');
+  if(discovery){
+   assert.deepEqual(stats.discovered,['workspace_patch','service_boundaries','context_payload']);
+   assert.ok(stats.requests[0].systemBytes<20000,'deferred descriptions must stay out of the system prompt');
+  }
   assert.equal(stats.rounds,12,'all intended tool rounds execute once');
   if(malformed){
    assert.ok(stats.injected&&stats.repaired&&stats.parseErrorPreserved,'broken history repaired with paired parse error');
@@ -82,7 +87,7 @@ async function main(){
    assert.ok(summaryQuality.every(q=>q.compact&&!q.inventedTools),'explicit summary remains bounded and grounded');
    manualAction={compacted:true,summaries:after.summaries,checkpointSaved:true,historyPreserved:true};
   }
-  const report={passed:true,rejectAt,generic,malformed,proof:'Real Open WebUI HTTP pipeline; synthetic source tools and deterministic tool selection.',defaultPolicy,summaryModel:stats.summaryModel,setup:setup.contextCompaction,chat:chat.id,rounds:stats.rounds,summaries:stats.summaries,...(manualAction?{manualAction}:{}),summaryAfterRounds:stats.requests.filter(r=>!r.stream).map(r=>r.afterToolRound),requests:stats.requests,maxRequestBytes:stats.maxRequestBytes,maxAgentRequestBytes:Math.max(...stats.requests.filter(r=>r.stream).map(r=>r.bytes)),maxSummaryRequestBytes:Math.max(0,...stats.requests.filter(r=>!r.stream).map(r=>r.bytes)),syntheticRequestCapBytes:stats.requestCapBytes,protocolErrors:stats.protocolErrors,summaryTexts:stats.summaryTexts,summaryQuality,currentIntentPinned:true,modelRequestedCompaction:modelCompact,markers:output.filter(o=>o.type==='open_webui:context_compaction').length,historyPreserved:true,inlineViewsPreserved:true};
+  const report={passed:true,discovered:stats.discovered,rejectAt,generic,malformed,proof:'Real Open WebUI HTTP pipeline; synthetic source tools and deterministic tool selection.',defaultPolicy,summaryModel:stats.summaryModel,setup:setup.contextCompaction,chat:chat.id,rounds:stats.rounds,summaries:stats.summaries,...(manualAction?{manualAction}:{}),summaryAfterRounds:stats.requests.filter(r=>!r.stream).map(r=>r.afterToolRound),requests:stats.requests,maxRequestBytes:stats.maxRequestBytes,maxAgentRequestBytes:Math.max(...stats.requests.filter(r=>r.stream).map(r=>r.bytes)),maxSummaryRequestBytes:Math.max(0,...stats.requests.filter(r=>!r.stream).map(r=>r.bytes)),syntheticRequestCapBytes:stats.requestCapBytes,protocolErrors:stats.protocolErrors,summaryTexts:stats.summaryTexts,summaryQuality,currentIntentPinned:true,modelRequestedCompaction:modelCompact,markers:output.filter(o=>o.type==='open_webui:context_compaction').length,historyPreserved:true,inlineViewsPreserved:true};
   fs.mkdirSync(path.dirname(out),{recursive:true});fs.writeFileSync(out,JSON.stringify(report,null,2)+'\n');console.log(JSON.stringify({...report,summaryTexts:undefined}));
  }finally{fs.rmSync(home,{recursive:true,force:true});}
 }
