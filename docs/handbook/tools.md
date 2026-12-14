@@ -7570,7 +7570,7 @@ Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) 
 
 ### workspace_write
 
-Write a file in a workspace: the whole content (new test files), or edits [{find, replace}] where each find matches exactly once (fixes in existing code). The change shows up in workspace_patch. A Java file is compiled right away against its module's classpath: the answer has compile.errors with their lines, compile.fixed (what was fixed in the file already: missing imports and static imports, throws Exception on tests, @MockBean/@MockitoBean for this Spring Boot, javax -> jakarta) and compile.suggestions (ready edits to choose from, e.g. which of several classes to import). Ambiguous imports are suggestions only, ranked with project and configured internal packages first, with reasons. Read compile before the next step; a file with errors does not need a test run to find them. check=false skips the check; fix=false checks but leaves the file as written (the fixes come as suggestions).
+Write a file in a workspace: the whole content (new test files), or edits [{find, replace}] where each find must be unique. Exact first, then equivalent line breaks, escaped newlines and block indentation. Set exact=true per edit for literal matching and replacement. The change shows up in workspace_patch. A Java file is compiled right away against its module's classpath: the answer has compile.errors with their lines, compile.fixed (what was fixed in the file already: missing imports and static imports, throws Exception on tests, @MockBean/@MockitoBean for this Spring Boot, javax -> jakarta) and compile.suggestions (ready edits to choose from, e.g. which of several classes to import). Ambiguous imports are suggestions only, ranked with project and configured internal packages first, with reasons. Read compile before the next step; a file with errors does not need a test run to find them. check=false skips the check; fix=false checks but leaves the file as written (the fixes come as suggestions).
 
 Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) · Origin: built-in
 
@@ -7583,6 +7583,14 @@ Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) 
     "workspace": {
       "type": "string",
       "description": "Workspace id"
+    },
+    "request_id": {
+      "type": "string",
+      "description": "Optional idempotency key for selected saves. Retry the identical request with the same id."
+    },
+    "binding": {
+      "type": "string",
+      "description": "Selection revision from workspace_resume or workspace_read.destination.binding"
     },
     "path": {
       "type": "string",
@@ -7602,6 +7610,9 @@ Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) 
           },
           "replace": {
             "type": "string"
+          },
+          "exact": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -7616,7 +7627,7 @@ Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) 
         "string",
         "null"
       ],
-      "description": "Optional SHA256 from an editor read; null requires a new file. Rejects concurrent edits"
+      "description": "SHA256 from workspace_read. Required on a selected checkout. Use null to create."
     },
     "check": {
       "type": "boolean",
@@ -8137,6 +8148,12 @@ Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) 
           "path": {
             "type": "string"
           },
+          "expected_revision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "content": {
             "type": "string"
           },
@@ -8150,6 +8167,9 @@ Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) 
                 },
                 "replace": {
                   "type": "string"
+                },
+                "exact": {
+                  "type": "boolean"
                 }
               }
             }
@@ -8225,6 +8245,16 @@ Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) 
       "type": "boolean",
       "default": false,
       "description": "Replay a fixture with reported gaps (review fixture explorer first)"
+    },
+    "behavior": {
+      "type": "boolean",
+      "default": false,
+      "description": "Require exact positive and negative JVM effects. Uses a reviewed contract if present, otherwise automatically replays Git HEAD and candidate in isolated copies."
+    },
+    "joern": {
+      "type": "boolean",
+      "default": false,
+      "description": "Require Joern for behavior discovery"
     },
     "job": {
       "type": "string",

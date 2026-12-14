@@ -18271,7 +18271,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "89b8dffafd64cabd682ad1cf4305e4422a3fa48f508b90b197ee2747176b6e8b",
+      sourceDigest: "bf92e6e956c5cdfe9ea7ac92aa20c2c0aee55299ec485de7026392ac7eb02cfc",
       machines: [
         {
           id: "IO.atomic-file",
@@ -20945,7 +20945,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/workspace.js",
-              line: 349,
+              line: 356,
               snippet: "const lifecycle = require('./state-machine').create(require('./lifecycles').workspacePush);"
             }
           ],
@@ -21235,7 +21235,7 @@ var require_self_model_catalog = __commonJS({
             },
             {
               file: "lib/workspace.js",
-              line: 488,
+              line: 495,
               snippet: "function preparations(){return opening ||= new(require('./keyed-work').KeyedWork)(require('./lifecycles').preparation,{retainTick:false});}"
             }
           ],
@@ -54084,7 +54084,7 @@ var require_model_tools = __commonJS({
       workspace_open: "Open a writable checkout by service or project and repo. Reuse preserves local edits. Check id and revision.",
       test_run: "Run workspace tests. Omit tests for all, scope=diff for affected. files writes first. For JVM changes use behavior=true (automatic HEAD comparison) and coverage=true. Poll with job only.",
       workspace_read: "Read checkout source and its revision before editing. Use the same workspace and path for writes.",
-      workspace_write: "Save in the selected checkout. Use expected_revision from workspace_read, null for a new file. Give content or exact edits. Check the returned receipt.",
+      workspace_write: "Save in the selected checkout. Use expected_revision from workspace_read, null for a new file. Give content or unique edits. Line breaks and block indentation adapt unless exact=true per edit.",
       workspace_resume: "Resume across chats. Inspect choices, select workspace by id, then use workspace_patch for live changes.",
       change_investigate: "For control-flow bugs use repos, target=source path and joern=true, or target=entry method and sink=call name for paired Joern dataflow and controlflow. Trace callers and possible effects before editing. Use repos=PROJECT/repo for indexed sources or workspace=checkout ID and target=exact path. Poll running jobs with the same arguments plus job.",
       code: "Execute JavaScript with await tools.NAME(args). Use tools.tool_describe({name}) for contracts. Return only needed facts and evidence links. Never expose secrets.",
@@ -70124,6 +70124,141 @@ For service inventory use service_boundaries. Search cached find and published p
   }
 });
 
+// lib/workspace-edits.js
+var require_workspace_edits = __commonJS({
+  "lib/workspace-edits.js"(exports2, module2) {
+    var newline = /\r\n|[\r\n\u2028\u2029]/g;
+    var lf = (s) => s.replace(newline, "\n");
+    var margin = (s) => s.match(/^[ \t]*/)[0];
+    var lineAt = (text, offset) => 1 + (text.slice(0, offset).match(newline) || []).length;
+    function occurrences(text, find, literal = false) {
+      const starts = [];
+      for (let at = text.indexOf(find); at >= 0; at = text.indexOf(find, at + 1)) {
+        if (!literal && (find[0] === "\n" && text[at - 1] === "\r" || find.endsWith("\r") && text[at + find.length] === "\n")) continue;
+        starts.push(at);
+        if (starts.length === 5) break;
+      }
+      return starts;
+    }
+    function escapedLines(value) {
+      if (/[\r\n\u2028\u2029]/.test(value)) return value;
+      return value.replace(
+        /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\\\\|\\(?:r\\n|n)/g,
+        (token) => token === "\\n" || token === "\\r\\n" ? "\n" : token
+      );
+    }
+    function originalOffset(text, offset) {
+      for (let i = text.indexOf("\r\n"); i >= 0 && i < offset; i = text.indexOf("\r\n", i + 2)) offset++;
+      return offset;
+    }
+    function blocks(source, find, replace) {
+      const terminated = find.endsWith("\n");
+      const lines = (terminated ? find.slice(0, -1) : find).split("\n").map((s) => s.trimEnd());
+      const nonempty = lines.filter(Boolean);
+      if (nonempty.length < 2) return [];
+      const base = nonempty.map(margin).reduce((a, b) => a.length <= b.length ? a : b);
+      if (!nonempty.every((s) => s.startsWith(base))) return [];
+      const pattern = lines.map((s) => s.slice(base.length));
+      const anchor = pattern.findIndex((s) => s && !margin(s));
+      const rows = source.split("\n"), matches = [];
+      let offset = 0, budget = 8 * rows.length + 1e4;
+      for (let i = 0; i + lines.length <= rows.length; offset += rows[i++].length + 1) {
+        const row = rows[i + anchor].trimEnd();
+        if (row.trimStart() !== pattern[anchor]) continue;
+        const indent = margin(row);
+        let end = offset;
+        for (let j = 0; j < pattern.length; j++) {
+          if (--budget < 0) throw new Error("Too many similar blocks. Use a shorter unique find or exact=true. No edits saved.");
+          const actual = rows[i + j];
+          if (actual.trimEnd() !== (pattern[j] ? indent + pattern[j] : "")) {
+            end = -1;
+            break;
+          }
+          end += actual.length + 1;
+        }
+        if (end < 0) continue;
+        const missingBreak = terminated && end > source.length;
+        const output = (missingBreak ? replace.replace(/\n$/, "") : replace).split("\n");
+        const canShift = indent === base || output.every((s) => !s.trim() || s.startsWith(base));
+        matches.push({ start: offset, end: end - (terminated && !missingBreak ? 0 : 1), missingBreak, replace: canShift ? output.map((s) => s.trim() ? indent + s.slice(base.length) : s).join("\n") : null });
+        if (matches.length === 5) break;
+      }
+      return matches;
+    }
+    function hint(source, find, replace) {
+      if (/^ *\d+  /m.test(find)) return "Remove display line numbers. Use workspace_read with line_numbers=false.";
+      if (replace.trim() && source.includes(replace)) return "Replacement already present. Check workspace_patch before retrying.";
+      const lines = find.split("\n").map((s) => s.trim());
+      for (const anchor of lines.sort((a, b) => b.length - a.length).slice(0, 8)) {
+        if (anchor.length < 3) break;
+        const at = source.indexOf(anchor);
+        if (at < 0) continue;
+        const line = lineAt(source, at);
+        return `Partial match at line ${line}. Use workspace_read from=${Math.max(1, line - 3)} to=${line + 4} line_numbers=false and copy the current block.`;
+      }
+      if (lines[0]?.length >= 4) {
+        const key = lines[0].replace(/[ \t]/g, "");
+        const index = source.split("\n").findIndex((s) => s.replace(/[ \t]/g, "") === key);
+        if (index >= 0) return "Internal spacing differs at line " + (index + 1) + ". Use workspace_read from=" + (index + 1) + " to=" + (index + 1) + " line_numbers=false.";
+      }
+      return "Use workspace_read with line_numbers=false and copy a shorter unique fragment. Check spelling, escapes and internal whitespace.";
+    }
+    function applyEdit(text, edit, index, path3) {
+      const prefix = `edit ${index + 1} in ${path3}`;
+      if (!edit || typeof edit.find !== "string" || !edit.find || typeof edit.replace !== "string")
+        throw new Error(`${prefix}: provide a non-empty find and a string replace (empty string deletes).`);
+      const { find, replace, exact } = edit;
+      let mode = "exact", view = text, needle = find, output = replace;
+      let starts = occurrences(text, find, exact), end;
+      if (!exact && !starts.length) {
+        view = lf(text);
+        needle = lf(find);
+        output = lf(replace);
+        mode = "line endings";
+        starts = occurrences(view, needle);
+        const decoded = escapedLines(needle);
+        if (!starts.length && decoded !== needle && decoded.trim()) {
+          needle = decoded;
+          output = escapedLines(output);
+          mode = "escaped newlines";
+          starts = occurrences(view, needle);
+        }
+        if (!starts.length && needle.includes("\n")) {
+          const candidates = blocks(view, needle, output);
+          starts = candidates.map((c) => c.start);
+          if (starts.length === 1) {
+            ({ end, replace: output } = candidates[0]);
+            if (output === null) throw new Error(`${prefix}: replacement indentation is inconsistent. Copy the block using workspace_read with line_numbers=false.`);
+          }
+          const match = candidates[0]?.missingBreak ? "missing final newline" : "indentation";
+          mode = mode === "escaped newlines" ? "escaped newlines and " + match : match;
+        }
+      }
+      if (starts.length !== 1) {
+        const why = starts.length ? `Lines ${starts.map((at) => lineAt(view, at)).join(", ")}. Include unique surrounding code in find and replace.` : hint(lf(text), lf(needle), lf(output));
+        throw new Error(`${prefix}: "find" must match exactly once, matched ${starts.length === 5 ? "at least " : ""}${starts.length} times. ${why} No edits saved.`);
+      }
+      let start = starts[0];
+      end ??= start + needle.length;
+      if (view !== text) {
+        start = originalOffset(text, start);
+        end = originalOffset(text, end);
+      }
+      if (!exact && /[\r\n\u2028\u2029]/.test(output)) {
+        const firstBreak = /\r\n|[\r\n\u2028\u2029]/;
+        const eol = text.slice(start, end).match(firstBreak)?.[0] || text.slice(end).match(firstBreak)?.[0] || text.match(firstBreak)?.[0];
+        if (eol) {
+          const adjusted = output.replace(newline, eol);
+          if (mode === "exact" && adjusted !== output) mode = "line endings";
+          output = adjusted;
+        }
+      }
+      return { text: text.slice(0, start) + output + text.slice(end), mode, line: lineAt(text, start) };
+    }
+    module2.exports = { applyEdit };
+  }
+});
+
 // lib/workspace.js
 var require_workspace = __commonJS({
   "lib/workspace.js"(exports2, module2) {
@@ -70382,9 +70517,14 @@ ${BUILD_OUTPUT.join("\n")}
         throw Object.assign(new Error(`no file ${r} in ${id}. Do not repeat this path. Read workspace_read with path="${folder}"; available entries: ${entries.join(", ") || "(empty)"}`), { code: "DT_WORKSPACE_FILE_MISSING" });
       }
       if (fs3.statSync(full).isDirectory()) return { id, path: r, entries: fs3.readdirSync(full, { withFileTypes: true }).filter((e) => e.name !== ".git").map((e) => e.name + (e.isDirectory() ? "/" : "")).sort() };
-      const data = fs3.readFileSync(full), revision = crypto.createHash("sha256").update(data).digest("hex"), lines = data.toString("utf8").split("\n");
-      const end = Math.min(lines.length, to || from + 399);
-      return { id, path: r, revision, from, to: end, lines: lines.length, ...!lineNumbers ? { line_numbers: false } : {}, text: lineNumbers ? lines.slice(from - 1, end).map((l, i) => `${String(from + i).padStart(5)}  ${l}`).join("\n") : lines.slice(from - 1, end).join("\n") };
+      const data = fs3.readFileSync(full), revision = crypto.createHash("sha256").update(data).digest("hex");
+      const parts = data.toString("utf8").split(/(\r\n|[\r\n\u2028\u2029])/);
+      const lines = (parts.length + 1) / 2, end = Math.min(lines, to || from + 399);
+      const range = parts.slice(2 * (from - 1), 2 * end - 1);
+      if (lineNumbers) {
+        for (let i = 0; i < range.length; i += 2) range[i] = String(from + i / 2).padStart(5) + "  " + range[i];
+      }
+      return { id, path: r, revision, from, to: end, lines, ...!lineNumbers ? { line_numbers: false } : {}, text: range.join("") };
     }
     function prepareWrite(id, rel, { content, edits, expected_revision } = {}) {
       require_task_harness().assertWorkspaceWrite(id);
@@ -70392,6 +70532,7 @@ ${BUILD_OUTPUT.join("\n")}
       const { full, rel: r } = resolvePath(m, rel);
       if (!edits?.length && /\.java$/i.test(r) && typeof content === "string" && /^\s*\d+ {2,}\S/.test(content) && content.split("\n").filter((line) => /^\s*\d+ {2}/.test(line)).length >= 3) throw Object.assign(new Error("Java content contains display line-number prefixes. The source was preserved. Use edits with exact find/replace, or workspace_read with line_numbers:false and write plain source."), { code: "DT_WORKSPACE_NUMBERED_CONTENT" });
       let text;
+      const adjustedEdits = [];
       const existed = fs3.existsSync(full);
       if (expected_revision !== void 0) {
         const current = existed ? crypto.createHash("sha256").update(fs3.readFileSync(full)).digest("hex") : null;
@@ -70401,13 +70542,13 @@ ${BUILD_OUTPUT.join("\n")}
         if (!existed) throw new Error(`no file ${r} to edit (give content to create it)`);
         text = fs3.readFileSync(full, "utf8");
         for (const [i, e] of edits.entries()) {
-          const n = e.find ? text.split(e.find).length - 1 : 0;
-          if (n !== 1) throw new Error(`edit ${i + 1}: "find" must match exactly once in ${r}, matched ${n} times${n === 0 ? " (read the file again: it may have changed)" : ""}`);
-          text = text.replace(e.find, () => e.replace ?? "");
+          const result = require_workspace_edits().applyEdit(text, e, i, r);
+          text = result.text;
+          if (result.mode !== "exact") adjustedEdits.push({ edit: i + 1, line: result.line, matchedBy: result.mode });
         }
       } else if (typeof content === "string") text = content;
       else throw new Error("give content, or edits");
-      return { id, m, full, r, text, existed };
+      return { id, m, full, r, text, existed, adjustedEdits };
     }
     var writerContext = new (require("node:async_hooks")).AsyncLocalStorage();
     var writers = /* @__PURE__ */ new Map();
@@ -70442,12 +70583,12 @@ ${BUILD_OUTPUT.join("\n")}
         throw new Error("Duplicate or overlapping workspace paths");
       return prepared.map(install);
     }
-    function install({ id, m, full, r, text, existed }) {
+    function install({ id, m, full, r, text, existed, adjustedEdits }) {
       require_atomic_file().atomicFile(full, text, { mode: existed ? fs3.statSync(full).mode & 511 : void 0 });
       m.dirty = true;
       m.usedAt = (/* @__PURE__ */ new Date()).toISOString();
       writeJson(metaFile(id), m);
-      return { id, path: r, created: !existed, revision: crypto.createHash("sha256").update(text).digest("hex"), bytes: Buffer.byteLength(text), lines: text.split("\n").length };
+      return { id, path: r, created: !existed, ...adjustedEdits.length ? { adjustedEdits } : {}, revision: crypto.createHash("sha256").update(text).digest("hex"), bytes: Buffer.byteLength(text), lines: text.split(/\r\n|[\r\n\u2028\u2029]/).length };
     }
     function remove(id, rel, options) {
       return exclusive(id, () => removeFile(id, rel, options));
@@ -81545,8 +81686,8 @@ var require_tools_code = __commonJS({
           name: "workspace_write",
           logArgs: ["workspace", "path", "expected_revision"],
           group: "code",
-          description: "Write a file in a workspace: the whole content (new test files), or edits [{find, replace}] where each find matches exactly once (fixes in existing code). The change shows up in workspace_patch. A Java file is compiled right away against its module's classpath: the answer has compile.errors with their lines, compile.fixed (what was fixed in the file already: missing imports and static imports, throws Exception on tests, @MockBean/@MockitoBean for this Spring Boot, javax -> jakarta) and compile.suggestions (ready edits to choose from, e.g. which of several classes to import). Ambiguous imports are suggestions only, ranked with project and configured internal packages first, with reasons. Read compile before the next step; a file with errors does not need a test run to find them. check=false skips the check; fix=false checks but leaves the file as written (the fixes come as suggestions).",
-          input: { workspace: str("Workspace id"), request_id: str("Optional idempotency key for selected saves. Retry the identical request with the same id."), binding: str("Selection revision from workspace_resume or workspace_read.destination.binding"), path: str("File path"), content: str("Whole file content"), edits: { type: "array", items: { type: "object", properties: { find: { type: "string" }, replace: { type: "string" } }, required: ["find", "replace"] }, description: "Replacements, applied in order" }, expected_revision: { type: ["string", "null"], description: "SHA256 from workspace_read. Required on a selected checkout. Use null to create." }, ...CHECK },
+          description: "Write a file in a workspace: the whole content (new test files), or edits [{find, replace}] where each find must be unique. Exact first, then equivalent line breaks, escaped newlines and block indentation. Set exact=true per edit for literal matching and replacement. The change shows up in workspace_patch. A Java file is compiled right away against its module's classpath: the answer has compile.errors with their lines, compile.fixed (what was fixed in the file already: missing imports and static imports, throws Exception on tests, @MockBean/@MockitoBean for this Spring Boot, javax -> jakarta) and compile.suggestions (ready edits to choose from, e.g. which of several classes to import). Ambiguous imports are suggestions only, ranked with project and configured internal packages first, with reasons. Read compile before the next step; a file with errors does not need a test run to find them. check=false skips the check; fix=false checks but leaves the file as written (the fixes come as suggestions).",
+          input: { workspace: str("Workspace id"), request_id: str("Optional idempotency key for selected saves. Retry the identical request with the same id."), binding: str("Selection revision from workspace_resume or workspace_read.destination.binding"), path: str("File path"), content: str("Whole file content"), edits: { type: "array", items: { type: "object", properties: { find: { type: "string" }, replace: { type: "string" }, exact: { type: "boolean" } }, required: ["find", "replace"] }, description: "Replacements, applied in order" }, expected_revision: { type: ["string", "null"], description: "SHA256 from workspace_read. Required on a selected checkout. Use null to create." }, ...CHECK },
           required: ["workspace", "path"],
           // compiled at once against the module's classpath: errors with their lines, clear fixes applied (imports,
           // throws Exception, @MockBean/@MockitoBean), the rest offered as ready edits
@@ -81664,7 +81805,7 @@ var require_tools_code = __commonJS({
             base: str("Diff Git base; default pinned workspace checkout commit"),
             diff: bool("Alias for scope=diff"),
             "-diff": bool("Compatibility alias for scope=diff"),
-            files: { type: "array", items: { type: "object", properties: { path: { type: "string" }, expected_revision: { type: ["string", "null"] }, content: { type: "string" }, edits: { type: "array", items: { type: "object", properties: { find: { type: "string" }, replace: { type: "string" } } } } }, required: ["path"] }, description: "Write these first (like workspace_write), then run: one call per try" },
+            files: { type: "array", items: { type: "object", properties: { path: { type: "string" }, expected_revision: { type: ["string", "null"] }, content: { type: "string" }, edits: { type: "array", items: { type: "object", properties: { find: { type: "string" }, replace: { type: "string" }, exact: { type: "boolean" } } } } }, required: ["path"] }, description: "Write these first (like workspace_write), then run: one call per try" },
             mode: { type: "string", enum: ["auto", "fast", "build", "all", "diff", "-diff", "--diff", "changed"], default: "auto", description: "fast: compile only what changed and run in one JVM (Maven projects; a few seconds); build: the project's Maven/Gradle (the final check before the patch); auto: fast where it fits" },
             coverage: bool("Collect fresh JaCoCo coverage of changed JVM production lines only; no project-wide coverage baseline required"),
             coverage_base: str("Optional Git comparison base for coverage; defaults to the workspace base commit"),
@@ -87393,7 +87534,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "89b8dffafd64cabd682ad1cf4305e4422a3fa48f508b90b197ee2747176b6e8b";
+      if (true) return "bf92e6e956c5cdfe9ea7ac92aa20c2c0aee55299ec485de7026392ac7eb02cfc";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");

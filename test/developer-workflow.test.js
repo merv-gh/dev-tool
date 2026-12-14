@@ -129,3 +129,36 @@ test('a fresh coordinator restores the exact selection and a previous binding ca
   await assert.rejects(call('workspace_write',{...save,expected_revision:receipt.revision}),/Selection changed/);
  });
 });
+
+test('workspace_write reports flexible matches and refuses stale or partially applied edits',async()=>{
+ const {id:workspace}=await W.create({name:'multiline'});
+ const file={workspace,path:'Service.java',check:false};
+ const content='class Service {\r\n    run();\r\n    end();\r\n}\r\n';
+ const created=await call('workspace_write',{...file,content,expected_revision:null});
+ const change={...file,expected_revision:created.revision,edits:[{find:'run();\\nend();',replace:'start();\\nend();'}]};
+ await assert.rejects(call('workspace_write',{...change,edits:[{...change.edits[0],exact:true}]}),/matched 0 times/);
+ await assert.rejects(call('workspace_write',{...change,edits:[...change.edits,{find:'missing',replace:'bad'}]}),/edit 2.*No edits saved/);
+ assert.equal((await call('workspace_read',file)).text,content);
+ const saved=await call('workspace_write',change);
+ assert.deepEqual(saved.adjustedEdits,[{edit:1,line:2,matchedBy:'escaped newlines and indentation'}]);
+ assert.equal((await call('workspace_read',file)).text,content.replace('run','start'));
+ await assert.rejects(call('workspace_write',change),e=>e.statusCode===409);
+ const next={find:'start();\n    end();',replace:'stop();'};
+ assert.throws(()=>W.writeBatch(workspace,[{path:file.path,edits:[next]},{path:'absent',edits:[next]}]),/no file/);
+ assert.equal(W.read(workspace,file.path).revision,saved.revision);
+});
+
+test('workspace_read line ranges agree with edit locations and preserve mixed separators',async()=>{
+ const {id:workspace}=await W.create({name:'mixed-lines'});
+ const file={workspace,path:'mixed.txt'};
+ const content='a\rb\r\nc\u2028d\u2029e\n';
+ const created=await call('workspace_write',{...file,content,check:false});
+ assert.equal(created.lines,6);
+ assert.equal((await call('workspace_read',file)).text,content);
+ const range=await call('workspace_read',{...file,from:2,to:4});
+ assert.equal(range.text,'b\r\nc\u2028d');
+ assert.equal(range.lines,6);
+ const saved=await call('workspace_write',{...file,edits:[{find:'c\nd',replace:'x\ny'}],check:false});
+ assert.equal(saved.adjustedEdits[0].line,3);
+ assert.equal((await call('workspace_read',file)).text,'a\rb\r\nx\u2028y\u2029e\n');
+});

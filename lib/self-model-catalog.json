@@ -1,7 +1,7 @@
 {
   "protocol": "dt.repo-source/v1",
   "repo": "dev-tool",
-  "sourceDigest": "89b8dffafd64cabd682ad1cf4305e4422a3fa48f508b90b197ee2747176b6e8b",
+  "sourceDigest": "bf92e6e956c5cdfe9ea7ac92aa20c2c0aee55299ec485de7026392ac7eb02cfc",
   "machines": [
     {
       "id": "IO.atomic-file",
@@ -2675,7 +2675,7 @@
       "consumers": [
         {
           "file": "lib/workspace.js",
-          "line": 349,
+          "line": 356,
           "snippet": "const lifecycle = require('./state-machine').create(require('./lifecycles').workspacePush);"
         }
       ],
@@ -2965,7 +2965,7 @@
         },
         {
           "file": "lib/workspace.js",
-          "line": 488,
+          "line": 495,
           "snippet": "function preparations(){return opening ||= new(require('./keyed-work').KeyedWork)(require('./lifecycles').preparation,{retainTick:false});}"
         }
       ],
