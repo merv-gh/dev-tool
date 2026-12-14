@@ -23,11 +23,17 @@ test('real Joern service/library/TS flows, editable evidence, retained commits a
   let server;
   t.after(async()=>{if(server)await new Promise(r=>server.close(r));await require('../lib/isolate').stop();await require('../lib/state-store').close();if(!process.env.DT_SEMANTIC_E2E_HOME)fs.rmSync(home,{recursive:true,force:true});});
   const settle=async(tool,args)=>{let value=await T.call(tool,args);for(let i=0;i<40&&value.state==='running';i++)value=await T.call(tool,{...(tool==='semantic_query'?{operation:args.operation}:{}),job:value.job,waitMs:30000});assert.notEqual(value.state,'failed',JSON.stringify(value));assert.notEqual(value.state,'running','job failed to settle');return value;};
-  let java,typescript,javaSymbols;
+  let java,typescript;
+  const javaMethod=async(repo,name)=>{
+    const page=await T.call('semantic_search',{revisionSet:java.revisionSet,kind:'method',query:name});
+    const method=page.results.find(n=>n.repo===repo&&n.kind==='method'&&n.name===name);
+    assert.ok(method,JSON.stringify({repo,name,page}));
+    return method;
+  };
   await t.test('service and two pinned internal libraries parse as one origin-preserving Java CPG',async()=>{
     const start=Date.now(),pending=await T.call('semantic_index',{service:'orders',env:'dev',waitMs:0});assert.equal(pending.state,'running');assert.ok(Date.now()-start<1500);
     java=await settle('semantic_index',{job:pending.job,waitMs:30000});assert.equal(java.ready,true,JSON.stringify(java));assert.equal(java.analyses.length,1);assert.equal(java.analyses[0].sources.length,3);
-    javaSymbols=await T.call('semantic_search',{revisionSet:java.revisionSet,limit:100});for(const repo of ['P/orders','P/ledger','P/storage'])assert.ok(javaSymbols.results.some(n=>n.repo===repo),JSON.stringify(javaSymbols));
+    for(const [repo,name] of [['P/orders','onOrder'],['P/ledger','persist'],['P/storage','write']])await javaMethod(repo,name);
     const chain=await settle('semantic_query',{revisionSet:java.revisionSet,operation:'paths',from:{name:'onOrder',kind:'method'},to:{name:'write',kind:'method'},mode:'reachability',maxHops:12,waitMs:30000});assert.ok(chain.results.some(p=>p.nodes?.some(n=>n.repo==='P/ledger')&&p.nodes?.some(n=>n.repo==='P/storage')),JSON.stringify(chain));
   });
   await t.test('retained native query arguments and earlier setters expand in the branch inventory',async()=>{
@@ -106,7 +112,7 @@ test('real Joern service/library/TS flows, editable evidence, retained commits a
     const flow=await settle('semantic_query',{revisionSet:typescript.revisionSet,operation:'slice',mode:'dataflow',from:{kind:'method',name:'submit'},to:{kind:'call',name:'fetch'},waitMs:30000});assert.ok(flow.results.some(p=>p.kind==='data-flow'&&p.nodes.length>=2),JSON.stringify(flow));
   });
   await t.test('manual topic/table ports are queryable, versioned, survive refresh and remain declared',async()=>{
-    const find=name=>javaSymbols.results.find(n=>n.name===name&&n.kind==='method');const consume=find('onOrder'),write=find('persist');assert.ok(consume&&write);
+    const consume=await javaMethod('P/orders','onOrder'),write=await javaMethod('P/ledger','persist');
     const saved=await T.call('passport_adjust',{service:'orders',env:'dev',expected_revision:null,reason:'E2E explicitly declares missed adapters',operations:[
       {action:'add',port:{id:'manual-consume',type:'kafka-consume',handler:{repo:consume.repo,revision:consume.sha,file:consume.file,line:consume.line,signature:consume.signature},boundary:{cluster:'events',topic:'order.created'},mappings:[{from:'payload.id',to:'id',direction:'argument'}]}},
       {action:'add',port:{id:'manual-write',type:'db-write',handler:{repo:write.repo,revision:write.sha,file:write.file,line:write.line,signature:write.signature,call:{file:write.file,line:5,name:'write'}},boundary:{db:'orders',schema:'sales',table:'orders',columns:['id']},mappings:[{from:'id',to:'sales.orders.id',direction:'write'}]}}
@@ -120,7 +126,7 @@ test('real Joern service/library/TS flows, editable evidence, retained commits a
     const webFile=path.join(C.PATHS.passports,'web','passport.json');fs.mkdirSync(path.dirname(webFile),{recursive:true});fs.writeFileSync(webFile,JSON.stringify(webPassport));
     const submit=(await T.call('semantic_search',{revisionSet:typescript.revisionSet,query:'submit'})).results.find(n=>n.kind==='method'&&n.name==='submit');assert.ok(submit);
     await T.call('passport_adjust',{service:'web',env:'dev',expected_revision:null,reason:'E2E binds the explicit fetch target and body mapping',operations:[{action:'add',port:{id:'manual-http-out',type:'http-egress',handler:{repo:'P/web',revision:web.sha,file:submit.file,line:submit.line,signature:submit.signature,call:{file:submit.file,line:3,name:'fetch'}},boundary:{host:'orders.dev',base_path:'',method:'POST',path:'/orders',target_service:'orders'},mappings:[{from:'id',to:'request.body',direction:'request'}]}}]});
-    const state=await T.call('passport_adjustments',{service:'orders',env:'dev'}),consume=javaSymbols.results.find(n=>n.name==='onOrder'&&n.kind==='method');
+    const state=await T.call('passport_adjustments',{service:'orders',env:'dev'}),consume=await javaMethod('P/orders','onOrder');
     await T.call('passport_adjust',{service:'orders',env:'dev',expected_revision:state.revision,reason:'E2E binds the service HTTP handler and request field',operations:[{action:'add',port:{id:'manual-http-in',type:'http-ingress',handler:{repo:consume.repo,revision:consume.sha,file:consume.file,line:consume.line,signature:consume.signature},boundary:{host:'orders.dev',base_path:'',method:'POST',path:'/orders'},mappings:[{from:'request.body',to:'id',direction:'argument'}]}}]});
     const flow=await settle('semantic_query',{operation:'paths',mode:'dataflow',analyses:[java.analyses[0].id,typescript.analyses[0].id],from:{kind:'method',name:'submit'},to:{kind:'db-write',name:'orders',env:'dev',db:'orders',schema:'sales'},maxHops:20,maxPaths:4,waitMs:30000});
     assert.ok(flow.results.length,JSON.stringify(flow));assert.ok(flow.results.some(p=>p.segments?.some(s=>s.paths?.some(path=>path.kind==='data-flow'))),JSON.stringify(flow));assert.ok(flow.results.every(p=>p.proof?.feasibility==='unknown'));
