@@ -277,6 +277,27 @@
       active=i;draw();reveal();
     }};
   }
-  const api={runs,describe,links,routes,nesting,mount};
+  function repositoryEffects(anchor,effects,meta,side=''){
+    const section=document.createElement('section'),heading=document.createElement('h3');
+    heading.textContent=[side,'Repository SQL candidates'].filter(Boolean).join(' · ');
+    section.append(heading);
+    for(const {portType,boundary,evidence} of effects){
+      const row=document.createElement('details'),label=document.createElement('summary');
+      label.textContent=[evidence.owner+'.'+evidence.method,portType,[boundary.schema,boundary.table].filter(Boolean).join('.'),evidence.origin,evidence.mapping?.naming].filter(Boolean).join(' → ');
+      row.append(label);
+      for(const src of [evidence,evidence.mapping].filter(Boolean)){
+        const url=links(src,meta)[0]?.[1],link=document.createElement(url?'a':'span');
+        link.textContent=[src.repo,src.file,src.line].join(' · ');
+        if(url){link.href=url;link.target='_blank';link.rel='noopener noreferrer';}
+        row.append(link,document.createElement('br'));
+      }
+      const code=document.createElement('pre');
+      code.textContent=evidence.sql||'Derived from the entity mapping. Generated SQL and bound values are unknown.';
+      row.append(code);section.append(row);
+    }
+    section.append('Static mapping only. Execution, parameter binding and affected rows are unverified.');
+    anchor.after(section);
+  }
+  const api={repositoryEffects,runs,describe,links,routes,nesting,mount};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.DTSourceFlow=api;
 })(globalThis);

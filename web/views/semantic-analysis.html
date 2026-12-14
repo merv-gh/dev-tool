@@ -53,7 +53,8 @@
  const source=node=>{const url=globalThis.DTSourceFlow?.links(node,META)[0]?.[1]||node.sourceUrl||node.url;return typeof url==='string'&&/^https?:\/\//.test(url)?'<a href="'+E(url)+'" target="_blank" rel="noopener noreferrer">'+E(loc(node))+'</a>':E(loc(node));};
  const rows=(values,keys)=>'<div class="sm-table"><table><thead><tr>'+keys.map(key=>'<th>'+E(key)+'</th>').join('')+'</tr></thead><tbody>'+values.slice(0,200).map(value=>'<tr>'+keys.map(key=>'<td>'+E(plain(value[key]??''))+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
  dt.title(META.title||'Semantic analysis');dt.$('#sm-summary').textContent=[D.operation,D.mode,list.length?list.length+' results':null,D.truncated?'bounded page; more results may exist':null].filter(Boolean).join(' · ');
- dt.$('#sm-meaning').textContent=D.mode==='dataflow'?'Data-flow evidence is limited to the recorded analyses and mappings. Unknown boundary mappings and feasibility remain gaps.':D.mode==='controlflow'?'Control-flow paths describe supported branches. Feasibility and universal invariants require separate evidence.':'Call reachability and declared boundaries show candidate connections; they do not establish that a value reaches a sink.';
+ dt.$('#sm-meaning').textContent=D.mode==='paired'?'Value and control paths are independent static evidence. Runtime behavior is unverified.':D.mode==='dataflow'?'Data-flow evidence is limited to the recorded analyses and mappings. Unknown boundary mappings and feasibility remain gaps.':D.mode==='controlflow'?'Control-flow paths describe supported branches. Feasibility and universal invariants require separate evidence.':'Call reachability and declared boundaries show candidate connections; they do not establish that a value reaches a sink.';
+ if(D.repositoryEffects?.length) DTSourceFlow.repositoryEffects(dt.$('#sm-meaning'),D.repositoryEffects,META);
  const missing=(D.gaps||[]).length+(D.ambiguity||[]).length;
  if(D.error||D.truncated||missing){dt.$('#sm-attention').hidden=false;dt.$('#sm-attention').textContent=D.error?plain(D.error):[missing?missing+' coverage or ambiguity gaps':null,D.truncated?'Response truncated; continue with the returned cursor and same analyses':null].filter(Boolean).join(' · ');}
  const job=D.job&&typeof D.job==='object'?D.job:D.job?{id:D.job,state:D.state}:null;
@@ -77,7 +78,7 @@
      layout.before(detail);detail.append(layout);
      const show=()=>{detail.open=true;};
      dt.$('#sm-find-path').addEventListener('input',show);dt.$('#sm-next-path').addEventListener('click',show);
-     DTSourceFlow.mount(dt.$('#sm-flow'),tracks);
+     DTSourceFlow.mount(dt.$('#sm-flow'),D.mode==='paired'?tracks.map(p=>({...p,label:(p.kind==='data-flow'?'Value':'Control')+' · '+(p.nodes.at(-1)?.code||'Path')})):tracks);
    }
  }
  let nodeSequence=0;const tree=new Map(), references=[];

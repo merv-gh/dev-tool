@@ -21,6 +21,7 @@
  const D=DATA||{},E=dt.esc,$=id=>document.getElementById(id),pretty=v=>JSON.stringify(v,null,2),sides=D.sides||[],nav=new URLSearchParams(location.search),focusedNodes={};let readable=true,assumptions=(D.assumptions||[]).map(a=>({...a}));
  const text=n=>n.code||n.name||n.label||'Unrecorded expression',loc=n=>[n.file,n.line].filter(Boolean).join(':'),short=s=>String(s||'').slice(0,12),human=s=>String(s||'unknown').replaceAll('-',' ');
  $('pt-status').innerHTML='<strong>'+E(human(D.assessment?.status||D.state||'missing analysis'))+'</strong><p>'+E(D.error?.message||D.error||D.reading?.[0]||'Select retained analyses and endpoints to build a trace.')+'</p>'+(D.reading?.[1]?'<p>'+E(D.reading[1])+'</p>':'')+(D.assessment?.layers?'<p>Value: '+E(human(D.assessment.layers.data))+' · Control: '+E(human(D.assessment.layers.control))+'</p>':'')+(D.assessment?.contextChanges!==undefined?'<p>'+E(D.assessment.contextChanges)+' reachable source-context changes · bounded collection; not exhaustive</p>':'');
+ for(const side of sides)if(side.data?.repositoryEffects?.length)DTSourceFlow.repositoryEffects($('pt-status'),side.data.repositoryEffects,META,side.side);
  $('pt-endpoints').textContent=pretty({analyses:D.analyses,request:D.request});
  $('pt-brief').innerHTML=(D.reading||[]).map(p=>'<p>'+E(p)+'</p>').join('')+'<p>'+E(D.assessment?.meaning||'')+'</p><pre>'+E(pretty(D.proof||{}))+'</pre>';
  const allGaps=[...D.gaps||[],...sides.flatMap(s=>(s.ambiguity||[]).map(a=>({kind:'ambiguous endpoint',side:s.side,detail:pretty(a)})))];

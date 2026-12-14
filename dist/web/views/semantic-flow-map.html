@@ -22,6 +22,8 @@
  const D=DATA||{},M=D.flowMap||{nodes:[],edges:[],methods:[],entries:[],ports:[],assumptions:[]},E=dt.esc,$=id=>document.getElementById(id),nodes=new Map(M.nodes.map(n=>[n.id,n])),methods=new Map(M.methods.map(m=>[m.id,m]));
  const kind=n=>({entry:'Entry / inputs',change:'Data change',decision:'Decision',return:'Return value',throw:'Failure exit',exit:'Method exit',call:n.exit?'External / unexpanded call':'Call / inspect body'})[n.kind]||n.kind;
  const location=n=>[n.repo,n.file?(n.file+(n.line?':'+n.line:'')):null].filter(Boolean).join(' · '),pretty=v=>JSON.stringify(v,null,2);
+ const repositoryPorts=(M.ports||[]).filter(p=>p.evidence?.owner&&p.evidence?.runtime==='unverified');
+ if(repositoryPorts.length)DTSourceFlow.repositoryEffects($('fm-counts'),repositoryPorts,META);
  const request={operation:'flowmap',analyses:(D.analyses||[]).map(a=>a.id),...(D.mapRequest||{}),format:'full'};delete request.job;
  $('fm-counts').textContent=M.counts?`${M.counts.entries} ${M.counts.entries===1?'entry':'entries'} · ${M.counts.states} states · ${M.counts.changes} changes · ${M.counts.exits} exits`:'';
  $('fm-revisions').textContent=pretty({analyses:D.analyses,proof:D.proof,complete:M.complete});$('fm-query').value=pretty(request);$('fm-raw').textContent=pretty(D);

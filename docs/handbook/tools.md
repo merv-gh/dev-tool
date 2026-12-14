@@ -17118,6 +17118,7 @@ Workflow: [Code search, impact and Joern](README.md#joern) · Origin: built-in
             "http-egress",
             "kafka-produce",
             "db-write",
+            "db-read",
             "table",
             "port"
           ],
@@ -17246,6 +17247,7 @@ Workflow: [Code search, impact and Joern](README.md#joern) · Origin: built-in
             "http-egress",
             "kafka-produce",
             "db-write",
+            "db-read",
             "table",
             "port"
           ],
@@ -17374,6 +17376,7 @@ Workflow: [Code search, impact and Joern](README.md#joern) · Origin: built-in
             "http-egress",
             "kafka-produce",
             "db-write",
+            "db-read",
             "table",
             "port"
           ],
@@ -17502,6 +17505,7 @@ Workflow: [Code search, impact and Joern](README.md#joern) · Origin: built-in
             "http-egress",
             "kafka-produce",
             "db-write",
+            "db-read",
             "table",
             "port"
           ],

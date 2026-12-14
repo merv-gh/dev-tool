@@ -41,3 +41,17 @@ test('branch comparison shows both exact snapshots, changed sink expressions and
  const failed=renderView('semantic-analysis',{...data,results:[],proof:{status:'inconclusive'}});assert.equal(failed('#sm-gaps').open,true);assert.match(failed('#sm-results').innerHTML,/could not establish both sides/);
  const empty=renderView('semantic-analysis',{...data,results:[]});assert.match(empty('#sm-results').innerHTML,/does not establish behavioral equivalence/);
 });
+
+test('Open WebUI polling embeds completed Joern job views without a separate visualization call',async()=>{
+ const J=require('../lib/jobs');
+ const job=J.start('semantic:query:fixture','semantic paths',async()=>({operation:'paths',mode:'dataflow',results:[{kind:'data-flow',nodes:[{file:'App.java',line:9,code:'orders.save(order)'}]}]}));
+ await J.wait(job);
+ const response=await fetch(base+'/oapi/tool_execute',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:'job_get',arguments:{job:job.id}})});
+ assert.equal(response.status,200);
+ assert.equal(response.headers.get('content-disposition'),'inline');
+ const [embed,value]=await response.json();
+ assert.equal(embed,'embed');
+ const saved=R.load(R.referenceId(value.view));
+ assert.equal(saved.view,'semantic-analysis');
+ assert.equal(saved.data.results[0].nodes[0].code,'orders.save(order)');
+});

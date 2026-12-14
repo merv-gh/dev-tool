@@ -182,3 +182,72 @@ test('abstract handler declarations, conflicting beans, and invalid values have 
  await Q.query({...query,from:{...query.from,signature:'Refunds.process:void(int)'}},[b],{runQuery});
  assert.deepEqual(sent.fromNodeIds,['1003']);
 });
+
+test('repository proxies retain SQL candidates without inventing dispatch or runtime dataflow',async()=>{
+ const facts=[],R=require('../lib/semantic-repository');
+ R.collect(facts,'src/Orders.java',`package p;
+interface Orders extends JpaRepository<Order, Long> {
+ @Query(value="update sales.orders set status = :status", nativeQuery=true)
+ int findAndSet(String status);
+ Order findByStatus(String status);
+ @Query(UNKNOWN)
+ Order findCustom(String status);
+}`);
+ R.collect(facts,'src/Order.java',`package p;
+@Entity
+@Table(name="orders", schema="sales")
+class Order {}`);
+ const records=[symbol(1,'begin','p.App.begin')];
+ for(const [id,name] of [[4,'findAndSet'],[5,'findByStatus'],[7,'findCustom'],[8,'save'],[9,'findOther']]){
+   const owner=id===9?'p.Other':'p.Orders',full=owner+'.'+name+':void(int)';
+   if(id!==8)records.push(symbol(id,name,full,{file:'src/Orders.java',owner,abstract:true}));
+   records.push({...call(id+20,1,id===8?null:id,full),name,dispatch:'DYNAMIC_DISPATCH'});
+ }
+ const a=analysis('P/orders',sha('a'),records);
+ fs.writeFileSync(path.join(a.dir,'repositories.json'),JSON.stringify(facts));
+ const ports=await Q.query({operation:'ports'},[a]);
+ assert.deepEqual(ports.results.map(p=>[p.evidence.method,p.portType,p.boundary.schema,p.boundary.table]).sort(),[
+   ['findAndSet','db-write','sales','orders'],['findByStatus','db-read','sales','orders'],['save','db-write','sales','orders']]);
+ const from={name:'begin'};
+ const trace=await Q.query({operation:'paths',mode:'dataflow',from,to:{kind:'call',name:'findAndSet'}},[a]);
+ assert.equal(trace.repositoryEffects[0].evidence.sql,'update sales.orders set status = :status');
+ assert.equal(trace.repositoryEffects[0].certainty,'candidate');
+ assert.equal(trace.results.length,0);
+ const routes=await Q.query({operation:'paths',from,to:{kind:'db-read',schema:'sales',name:'orders'}},[a]);
+ assert.equal(routes.results[0].edges.at(-1).kind,'repository-access');
+ assert.deepEqual(routes.gaps.filter(g=>g.kind==='unresolved-dispatch').map(g=>g.name).sort(),['findCustom','findOther']);
+});
+
+test('composite CPG keeps JPQL in a library, entity in a second library and CPG argument at the caller',async()=>{
+ const R=require('../lib/semantic-repository'),facts=[];
+ R.collect(facts,'repos/lib/Orders.java',`package p;
+import model.Order;
+interface Orders extends JpaRepository<Order, Long> {
+ @Modifying
+ @Query("""
+    update Order o set o.state=:state where o.id=:id
+    """)
+ int change(String state, Long id);
+}`);
+ R.collect(facts,'repos/model/Order.java',`package model;
+@Entity
+@Table(name="orders",schema="sales")
+class Order {}`);
+ const full='p.Orders.change:int(java.lang.String,long)';
+ const a=analysis('P/service',sha('a'),[
+   symbol(1,'begin','p.App.begin',{file:'repos/app/App.java'}),
+   symbol(2,'change',full,{file:'repos/lib/Orders.java',line:8,abstract:true,owner:'p.Orders'}),
+   {...call(3,1,2,full),file:'repos/app/App.java',name:'change',dispatch:'DYNAMIC_DISPATCH',arguments:[{index:1,id:'10'},{index:2,id:'11'}]}
+ ],{sources:['app','lib','model'].map((name,i)=>({prefix:'repos/'+name,repo:'P/'+name,sha:sha('abc'[i])}))});
+ fs.writeFileSync(path.join(a.dir,'repositories.json'),JSON.stringify(facts));
+ let request;
+ const result=await Q.query({operation:'paths',mode:'dataflow',from:{name:'begin'},to:{kind:'db-write',schema:'sales',name:'orders',argument:2}},[a],{runQuery:async(_,q)=>{request=q;return {records:[{type:'summary',gaps:[]}]};}});
+ assert.deepEqual(request.toNodeIds,['11']);
+ assert.equal(result.results.length,0);
+ const e=result.repositoryEffects[0].evidence;
+ assert.equal(e.repo,'P/lib');assert.equal(e.file,'Orders.java');
+ assert.equal(e.mapping.repo,'P/model');assert.equal(e.mapping.sha,sha('c'));
+ assert.equal(e.origin,'declared-query');
+ assert.match(e.sql,/update Order o/);
+ assert.equal(e.runtime,'unverified');
+});

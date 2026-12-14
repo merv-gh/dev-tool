@@ -85,6 +85,10 @@ test('a paired investigation requires the exact source pin and waits for both pa
  const result=await investigation.flow(args);
  assert.deepEqual(calls,['semantic_index','semantic_query','semantic_query']);
  assert.equal(result.paths.dataflow[0].analysis,'a');
+ const R=require('../lib/results'),saved=R.load(R.referenceId(result.view));
+ assert.equal(saved.view,'semantic-analysis');
+ assert.equal(saved.data.results[0].kind,'data-flow');
+ assert.equal(saved.data.results[0].nodes[0].code,'end()');
  assert.deepEqual(result.gaps,['Missing controlflow evidence']);
 });
 

@@ -1,6 +1,6 @@
 {
   "protocol": "dt.release-inventory/v1",
-  "sourceDigest": "2a3bc7b399a32d9a1283731d25786ccd9df6a88755e44c6ee961fa043fe19884",
+  "sourceDigest": "06b1f276c565ed64459bff7179a128ffabb906526d4e2eb058f8641d13a2b520",
   "tools": [
     {
       "name": "find",
@@ -2463,6 +2463,7 @@
       "inputSchema": true,
       "resultContract": false,
       "referenceTests": [
+        "test/semantic-ui.test.js",
         "test/workspace-program.test.js"
       ],
       "integrationReferences": []

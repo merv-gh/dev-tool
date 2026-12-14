@@ -72,8 +72,11 @@ test('cancellation drains the actual running process tree and prevents a queued 
 test('client publishes immutable revisions, reuses matching cache and retains old generation after failed reparse', async () => {
   fs.writeFileSync(path.join(home,'config.json'),JSON.stringify({envs:{dev:{}},semantic:{url,token,waitMs:30000}}));require('../lib/config').reload();
   const CI=require('../lib/codeindex'),S=require('../lib/semantic-code'),source=path.join(home,'source');fs.mkdirSync(source);fs.writeFileSync(path.join(source,'Orders.java'),'class Orders { String create(String id) { return id; } }');
+  fs.writeFileSync(path.join(source,'OrderRepo.java'),'interface OrderRepo extends JpaRepository<Order, Long> {}');
   const one=CI.build(source,'P/orders',{project:'P',repo:'orders',sha:'1'.repeat(40)});
   const built=await S.index({revisionKey:one.revisionKey,waitMs:30000});assert.equal(built.ready,true,JSON.stringify(built));assert.equal(built.analyses.length,1);
+  const declarations=path.join(S.load(built.analyses[0].id).dir,'repositories.json');
+  assert.equal(JSON.parse(fs.readFileSync(declarations,'utf8'))[0].entityType,'Order');
   const T=require('../lib/tools'),query=await T.call('semantic_query',{analysis:built.analyses[0].id,operation:'flowmap',from:{name:'create'},waitMs:30000,format:'full'});
   assert.ok(query.job);const observed=await T.call('semantic_query',{job:query.job,waitMs:30000,format:'full'});assert.equal(observed.job,query.job);assert.equal(observed.state,'done');
   await assert.rejects(T.call('semantic_query',{}),e=>e.code==='DT_ARGUMENT_INVALID'&&/operation/.test(e.message));

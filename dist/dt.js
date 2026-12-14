@@ -18271,7 +18271,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "2a3bc7b399a32d9a1283731d25786ccd9df6a88755e44c6ee961fa043fe19884",
+      sourceDigest: "06b1f276c565ed64459bff7179a128ffabb906526d4e2eb058f8641d13a2b520",
       machines: [
         {
           id: "IO.atomic-file",
@@ -21589,7 +21589,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/semantic-code.js",
-              line: 176,
+              line: 180,
               snippet: "const lifecycle = require('./state-machine').create(require('./lifecycles').semanticPublication);"
             }
           ],
@@ -21677,7 +21677,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/semantic-code.js",
-              line: 277,
+              line: 281,
               snippet: "const lifecycle = require('./state-machine').create(require('./lifecycles').deepQuery);"
             }
           ],
@@ -67419,6 +67419,95 @@ var require_semantic_protocol = __commonJS({
   }
 });
 
+// lib/semantic-repository.js
+var require_semantic_repository = __commonJS({
+  "lib/semantic-repository.js"(exports2, module2) {
+    var { parseFile, snake } = require_codegraph();
+    var { balanced, annoArgs, sqlRefs, stringLiterals } = require_extract();
+    var spring = /^(?:Jpa|Crud|ListCrud|PagingAndSorting|ListPagingAndSorting|ReactiveCrud|R2dbc)Repository$/;
+    function collect(facts, file, bytes) {
+      if (!file.endsWith(".java")) return;
+      const text = bytes.toString();
+      if (!/Repository\b|@(?:[\w.]+\.)?(?:Entity|Table|Query|NativeQuery)\b/.test(text)) return;
+      const f = parseFile(file, text), lines = f.clean.split("\n");
+      for (const c of f.classes) {
+        const base = { owner: c.id, file, line: c.line };
+        if (c.annos.includes("Table") || c.annos.includes("Entity")) {
+          const prefix = lines.slice(0, c.line).join("\n").split(/\bclass\s+/).slice(0, -1).join("class ").split("}").pop();
+          const annotation = [...prefix.matchAll(/@(?:[\w.]+\.)?Table\s*\(/g)].pop();
+          const args = annotation && annoArgs(balanced(prefix, annotation.index + annotation[0].length - 1)?.inner);
+          const table2 = args?.name?.[0] || args?.value?.[0];
+          if (!annotation && c.annos.includes("Entity")) facts.push({ ...base, entity: c.name, table: snake(c.name), naming: "assumed-snake-case" });
+          if (typeof table2 === "string" && /^[\w$]+$/.test(table2)) facts.push({ ...base, entity: c.name, table: table2, schema: args.schema?.[0] });
+        }
+        if (c.kind !== "interface") continue;
+        const parent = c.ext.find((e) => (spring.test(e) || e === "Repository") && (!f.imports[e] || f.imports[e].startsWith("org.springframework.data.")));
+        const entity = c.superArgs?.[0];
+        const queries = [];
+        for (const m of c.methods) {
+          if (m.body != null || !m.annos.some((a) => ["Query", "NativeQuery", "Procedure", "Modifying"].includes(a))) continue;
+          const decl = lines.slice(m.startLine - 1, m.endLine).join("\n");
+          const match = /@(?:[\w.]+\.)?(NativeQuery|Query)\s*\(/.exec(decl);
+          const inner = match && balanced(decl, match.index + match[0].length - 1)?.inner;
+          const literal = inner && stringLiterals(inner)[0];
+          const query = { name: m.name, start: m.startLine, end: m.endLine };
+          if (literal && /^\s*(?:value\s*=\s*)?$/.test(inner.slice(0, literal.index)) && /^\s*(?:,|$)/.test(inner.slice(literal.end))) {
+            query.sql = literal.value.trim().slice(0, 2e3);
+            query.native = match[1] === "NativeQuery" || /\bnativeQuery\s*=\s*true\b/.test(inner);
+          }
+          queries.push(query);
+        }
+        if (parent || queries.length) facts.push({ ...base, queries, entityType: parent && entity && (f.imports[entity] || entity), pkg: c.pkg });
+      }
+    }
+    function resolver(facts) {
+      const entities = facts.filter((f) => f.entity);
+      const owners = /* @__PURE__ */ new Map();
+      for (const r of facts.filter((f) => f.queries)) {
+        const candidates = entities.filter((e) => e.owner === r.entityType || e.owner === (r.pkg ? r.pkg + "." : "") + r.entityType);
+        owners.set(r.owner, owners.has(r.owner) ? null : { ...r, mapping: candidates.length === 1 ? candidates[0] : null });
+      }
+      return (call, target) => {
+        const owner = target?.owner || call.methodFullName?.split(":")[0].split(".").slice(0, -1).join(".");
+        const r = owners.get(owner);
+        if (!r || target && (!target.abstract || target.file !== r.file)) return [];
+        const named = r.queries.filter((q) => q.name === call.name);
+        const matches = target ? named.filter((q) => target.line >= q.start && target.line <= q.end) : named;
+        const query = matches[0], entity = r.mapping;
+        let refs = [], origin = "spring-data-derived";
+        if (named.length) {
+          if (matches.length !== 1 || !query.sql || !target) return [];
+          origin = query.native ? "native-query" : "declared-query";
+          const sql = query.sql.replace(/\bupdate\s+([\w.]+)\s+(?:as\s+)?\w+\s+set\b/i, "update $1 set");
+          refs = sqlRefs(sql).filter((ref) => ref.access !== "function").flatMap((ref) => {
+            if (!query.native && entity && ref.table === entity.entity.toLowerCase()) return [{ ...ref, table: [entity.schema, entity.table].filter(Boolean).join(".") }];
+            if (!query.native && /\b(?:from|join|update)\s+[A-Z]/.test(sql)) return [];
+            return [ref];
+          });
+        } else if (entity) {
+          const access = /^(save|delete|remove|insert|update)(?:[A-Z]|$)/.test(call.name) ? "write" : /^(find|read|get|query|search|stream|count|exists)(?:[A-Z]|$)/.test(call.name) ? "read" : null;
+          if (access) refs = [{ access, table: [entity.schema, entity.table].filter(Boolean).join(".") }];
+        }
+        return refs.slice(0, 16).map(({ table: table2, access }, index) => {
+          const parts = table2.split(".");
+          return {
+            type: "port",
+            id: "repository:" + call.id + ":" + index,
+            portType: "db-" + access,
+            method: call.caller,
+            call: call.id,
+            file: call.file,
+            line: call.line,
+            boundary: { table: parts.pop(), schema: parts.pop() },
+            repository: { origin, owner, method: call.name, file: r.file, line: query?.start || target?.line || r.line, sql: query?.sql, mapping: query?.native ? void 0 : entity || void 0 }
+          };
+        });
+      };
+    }
+    module2.exports = { collect, resolver };
+  }
+});
+
 // lib/semantic-compare.js
 var require_semantic_compare = __commonJS({
   "lib/semantic-compare.js"(exports2, module2) {
@@ -67972,7 +68061,7 @@ var require_semantic_path_trace = __commonJS({
           analysis: identity(analysis),
           from,
           to,
-          data: { status: status(data, "data"), paths: decorate(data, "data"), selectedValues: data.selectedValues, receiverLineage: data.receiverLineage, endpoints: data.endpointResolution || [], proof: data.proof },
+          data: { repositoryEffects: data.repositoryEffects, status: status(data, "data"), paths: decorate(data, "data"), selectedValues: data.selectedValues, receiverLineage: data.receiverLineage, endpoints: data.endpointResolution || [], proof: data.proof },
           context: data.pathContext || { status: "unavailable", methods: [], facts: [], gaps: [], complete: false },
           control: control ? { status: status(control, "control"), paths: decorate(control, "control"), endpoints: control.endpointResolution || [], proof: control.proof } : { status: "not-requested", paths: [] },
           gaps: [...data.gaps || [], ...control?.gaps || []],
@@ -68022,7 +68111,7 @@ var require_semantic_path_trace = __commonJS({
       const { changes: originalChanges, ...retained } = value;
       const preview = {
         ...retained,
-        sides: value.sides.map((s) => ({ side: s.side, analysisId: s.analysisId, truncated: s.truncated, context: { status: s.context?.status || "unavailable", complete: !!s.context?.complete }, data: { status: s.data.status, composed: s.data.receiverLineage?.composed || 0 }, control: { status: s.control.status } })),
+        sides: value.sides.map((s) => ({ side: s.side, analysisId: s.analysisId, truncated: s.truncated, context: { status: s.context?.status || "unavailable", complete: !!s.context?.complete }, data: { repositoryEffects: s.data.repositoryEffects, status: s.data.status, composed: s.data.receiverLineage?.composed || 0 }, control: { status: s.control.status } })),
         contextChanges: (value.contextChanges || []).slice(0, 4),
         results: value.sides.flatMap((s) => ["data", "control"].flatMap((layer) => s[layer].paths.map((p) => ({ ...p, side: s.side, layer })))),
         total: value.sides.reduce((n, s) => n + s.data.paths.length + s.control.paths.length, 0)
@@ -68556,15 +68645,19 @@ var require_semantic_code = __commonJS({
       if (args.sourceRevisions) for (const lib of args.sourceRevisions.slice(1)) dependencies.push({ fromRepo: snapshots[0].repoName, fromSha: snapshots[0].sha, toRepo: lib.repo, toSha: lib.sha, artifact: lib.artifactId, version: lib.version, evidence: lib.exactVersion === true ? "passport" : "approximate", exact: lib.exactVersion === true });
       return { snapshots, dependencies };
     }
-    async function* upload(source, metadata) {
+    async function* upload(source, metadata, staging) {
+      const facts = [];
       yield JSON.stringify({ type: "request", protocol: P.VERSION, ...metadata }) + "\n";
       for (const f of source.list) {
         E.check();
         const rel = P.relative(f.path), target = f.sourcePath || path3.join(source.root, rel);
         const st = fs3.lstatSync(target);
         if (!st.isFile() || st.isSymbolicLink() || st.size > 2 * 1048576) throw P.error("Source snapshot contains unsupported file");
-        yield JSON.stringify({ type: "file", path: rel, content: fs3.readFileSync(target).toString("base64") }) + "\n";
+        const bytes = fs3.readFileSync(target);
+        if (metadata.language === "java") require_semantic_repository().collect(facts, rel, bytes);
+        yield JSON.stringify({ type: "file", path: rel, content: bytes.toString("base64") }) + "\n";
       }
+      if (facts.length) writeJson(path3.join(staging, "repositories.json"), facts);
       yield '{"type":"end"}\n';
     }
     async function buildOne(source, language, args, info, dependencies, log) {
@@ -68572,7 +68665,7 @@ var require_semantic_code = __commonJS({
       dependencies = dependencies.filter((d) => d.fromRepo === source.repoName && d.fromSha === source.sha);
       const sourceDigest = source.sourceDigest || P.digest(source.list.map((f) => [f.path, P.digest(fs3.readFileSync(path3.join(source.root, f.path)))]));
       const stableDependencies = [...new Map(dependencies.map(({ evidence, ...d }) => [P.digest(d), d])).entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, d]) => d);
-      const identity = { repo: source.repoName, sha: source.sha, sourceDigest, sources: source.sources?.map(({ root, ...s }) => s).sort((a, b) => a.repo.localeCompare(b.repo)), language, frontendDigest: info.frontendDigest, image: info.image, version: info.version, enrichmentDigest: info.enrichmentDigest || info.scriptsDigest, dependencies: stableDependencies, protocol: P.VERSION };
+      const identity = { ...language === "java" ? { repositoryVersion: 1 } : {}, repo: source.repoName, sha: source.sha, sourceDigest, sources: source.sources?.map(({ root, ...s }) => s).sort((a, b) => a.repo.localeCompare(b.repo)), language, frontendDigest: info.frontendDigest, image: info.image, version: info.version, enrichmentDigest: info.enrichmentDigest || info.scriptsDigest, dependencies: stableDependencies, protocol: P.VERSION };
       const key = P.digest(identity), alias = P.digest([source.workspace ? source.key : source.repoName, language]);
       let ticket = crypto.randomBytes(16).toString("hex"), resumed = false;
       const aliasFile = path3.join(base(), "aliases", `${alias}.json`), requestFile = path3.join(base(), "requests", `${alias}.json`);
@@ -68616,7 +68709,7 @@ var require_semantic_code = __commonJS({
       const release = E.resource(() => cancelRemote(id));
       try {
         if (!resumed) {
-          await json("/v1/jobs", { method: "POST", headers: { "content-type": "application/x-ndjson" }, body: Readable2.from(upload(source, { id, key, language, sourceDigest, full: !!args.reparse })), duplex: "half" });
+          await json("/v1/jobs", { method: "POST", headers: { "content-type": "application/x-ndjson" }, body: Readable2.from(upload(source, { id, key, language, sourceDigest, full: !!args.reparse }, staging)), duplex: "half" });
           attempt.accepted = true;
           attempt.state = "accepted";
           writeJson(path3.join(staging, "attempt.json"), attempt);
@@ -75223,8 +75316,9 @@ var require_semantic_navigation_combined = __commonJS({
       const result = await S().waitJob(job, a.waitMs ?? 3e4);
       if (result.state === "running") return { ...result, next: { tool: "what_happens_from", arguments: { job: job.id, waitMs: 3e4 } }, guidance: "Observe this existing combined job; do not repeat the query." };
       if (result.error || !result.entryMap || !result.valueTrace) return result;
-      if (a.all) return { ...result, output: { status: "all", scope: "retained-evidence" } };
-      return { ...result, output: { status: "part", scope: "selected-evidence" }, entryMap: require_semantic_response().compact(summarize(result.entryMap), 4096), valueTrace: require_semantic_response().compact(summarize(result.valueTrace), 4096) };
+      const views = { view: result.traceView || result.view, evidenceView: result.view };
+      if (a.all) return { ...result, ...views, output: { status: "all", scope: "retained-evidence" } };
+      return { ...result, ...views, output: { status: "part", scope: "selected-evidence" }, entryMap: require_semantic_response().compact(summarize(result.entryMap), 4096), valueTrace: require_semantic_response().compact(summarize(result.valueTrace), 4096) };
     };
   }
 });
@@ -75295,6 +75389,7 @@ var require_semantic_navigation = __commonJS({
       const summary = { ...raw.request?.arguments?.from?.name ? { entry: raw.request.arguments.from.name } : {}, ...distinctSinks.length === 1 ? { traceSinkCall: distinctSinks[0].traceSinkCall, argumentExpression: distinctSinks[0].argumentExpression } : { sinkCandidates: distinctSinks }, controlAssumptionStatus: status(control), dataAssumptionStatus: status(data), behaviorVerified: raw.proof?.behaviorVerified === true, traceView: raw.view, proofLimits, ...unmatchedAssumptions.length ? { unmatchedAssumptions, observedPredicates } : {} };
       return {
         evidenceType: "value-trace",
+        repositoryEffects: (raw.sides || []).flatMap((s) => s.data?.repositoryEffects || []),
         traceView: raw.view,
         mapView: null,
         ...common,
@@ -78761,6 +78856,57 @@ var require_service_boundaries = __commonJS({
   }
 });
 
+// lib/tools-semantic.js
+var require_tools_semantic = __commonJS({
+  "lib/tools-semantic.js"(exports2, module2) {
+    var present = (value, { view = "semantic-analysis", title = "Semantic analysis", format, max_output_bytes } = {}) => {
+      try {
+        const result = { ...value, view: require_results().saveView(view, value, { title }) };
+        return format === "compact" ? require_semantic_response().compact(result, max_output_bytes || 16384) : result;
+      } catch (error) {
+        return { ...value, visualizationError: error.message };
+      }
+    };
+    module2.exports = ({ str, int, env }) => {
+      const S = () => require_semantic_code();
+      const scope = { env, service: str("Service passport; resolves its pinned repository"), repo: str("Repository index key or PROJECT/repo"), project: str("Bitbucket project, with slug"), slug: str("Repository slug, with project"), ref: str("Exact SHA, tag or branch resolved once"), revisionKey: str("Retained revision key from semantic_index"), repos: str("Comma-separated exact repository or revision keys"), language: { type: "string", enum: ["java", "js"], description: "Select one frontend (js also covers TS); avoids mixing analyses of different languages" } };
+      const selection = { ...scope, revisionSet: str("Exact resolved source/dependency set from semantic_index"), analysis: str("Exact semantic_index analyses[].id; not a service name or ref"), analyses: { type: "array", maxItems: 20, items: { type: "string" }, description: "Exact retained analysis ids; compare uses [before,after] for the same repository/frontend" } };
+      const selector = { type: "object", properties: { id: str("Canonical symbol/port id"), analysisId: str("Retained analysis id"), repo: str("PROJECT/repo"), sha: str("Full source SHA"), signature: str("Exact method signature"), name: str("Symbol or boundary name"), receiver: str("Exact concrete class; resolves inherited methods through retained type declarations"), file: str("Relative source file"), line: { type: "integer", minimum: 1 }, column: { type: "integer", minimum: 1 }, code: str("Exact expression for a line endpoint"), nodeLabel: str("CPG expression label, e.g. IDENTIFIER or CALL"), nodeId: str("Exact CPG node id from this analysis only"), parameter: { oneOf: [{ type: "string", minLength: 1 }, { type: "integer", minimum: 1, maximum: 100 }], description: "Exact method parameter name or one-based index for value flow" }, argument: { type: "integer", minimum: 1, maximum: 64, description: "Exact one-based sink call argument for value flow" }, kind: str("Symbol or typed boundary kind"), env: str("Environment"), cluster: str("Kafka cluster identity"), db: str("Database identity"), schema: str("Database schema"), topic: str("Resolved Kafka topic"), route: str("HTTP path"), method: str("HTTP verb"), service: str("Exact service identity") }, additionalProperties: false };
+      const traceSelector = { ...selector, properties: { ...selector.properties, kind: { type: "string", enum: ["method", "line", "call", "http-ingress", "kafka-consume", "scheduled", "http-egress", "kafka-produce", "db-write", "db-read", "table", "port"], description: "Endpoint kind; line requires exact relative file and line" } } };
+      const traceRules = { if: { required: ["job"] }, then: { properties: { job: { minLength: 1 } } }, else: { if: { anyOf: [{ required: ["analysis"] }, { required: ["analyses"] }, { required: ["from"] }, { required: ["to"] }] }, then: { required: ["from", "to"], anyOf: [{ required: ["analysis"], properties: { analysis: { minLength: 1 } } }, { required: ["analyses"], properties: { analyses: { minItems: 1, maxItems: 2, uniqueItems: true } } }] } }, examples: [{ analyses: ["before-analysis-id", "after-analysis-id"], from: { kind: "method", name: "entryMethod", parameter: "input" }, to: { kind: "call", name: "exitCall", argument: 1 } }, { job: "returned-job-id", waitMs: 1e3 }] };
+      const response = { format: { type: "string", enum: ["compact", "full"], default: "compact", description: "Bounded model preview or original JSON; inline view always retains full evidence" }, max_output_bytes: { type: "integer", minimum: 4096, maximum: 65536, default: 16384, description: "Compact JSON byte budget; preview omissions are explicit" } };
+      const bounds = { limit: { ...int("Result page size", 30), minimum: 1, maximum: 200 }, cursor: str("Opaque cursor from the same retained result"), budgetMs: { ...int("Query time budget", 5e3), minimum: 100, maximum: 3e4 }, ...response };
+      return [
+        { name: "semantic_capabilities", description: "Read semantic engine readiness, versions, supported operations and resource limits. Missing semantic coverage never changes native code search.", input: {}, run: () => present(S().capabilities(), { title: "Semantic capabilities" }) },
+        { name: "semantic_index", description: "Index an exact repository/service revision as an owned job; use job to inspect it. No target lists retained analyses. Reparse preserves the last good generation. Cancel through job_cancel.", input: { ...scope, versions: { type: "boolean", default: false }, composite: { type: "boolean", description: "Java dependencies share one graph by default. False separates them, true also combines unrelated roots." }, reparse: { type: "boolean", default: false }, job: str("Existing semantic job id; observes the same job"), waitMs: { ...int("Observation wait, max 30000 ms", 0), minimum: 0, maximum: 3e4 } }, run: async (a) => present(await S().index(a.slug && !a.repo ? { ...a, repo: a.slug } : a), { title: "Semantic index" }) },
+        { name: "semantic_search", description: "Search retained symbols or typed ports, with source locations and exact revisions. Missing analysis reports a build suggestion; it never starts an implicit parse.", input: { ...selection, query: str("Symbol, signature, file or port words"), kind: str("Optional symbol or typed port kind"), ports: { type: "boolean", default: false, description: "Search typed boundary ports instead of symbols" }, ...bounds }, run: async (a) => present(await S().query({ ...a, operation: a.ports ? "ports" : "symbols" }), { title: "Semantic search" }) },
+        { name: "semantic_trace", inputRules: traceRules, description: "Explain a change path: analysis=<id> or analyses=[beforeId,afterId], from and to required. Method input: from.name + parameter; sink: to.name + argument. Collects conditions, loops, stream filters/maps and inherited-library logic; from.receiver selects a concrete subclass. Graph/readable evidence, not runtime proof. List missing analyses: semantic_index; whole-entry map: semantic_query flowmap.", input: { env, analysis: selection.analysis, analyses: { ...selection.analyses, maxItems: 2 }, from: { ...traceSelector, description: "Start method parameter, ingress port or exact code line; receiver selects an inherited concrete class" }, to: { ...traceSelector, description: "Target call argument, return, exit port or exact code line" }, after_from: { ...traceSelector, description: "Complete source selector for the after revision when lines/expressions moved" }, after_to: { ...traceSelector, description: "Complete target selector for the after revision when lines/expressions moved" }, assumptions: { type: "array", maxItems: 20, items: { type: "object", properties: { expression: { type: "string", minLength: 1, maxLength: 1e3 }, holds: { type: "boolean" } }, required: ["expression", "holds"], additionalProperties: false } }, includeControl: { type: "boolean", default: true }, includeContext: { type: "boolean", default: true, description: "Collect bounded reachable source changes, loops, stream callbacks and library dispatch assumptions separately from selected paths" }, maxPaths: { ...int("Paths per layer per revision", 8), minimum: 1, maximum: 20 }, maxHops: { ...int("Nodes per path", 60), minimum: 1, maximum: 100 }, budgetMs: bounds.budgetMs, job: str("Observe this owned trace job without repeating it"), waitMs: { ...int("Observation wait", 0), minimum: 0, maximum: 3e4 } }, run: async (a) => {
+          const value = await S().query({ ...a, operation: "trace" });
+          return present(value, { view: "semantic-path-trace", title: "Change path \xB7 entry to exit" });
+        } },
+        { name: "semantic_query", description: "Query retained CPGs: symbols, calls, paths/slices, guards, branch comparisons or entry-to-exit state maps. Inspect proof/gaps; static reachability does not prove value flow.", inputRules: { if: { required: ["job"] }, then: { properties: { job: { minLength: 1 } } }, else: { required: ["operation"] } }, input: { ...selection, job: str("Existing semantic query job id; observe without repeating it"), waitMs: { ...int("Observation wait", 0), minimum: 0, maximum: 3e4 }, operation: { type: "string", enum: ["symbols", "ports", "callers", "callees", "neighborhood", "neighbors", "paths", "slice", "assertions", "compare", "flowmap"] }, from: selector, to: selector, target: selector, mode: { type: "string", enum: ["reachability", "controlflow", "dataflow"], default: "reachability" }, query: str("Symbol/port query where supported"), kind: str("Optional result kind"), ...bounds, maxMethods: { ...int("flowmap reachable method budget", 20), minimum: 1, maximum: 40 }, maxStates: { ...int("flowmap state budget", 180), minimum: 20, maximum: 400 }, maxHops: { ...int("Bounded traversal depth", 8), minimum: 1, maximum: 30 }, maxPaths: { ...int("Maximum returned paths", 8), minimum: 1, maximum: 20 }, includeBypasses: { type: "boolean", default: false, description: "Include supported bypass/counterexample evidence" } }, run: async (a) => {
+          const value = await S().query(a);
+          return present(value, { view: value.sides ? "semantic-path-trace" : value.flowMap || a.operation === "flowmap" ? "semantic-flow-map" : "semantic-analysis", title: a.operation === "flowmap" || value.flowMap ? "Entry-to-exit flow map" : "Semantic " + (value.operation || a.operation || "query") });
+        } }
+      ].map((tool) => ({ ...tool, description: tool.description + (tool.name === "semantic_query" ? " compare+dataflow uses analyses=[before,after] and revision-neutral from/to. flowmap uses a whole-method/ingress from (no to), or discovers bound ingress ports; includes controls, changes, exits and assumptions." : ""), input: { ...response, ...tool.input }, run: async (a) => {
+        const result = await tool.run(a);
+        return a.all || a.format === "full" ? result : (tool.name === "semantic_trace" ? require_semantic_path_trace() : require_semantic_response()).compact(result, a.max_output_bytes || 16384);
+      }, group: "semantic", origin: "built-in", strictInput: true })).concat(require_semantic_navigation()({ str, int, env, present }));
+    };
+    module2.exports.present = present;
+    module2.exports.jobView = (job) => {
+      const r = job.result;
+      if (job.state !== "done" || !r) return job;
+      if (job.key?.startsWith("semantic:navigation:") && r.traceView) return { ...job, view: r.traceView };
+      if (job.key?.startsWith("paired-flow:") && r.view) return { ...job, view: r.view };
+      if (!job.key?.startsWith("semantic:query:") || !["paths", "slice", "flowmap", "trace", "compare"].includes(r.operation)) return job;
+      const view = r.sides ? "semantic-path-trace" : r.flowMap ? "semantic-flow-map" : "semantic-analysis";
+      const saved = present(r, { view, title: "Joern \xB7 " + r.operation });
+      return saved.view ? { ...job, view: saved.view } : { ...job, visualizationError: saved.visualizationError };
+    };
+  }
+});
+
 // lib/change-investigate.js
 var require_change_investigate = __commonJS({
   "lib/change-investigate.js"(exports2, module2) {
@@ -78908,7 +79054,8 @@ var require_change_investigate = __commonJS({
         revisionSet = ready.revisionSet;
       }
       if (!revisionSet) throw Error("No matching Joern revision set");
-      const paths = {}, gaps = [];
+      const paths = {}, gaps = [], results = [], analyses = /* @__PURE__ */ new Map(), effects = /* @__PURE__ */ new Map();
+      let truncated = false;
       for (const mode of ["dataflow", "controlflow"]) {
         const result = await preparation.settle(await call("semantic_query", {
           revisionSet,
@@ -78917,9 +79064,14 @@ var require_change_investigate = __commonJS({
           from: { kind: "method", name: target },
           to: { kind: "call", name: sink },
           maxHops: 30,
-          waitMs: 0
+          waitMs: 0,
+          format: "full"
         }));
         const matches = (result.results || []).filter((p) => p.kind === (mode === "dataflow" ? "data-flow" : "control-flow") && (!file || p.nodes.some((n) => n.file === file)));
+        results.push(...matches);
+        truncated ||= !!result.truncated;
+        for (const a of result.analyses || []) analyses.set(a.id, a);
+        for (const e of result.repositoryEffects || []) effects.set(JSON.stringify(e), e);
         if (!matches.length) gaps.push("Missing " + mode + " evidence");
         if (result.truncated || matches.length > 3) gaps.push(mode + " preview incomplete");
         gaps.push(...(result.gaps || []).slice(0, 4));
@@ -78938,9 +79090,23 @@ var require_change_investigate = __commonJS({
         expression: short(c.expression),
         mustBe: c.polarity === "true" || c.polarity === "false" ? c.polarity : "unknown"
       })));
+      const repositoryEffects = [...effects.values()];
+      const { view, visualizationError } = require_tools_semantic().present({
+        operation: "paths",
+        mode: "paired",
+        results,
+        repositoryEffects,
+        analyses: [...analyses.values()],
+        truncated,
+        gaps: gaps.map((g) => typeof g === "string" ? { detail: g } : g),
+        warnings,
+        revisionSet
+      }, { title: "Joern \xB7 " + target + " \u2192 " + sink });
       return {
         target,
         sink,
+        view,
+        visualizationError,
         revisionSet,
         sourceDigest,
         sha: revision,
@@ -78949,6 +79115,7 @@ var require_change_investigate = __commonJS({
         staticOnly: true,
         gaps,
         warnings,
+        ...repositoryEffects.length ? { repositoryEffects } : {},
         next: "For each path, all listed guards must have the shown truth values to reach the sink. Check equality and both sides of each boundary with tests. Static paths do not establish feasibility."
       };
     }
@@ -82307,7 +82474,7 @@ var require_chat_context = __commonJS({
       while (end < b.length && end > 0 && (b[end] & 192) === 128) end--;
       return b.subarray(0, end).toString("utf8");
     }
-    var PRIORITY = ["ok", "outcome", "job", "id", "state", "status", "workspace", "executionId", "error", "evidenceCheck", "diagnostic", "toolErrors", "requiredParams", "selection", "filterMismatch", "retry", "insideCodeRetry", "read", "complete", "truncated", "nextCursor", "evidenceType", "summary", "answerHint", "views", "toolResults", "guidance", "mapView", "traceView", "analysisView", "sourceView", "mapComplete", "counts", "selectedSinks", "controlAssumptionStatus", "dataAssumptionStatus", "sourceCoverage", "sourceComplete", "retainedComplete", "completeScope", "gaps", "proof", "cleanupErrors", "total", "view", "entries", "methodExits", "externalCallBoundaries", "retainedRows", "matchedRows", "where"];
+    var PRIORITY = ["ok", "view", "outcome", "job", "id", "state", "status", "workspace", "executionId", "error", "evidenceCheck", "diagnostic", "toolErrors", "requiredParams", "selection", "filterMismatch", "retry", "insideCodeRetry", "read", "complete", "truncated", "nextCursor", "evidenceType", "summary", "answerHint", "views", "toolResults", "guidance", "mapView", "traceView", "analysisView", "sourceView", "mapComplete", "counts", "selectedSinks", "controlAssumptionStatus", "dataAssumptionStatus", "sourceCoverage", "sourceComplete", "retainedComplete", "completeScope", "gaps", "proof", "cleanupErrors", "total", "entries", "methodExits", "externalCallBoundaries", "retainedRows", "matchedRows", "where"];
     var PRIORITY_SET = new Set(PRIORITY);
     var orderedEntries = (value) => [...PRIORITY.filter((k) => Object.hasOwn(value, k)).map((k) => [k, value[k]]), ...Object.entries(value).filter(([k]) => !PRIORITY_SET.has(k))];
     function short(value, depth = 0, budget = { left: 5e3 }, omissions = [], pointer = "") {
@@ -87732,7 +87899,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "2a3bc7b399a32d9a1283731d25786ccd9df6a88755e44c6ee961fa043fe19884";
+      if (true) return "06b1f276c565ed64459bff7179a128ffabb906526d4e2eb058f8641d13a2b520";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -87926,7 +88093,7 @@ var require_tools_global_context = __commonJS({
         { name: "job_get", description: "Read one owned retained background job, its progress, result and execution outcome without restarting it. Use inside the same global_context scope that started a persistent project program. Transport loss or interrupted state does not establish a successful effect.", input: { job: str("Job id returned by an action") }, required: ["job"], run: (a) => {
           const job = require_jobs().get(a.job);
           if (!job) throw Object.assign(new Error("Job not found in this scope"), { code: "DT_NOT_FOUND", statusCode: 404 });
-          return job;
+          return require_tools_semantic().jobView(job);
         } },
         { name: "workspace_create", description: "Create a new owned local Git repository with an initial empty commit, ready for workspace_write/read/editor, code search and tests. No clone, remote creation or push. Use inside code(global_context=id) to retain it across chats; use workspace_open for an existing remote publication target.", input: { name: str("Safe repository name"), description: str("Purpose"), branch: str("Initial codex/ branch, default codex/work") }, required: ["name"], run: (a) => require_workspace().create(a) },
         { name: "workspace_program", description: "Run an authored Node/Python/Bash entrypoint in an owned workspace on the configured authenticated build runner. Admin-only, workspaceEditor.programs=true and allow_execute=true required. Starts a cancellable job; use job_get/job_cancel in the same scope. No local fallback, no shell interpolation, no automatic retry. Programs have runner-level privileges; review their source first.", input: { workspace: str("Owned workspace id"), path: str("Relative entrypoint file"), runtime: { type: "string", enum: ["node", "python3", "bash"], default: "node" }, args: { type: "array", maxItems: 100, items: str("Literal command argument; no credentials") }, allow_execute: { type: "boolean", default: false }, timeout_ms: { ...int("Execution timeout", 3e5), minimum: 1e3, maximum: 36e5 } }, required: ["workspace", "path", "allow_execute"], run: (a) => require_workspace_program().run(a) },
@@ -94195,47 +94362,6 @@ var require_tools_service_environments = __commonJS({
         { name: "service_debug", description: "JDWP/JDI debug an owned Spring JVM launched with debug=true. Attach, set/clear class-line or method breakpoints, read bounded events/threads/stack locals, resume or detach. No expression evaluation. Breakpoints suspend only the event thread, auto-resume after 60 seconds and may perturb timeouts/rebalances. Static Joern paths are suggestions; breakpoint-hit events are execution evidence.", input: { id, service: str("Debug-enabled Spring service"), action: { type: "string", enum: ["attach", "breakpoint", "clear", "events", "threads", "stack", "resume", "detach"] }, class_name: str("Exact loaded Java class including package"), line: int("Executable source line"), method: str("Or exact method name"), breakpoint: str("Breakpoint id for clear"), thread: str("Thread id from events/threads"), cursor: int("Event sequence cursor", 0) }, required: ["id", "service", "action"], run: (a) => E().debug(a) }
       ].map((t) => ({ ...t, group: "runtime", origin: "built-in", strictInput: true }));
     };
-  }
-});
-
-// lib/tools-semantic.js
-var require_tools_semantic = __commonJS({
-  "lib/tools-semantic.js"(exports2, module2) {
-    var present = (value, { view = "semantic-analysis", title = "Semantic analysis", format, max_output_bytes } = {}) => {
-      try {
-        const result = { ...value, view: require_results().saveView(view, value, { title }) };
-        return format === "compact" ? require_semantic_response().compact(result, max_output_bytes || 16384) : result;
-      } catch (error) {
-        return { ...value, visualizationError: error.message };
-      }
-    };
-    module2.exports = ({ str, int, env }) => {
-      const S = () => require_semantic_code();
-      const scope = { env, service: str("Service passport; resolves its pinned repository"), repo: str("Repository index key or PROJECT/repo"), project: str("Bitbucket project, with slug"), slug: str("Repository slug, with project"), ref: str("Exact SHA, tag or branch resolved once"), revisionKey: str("Retained revision key from semantic_index"), repos: str("Comma-separated exact repository or revision keys"), language: { type: "string", enum: ["java", "js"], description: "Select one frontend (js also covers TS); avoids mixing analyses of different languages" } };
-      const selection = { ...scope, revisionSet: str("Exact resolved source/dependency set from semantic_index"), analysis: str("Exact semantic_index analyses[].id; not a service name or ref"), analyses: { type: "array", maxItems: 20, items: { type: "string" }, description: "Exact retained analysis ids; compare uses [before,after] for the same repository/frontend" } };
-      const selector = { type: "object", properties: { id: str("Canonical symbol/port id"), analysisId: str("Retained analysis id"), repo: str("PROJECT/repo"), sha: str("Full source SHA"), signature: str("Exact method signature"), name: str("Symbol or boundary name"), receiver: str("Exact concrete class; resolves inherited methods through retained type declarations"), file: str("Relative source file"), line: { type: "integer", minimum: 1 }, column: { type: "integer", minimum: 1 }, code: str("Exact expression for a line endpoint"), nodeLabel: str("CPG expression label, e.g. IDENTIFIER or CALL"), nodeId: str("Exact CPG node id from this analysis only"), parameter: { oneOf: [{ type: "string", minLength: 1 }, { type: "integer", minimum: 1, maximum: 100 }], description: "Exact method parameter name or one-based index for value flow" }, argument: { type: "integer", minimum: 1, maximum: 64, description: "Exact one-based sink call argument for value flow" }, kind: str("Symbol or typed boundary kind"), env: str("Environment"), cluster: str("Kafka cluster identity"), db: str("Database identity"), schema: str("Database schema"), topic: str("Resolved Kafka topic"), route: str("HTTP path"), method: str("HTTP verb"), service: str("Exact service identity") }, additionalProperties: false };
-      const traceSelector = { ...selector, properties: { ...selector.properties, kind: { type: "string", enum: ["method", "line", "call", "http-ingress", "kafka-consume", "scheduled", "http-egress", "kafka-produce", "db-write", "table", "port"], description: "Endpoint kind; line requires exact relative file and line" } } };
-      const traceRules = { if: { required: ["job"] }, then: { properties: { job: { minLength: 1 } } }, else: { if: { anyOf: [{ required: ["analysis"] }, { required: ["analyses"] }, { required: ["from"] }, { required: ["to"] }] }, then: { required: ["from", "to"], anyOf: [{ required: ["analysis"], properties: { analysis: { minLength: 1 } } }, { required: ["analyses"], properties: { analyses: { minItems: 1, maxItems: 2, uniqueItems: true } } }] } }, examples: [{ analyses: ["before-analysis-id", "after-analysis-id"], from: { kind: "method", name: "entryMethod", parameter: "input" }, to: { kind: "call", name: "exitCall", argument: 1 } }, { job: "returned-job-id", waitMs: 1e3 }] };
-      const response = { format: { type: "string", enum: ["compact", "full"], default: "compact", description: "Bounded model preview or original JSON; inline view always retains full evidence" }, max_output_bytes: { type: "integer", minimum: 4096, maximum: 65536, default: 16384, description: "Compact JSON byte budget; preview omissions are explicit" } };
-      const bounds = { limit: { ...int("Result page size", 30), minimum: 1, maximum: 200 }, cursor: str("Opaque cursor from the same retained result"), budgetMs: { ...int("Query time budget", 5e3), minimum: 100, maximum: 3e4 }, ...response };
-      return [
-        { name: "semantic_capabilities", description: "Read semantic engine readiness, versions, supported operations and resource limits. Missing semantic coverage never changes native code search.", input: {}, run: () => present(S().capabilities(), { title: "Semantic capabilities" }) },
-        { name: "semantic_index", description: "Index an exact repository/service revision as an owned job; use job to inspect it. No target lists retained analyses. Reparse preserves the last good generation. Cancel through job_cancel.", input: { ...scope, versions: { type: "boolean", default: false }, composite: { type: "boolean", description: "Java dependencies share one graph by default. False separates them, true also combines unrelated roots." }, reparse: { type: "boolean", default: false }, job: str("Existing semantic job id; observes the same job"), waitMs: { ...int("Observation wait, max 30000 ms", 0), minimum: 0, maximum: 3e4 } }, run: async (a) => present(await S().index(a.slug && !a.repo ? { ...a, repo: a.slug } : a), { title: "Semantic index" }) },
-        { name: "semantic_search", description: "Search retained symbols or typed ports, with source locations and exact revisions. Missing analysis reports a build suggestion; it never starts an implicit parse.", input: { ...selection, query: str("Symbol, signature, file or port words"), kind: str("Optional symbol or typed port kind"), ports: { type: "boolean", default: false, description: "Search typed boundary ports instead of symbols" }, ...bounds }, run: async (a) => present(await S().query({ ...a, operation: a.ports ? "ports" : "symbols" }), { title: "Semantic search" }) },
-        { name: "semantic_trace", inputRules: traceRules, description: "Explain a change path: analysis=<id> or analyses=[beforeId,afterId], from and to required. Method input: from.name + parameter; sink: to.name + argument. Collects conditions, loops, stream filters/maps and inherited-library logic; from.receiver selects a concrete subclass. Graph/readable evidence, not runtime proof. List missing analyses: semantic_index; whole-entry map: semantic_query flowmap.", input: { env, analysis: selection.analysis, analyses: { ...selection.analyses, maxItems: 2 }, from: { ...traceSelector, description: "Start method parameter, ingress port or exact code line; receiver selects an inherited concrete class" }, to: { ...traceSelector, description: "Target call argument, return, exit port or exact code line" }, after_from: { ...traceSelector, description: "Complete source selector for the after revision when lines/expressions moved" }, after_to: { ...traceSelector, description: "Complete target selector for the after revision when lines/expressions moved" }, assumptions: { type: "array", maxItems: 20, items: { type: "object", properties: { expression: { type: "string", minLength: 1, maxLength: 1e3 }, holds: { type: "boolean" } }, required: ["expression", "holds"], additionalProperties: false } }, includeControl: { type: "boolean", default: true }, includeContext: { type: "boolean", default: true, description: "Collect bounded reachable source changes, loops, stream callbacks and library dispatch assumptions separately from selected paths" }, maxPaths: { ...int("Paths per layer per revision", 8), minimum: 1, maximum: 20 }, maxHops: { ...int("Nodes per path", 60), minimum: 1, maximum: 100 }, budgetMs: bounds.budgetMs, job: str("Observe this owned trace job without repeating it"), waitMs: { ...int("Observation wait", 0), minimum: 0, maximum: 3e4 } }, run: async (a) => {
-          const value = await S().query({ ...a, operation: "trace" });
-          return present(value, { view: "semantic-path-trace", title: "Change path \xB7 entry to exit" });
-        } },
-        { name: "semantic_query", description: "Query retained CPGs: symbols, calls, paths/slices, guards, branch comparisons or entry-to-exit state maps. Inspect proof/gaps; static reachability does not prove value flow.", inputRules: { if: { required: ["job"] }, then: { properties: { job: { minLength: 1 } } }, else: { required: ["operation"] } }, input: { ...selection, job: str("Existing semantic query job id; observe without repeating it"), waitMs: { ...int("Observation wait", 0), minimum: 0, maximum: 3e4 }, operation: { type: "string", enum: ["symbols", "ports", "callers", "callees", "neighborhood", "neighbors", "paths", "slice", "assertions", "compare", "flowmap"] }, from: selector, to: selector, target: selector, mode: { type: "string", enum: ["reachability", "controlflow", "dataflow"], default: "reachability" }, query: str("Symbol/port query where supported"), kind: str("Optional result kind"), ...bounds, maxMethods: { ...int("flowmap reachable method budget", 20), minimum: 1, maximum: 40 }, maxStates: { ...int("flowmap state budget", 180), minimum: 20, maximum: 400 }, maxHops: { ...int("Bounded traversal depth", 8), minimum: 1, maximum: 30 }, maxPaths: { ...int("Maximum returned paths", 8), minimum: 1, maximum: 20 }, includeBypasses: { type: "boolean", default: false, description: "Include supported bypass/counterexample evidence" } }, run: async (a) => {
-          const value = await S().query(a);
-          return present(value, { view: value.flowMap || a.operation === "flowmap" ? "semantic-flow-map" : "semantic-analysis", title: a.operation === "flowmap" || value.flowMap ? "Entry-to-exit flow map" : "Semantic " + a.operation });
-        } }
-      ].map((tool) => ({ ...tool, description: tool.description + (tool.name === "semantic_query" ? " compare+dataflow uses analyses=[before,after] and revision-neutral from/to. flowmap uses a whole-method/ingress from (no to), or discovers bound ingress ports; includes controls, changes, exits and assumptions." : ""), input: { ...response, ...tool.input }, run: async (a) => {
-        const result = await tool.run(a);
-        return a.all || a.format === "full" ? result : (tool.name === "semantic_trace" ? require_semantic_path_trace() : require_semantic_response()).compact(result, a.max_output_bytes || 16384);
-      }, group: "semantic", origin: "built-in", strictInput: true })).concat(require_semantic_navigation()({ str, int, env, present }));
-    };
-    module2.exports.present = present;
   }
 });
 

@@ -212,3 +212,14 @@ Failure gates: two simultaneous builds of one key, forced same-key reparse, a la
 Proposed performance gates: cached submission/list returns in under 1 second; warm compact searches/neighborhoods reach p95 under 500 ms; cached flow summaries under 1 second; deeper queries acknowledge with a job within 1 second and obey declared budgets. Measure with parsing active and multiple owners. Report cold and warm results separately and publish corpus/CPU/RAM/concurrency settings. Changed-commit parse time must be measured; do not claim millisecond reparsing or universal low latency.
 
 The first implementation slice should therefore be the tested, revision-keyed Java/JS/TS farm contract and dev-tool job adapter. It establishes the cache and isolation guarantees that every later flow/assertion feature relies on, while the complete target above remains the release roadmap.
+
+### Repository calls and inline traces
+
+For a paired trace in Open WebUI, call `change_investigate` with
+`{"repos":"P/orders","target":"checkout","sink":"save"}`. If it returns a running job, repeat with the same arguments and the job ID. The finished result embeds the value and control paths. The selector switches between them. The model preview can omit steps that remain in the saved view.
+
+Index the Java revision again after upgrading. New analyses retain repository and entity declarations from the upload, including sources in composite library snapshots. Older analysis IDs remain readable with their original evidence.
+
+Use `semantic_query` with `operation:"ports"` to find candidate reads and writes. Select a unique boundary by port ID, or use e.g. `to:{"kind":"db-write","schema":"sales","name":"orders","argument":2}` in a dataflow query. The endpoint is the second Java argument at the repository call. SQL execution and parameter binding require runtime evidence. A boundary can exist even when Joern finds no value path.
+
+Literal native queries, simple JPQL entity references and Spring Data method names produce different evidence. Inferred snake-case names are marked. Dynamic queries, custom proxies, ambiguous targets and missing entity mappings may remain unresolved. No database or deployment identity is inferred from a table name.

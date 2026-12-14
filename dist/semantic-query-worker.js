@@ -31,6 +31,1457 @@ var require_semantic_identity = __commonJS({
   }
 });
 
+// lib/passport/extract.js
+var require_extract = __commonJS({
+  "lib/passport/extract.js"(exports2, module2) {
+    var fs = require("fs");
+    var path = require("path");
+    var SKIP_DIRS = /* @__PURE__ */ new Set([".git", "target", "build", "node_modules", ".gradle", ".idea", "out", "bin", ".mvn", "dist"]);
+    var EXT = /\.(java|kt|kts|groovy|ya?ml|properties|xml|sql|gradle|toml)$/;
+    var MAX_FILE = 1 << 20;
+    function walk(root) {
+      const out = [];
+      (function rec(dir) {
+        for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (e.isDirectory()) {
+            if (SKIP_DIRS.has(e.name) || e.name.startsWith(".")) continue;
+            const rel = path.relative(root, path.join(dir, e.name)).split(path.sep).join("/");
+            if (/(^|\/)src\/(test|it|integrationTest)(\/|$)/.test(rel)) continue;
+            rec(path.join(dir, e.name));
+          } else if (EXT.test(e.name)) {
+            const full = path.join(dir, e.name);
+            const st = fs.statSync(full);
+            if (st.size <= MAX_FILE) out.push({ path: path.relative(root, full).split(path.sep).join("/"), text: fs.readFileSync(full, "utf8") });
+          }
+        }
+      })(root);
+      return out;
+    }
+    var lineCache = /* @__PURE__ */ new Map();
+    var lineAt = (text, idx) => {
+      let nl = lineCache.get(text);
+      if (!nl) {
+        nl = [];
+        for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) nl.push(i);
+        lineCache.set(text, nl);
+        if (lineCache.size > 64) lineCache.delete(lineCache.keys().next().value);
+      }
+      let lo = 0, hi = nl.length;
+      while (lo < hi) {
+        const m = lo + hi >> 1;
+        if (nl[m] < idx) lo = m + 1;
+        else hi = m;
+      }
+      return lo + 1;
+    };
+    function parseProperties(text) {
+      const out = {};
+      for (const raw of text.split(/\r?\n/)) {
+        const line = raw.trim();
+        if (!line || line[0] === "#" || line[0] === "!") continue;
+        const m = line.match(/^([^=:\s]+)\s*[=:]\s*(.*)$/);
+        if (m) out[m[1]] = m[2].trim();
+      }
+      return out;
+    }
+    var unquote = (v) => {
+      v = v.trim();
+      return /^(['"]).*\1$/.test(v) ? v.slice(1, -1) : v;
+    };
+    function stripYamlComment(v) {
+      let q = null;
+      for (let i = 0; i < v.length; i++) {
+        const c = v[i];
+        if (q) {
+          if (c === q) q = null;
+          continue;
+        }
+        if (c === '"' || c === "'") q = c;
+        else if (c === "#" && (i === 0 || /\s/.test(v[i - 1]))) return v.slice(0, i).trimEnd();
+      }
+      return v;
+    }
+    function parseYaml(text) {
+      const docs = [];
+      for (const doc of text.split(/^---\s*$/m)) {
+        const flat = {};
+        const stack = [{ indent: -1, key: "" }];
+        const listIdx = {};
+        let block = null;
+        for (const raw of doc.split(/\r?\n/)) {
+          if (block) {
+            const ind = raw.match(/^ */)[0].length;
+            if (raw.trim() === "" || ind > block.indent) {
+              flat[block.key] = (flat[block.key] ? flat[block.key] + "\n" : "") + raw.trim();
+              continue;
+            }
+            block = null;
+          }
+          if (!raw.trim() || raw.trim().startsWith("#")) continue;
+          const indent = raw.match(/^ */)[0].length;
+          let line = stripYamlComment(raw.trim());
+          while (stack.length > 1 && stack[stack.length - 1].indent >= indent && !(line.startsWith("- ") && stack[stack.length - 1].indent === indent && stack[stack.length - 1].list)) stack.pop();
+          const parent = stack[stack.length - 1].key;
+          if (line.startsWith("- ") || line === "-") {
+            const i = listIdx[parent] = (listIdx[parent] ?? -1) + 1;
+            const item = line.slice(1).trim();
+            const key2 = `${parent}[${i}]`;
+            const kv = item.match(/^([^:]+?):\s*(.*)$/);
+            if (kv && !/^["']/.test(item)) {
+              stack.push({ indent, key: key2, list: true });
+              if (kv[2]) flat[`${key2}.${kv[1].trim()}`] = unquote(kv[2]);
+              else stack.push({ indent: indent + 2, key: `${key2}.${kv[1].trim()}` });
+            } else flat[key2] = unquote(item);
+            continue;
+          }
+          const m = line.match(/^(["']?)([^"':]+?)\1\s*:(?:\s+(.*)|\s*)$/);
+          if (!m) continue;
+          const key = parent ? `${parent}.${m[2].trim()}` : m[2].trim();
+          const val = m[3];
+          if (val === void 0 || val === "") stack.push({ indent, key });
+          else if (/^[|>][-+]?$/.test(val)) block = { key, indent };
+          else if (/^\[.*\]$/.test(val)) val.slice(1, -1).split(",").map((s) => unquote(s)).filter(Boolean).forEach((v, i) => {
+            flat[`${key}[${i}]`] = v;
+          });
+          else flat[key] = unquote(val);
+        }
+        docs.push(flat);
+      }
+      return docs;
+    }
+    function loadConfig(files, { profile } = {}) {
+      const sources = [];
+      for (const f of files) {
+        const base = path.basename(f.path);
+        const m = base.match(/^(application|bootstrap)(?:-([\w.-]+))?\.(ya?ml|properties)$/);
+        if (!m || !/src\/main\/resources|^[^/]*$|config\//.test(f.path)) continue;
+        const docs = m[3] === "properties" ? [parseProperties(f.text)] : parseYaml(f.text);
+        for (const props of docs) {
+          const profile2 = m[2] || props["spring.config.activate.on-profile"] || props["spring.profiles"] || null;
+          sources.push({ file: f.path, profile: profile2, props });
+        }
+      }
+      sources.sort((a, b) => (a.profile ? 1 : 0) - (b.profile ? 1 : 0));
+      const merged = {};
+      const selected = profile === void 0 ? sources : sources.filter((s) => !s.profile || String(s.profile).split(/[ ,|]+/).includes(profile));
+      for (const s of selected) for (const [k, v] of Object.entries(s.props)) if (profile !== void 0 || !(k in merged)) merged[k] = v;
+      return { sources, merged, profiles: [...new Set(sources.map((s) => s.profile).filter(Boolean))], ...profile !== void 0 ? { selectedProfile: profile, profiled: selected.some((s) => s.profile) } : {} };
+    }
+    function resolver(merged, unresolved) {
+      const relaxed = (k) => merged[k] ?? merged[k.replace(/-([a-z])/g, (_, c) => c.toUpperCase())] ?? merged[k.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase())];
+      const resolve = (s, depth = 0) => {
+        if (typeof s !== "string" || depth > 5) return s;
+        return s.replace(/\$\{([^}:]+)(?::([^}]*))?\}/g, (all, key, def) => {
+          const v = relaxed(key.trim());
+          if (v !== void 0) return resolve(String(v), depth + 1);
+          if (def !== void 0) return resolve(def, depth + 1);
+          unresolved.add(key.trim());
+          return all;
+        });
+      };
+      return resolve;
+    }
+    function stripComments(t) {
+      const parts = [];
+      let i = 0, from = 0, q = null;
+      const blank = (a, b) => t.slice(a, b).replace(/[^\n]/g, " ");
+      while (i < t.length) {
+        const c = t[i];
+        if (q) {
+          if (c === "\\") {
+            i += 2;
+            continue;
+          }
+          if (c === q || c === "\n") q = null;
+          i++;
+          continue;
+        }
+        if (c === '"' && t.startsWith('"""', i)) {
+          const e = t.indexOf('"""', i + 3);
+          i = e < 0 ? t.length : e + 3;
+          continue;
+        }
+        if (c === '"' || c === "'") {
+          q = c;
+          i++;
+          continue;
+        }
+        if (c === "/" && t[i + 1] === "/") {
+          const e = t.indexOf("\n", i);
+          const end = e < 0 ? t.length : e;
+          parts.push(t.slice(from, i), blank(i, end));
+          i = from = end;
+          continue;
+        }
+        if (c === "/" && t[i + 1] === "*") {
+          const e = t.indexOf("*/", i + 2);
+          const end = e < 0 ? t.length : e + 2;
+          parts.push(t.slice(from, i), blank(i, end));
+          i = from = end;
+          continue;
+        }
+        i++;
+      }
+      parts.push(t.slice(from));
+      return parts.join("");
+    }
+    function balanced(t, idx, open = "(", close = ")") {
+      let depth = 0, q = null;
+      for (let i = idx; i < t.length; i++) {
+        const c = t[i];
+        if (q) {
+          if (c === "\\") {
+            i++;
+            continue;
+          }
+          if (c === q) q = null;
+          continue;
+        }
+        if (c === '"' || c === "'") q = c;
+        else if (c === open) depth++;
+        else if (c === close && --depth === 0) return { inner: t.slice(idx + 1, i), end: i + 1 };
+      }
+      return { inner: t.slice(idx + 1), end: t.length };
+    }
+    function splitTop(s) {
+      const parts = [];
+      let depth = 0, q = null, cur = "";
+      for (let i = 0; i < s.length; i++) {
+        const c = s[i];
+        if (q) {
+          cur += c;
+          if (c === "\\") {
+            cur += s[++i] || "";
+            continue;
+          }
+          if (c === q) q = null;
+          continue;
+        }
+        if (c === '"' || c === "'") {
+          q = c;
+          cur += c;
+          continue;
+        }
+        if ("({[".includes(c)) depth++;
+        if (")}]".includes(c)) depth--;
+        if (c === "," && depth === 0) {
+          parts.push(cur);
+          cur = "";
+          continue;
+        }
+        cur += c;
+      }
+      if (cur.trim()) parts.push(cur);
+      return parts.map((p) => p.trim());
+    }
+    function annoArgs(inner) {
+      const out = {};
+      for (const part of splitTop(inner || "")) {
+        const m = part.match(/^(\w+)\s*=\s*([\s\S]*)$/);
+        const key = m ? m[1] : "value";
+        out[key] = parseValue(m ? m[2] : part);
+      }
+      return out;
+    }
+    function parseValue(v) {
+      v = v.trim();
+      if (/^[{[]/.test(v)) return splitTop(v.slice(1, -1)).flatMap(parseValue);
+      const lits = [...v.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]);
+      if (lits.length && /^("(?:[^"\\]|\\.)*"\s*\+?\s*)+$/.test(v)) return [lits.join("")];
+      if (lits.length === 1 && /^"/.test(v)) return [lits[0]];
+      return v ? [{ expr: v }] : [];
+    }
+    function annotations(t, names) {
+      const re = new RegExp(`@(${names.join("|")})\\b`, "g");
+      const out = [];
+      let m;
+      while (m = re.exec(t)) {
+        let end = m.index + m[0].length, args = {};
+        const rest = t.slice(end).match(/^\s*\(/);
+        if (rest) {
+          const b = balanced(t, end + rest[0].length - 1);
+          args = annoArgs(b.inner);
+          end = b.end;
+        }
+        out.push({ name: m[1], args, start: m.index, end });
+      }
+      return out;
+    }
+    function methodAfter(t, idx) {
+      let s = t.slice(idx, idx + 600);
+      for (let guard = 0; guard < 12; guard++) {
+        const a = s.match(/^\s*@[\w.]+/);
+        if (!a) break;
+        let cut = a[0].length;
+        const p = s.slice(cut).match(/^\s*\(/);
+        if (p) cut += balanced(s, cut + p[0].length - 1).end - cut;
+        s = s.slice(cut);
+      }
+      const kt = s.match(/^\s*(?:(?:public|private|protected|internal|open|override|suspend)\s+)*fun\s+(?:<[^>]*>\s*)?(\w+)\s*\(/);
+      if (kt) return kt[1];
+      const java = s.match(/^\s*(?:(?:public|protected|private|static|final|default|synchronized|abstract)\s+)*(?:<[^>]*>\s*)?[\w.]+(?:\s*<[^()]*?>)?(?:\[\])?\s+(\w+)\s*\(/);
+      return java ? java[1] : null;
+    }
+    var typeDecl = /(?:^|\s)(?:class|interface|object|enum)\s+(\w+)/g;
+    function typeAt(t, idx) {
+      let name = null, m;
+      typeDecl.lastIndex = 0;
+      while ((m = typeDecl.exec(t)) && m.index < idx) name = m[1];
+      return name;
+    }
+    var joinPath = (...ps) => ("/" + ps.filter(Boolean).join("/")).replace(/\/+/g, "/").replace(/(.)\/$/, "$1");
+    var HTTP_ANNO = { GetMapping: "GET", PostMapping: "POST", PutMapping: "PUT", DeleteMapping: "DELETE", PatchMapping: "PATCH", RequestMapping: null };
+    var MAPPINGS = Object.keys(HTTP_ANNO);
+    var snake = (s) => s.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+    var SQL_NOT_TABLE = /* @__PURE__ */ new Set(["select", "lateral", "unnest", "generate_series", "dual", "values", "where", "on", "set", "jsonb_array_elements", "json_array_elements", "jsonb_each", "table", "only", "the", "a", "an", "to", "and", "or", "not", "in", "is", "as", "this", "that", "it", "your", "our", "their", "all", "any", "each", "one"]);
+    var TABLE_RE = '("?[a-zA-Z_][\\w$]*"?(?:\\s*\\.\\s*"?[a-zA-Z_][\\w$]*"?)?)';
+    function sqlRefs(sql) {
+      const refs = [];
+      const add = (access, re) => {
+        for (const m of sql.matchAll(re)) {
+          const name = require_semantic_identity().norm(m[1]);
+          if (SQL_NOT_TABLE.has(name) || /^\d/.test(name)) continue;
+          if (access === "read" && /delete\s+$/i.test(sql.slice(Math.max(0, m.index - 8), m.index))) continue;
+          const after = sql.slice(m.index + m[0].length).trimStart();
+          refs.push({ table: name, access: after.startsWith("(") && access === "read" ? "function" : access });
+        }
+      };
+      add("read", new RegExp(`\\b(?:from|join)\\s+${TABLE_RE}`, "gi"));
+      add("write", new RegExp(`\\binsert\\s+into\\s+${TABLE_RE}`, "gi"));
+      add("write", new RegExp(`\\bupdate\\s+${TABLE_RE}\\s+set\\b`, "gi"));
+      add("write", new RegExp(`\\bdelete\\s+from\\s+${TABLE_RE}`, "gi"));
+      add("write", new RegExp(`\\bmerge\\s+into\\s+${TABLE_RE}`, "gi"));
+      add("write", new RegExp(`\\btruncate\\s+(?:table\\s+)?${TABLE_RE}`, "gi"));
+      return refs;
+    }
+    var SQL_NOT_FN = new Set("select from where in exists values any all some as on using and or not case when then else end coalesce nullif greatest least cast count sum min max avg lower upper trim now concat substring position extract array row over filter within lateral unnest into table with returning set join by group order limit offset distinct between like ilike is null interval date timestamp length round abs floor ceil to_char to_date to_timestamp to_number date_trunc date_part string_agg array_agg json_agg jsonb_agg json_build_object jsonb_build_object row_number rank dense_rank lag lead first_value last_value nextval currval setval gen_random_uuid uuid_generate_v4 md5 replace split_part regexp_replace regexp_matches format left right char varchar numeric decimal int integer bigint smallint text jsonb json bool boolean float double real primary key references foreign unique check default index create alter update delete insert merge call perform execute return returns function procedure if raise loop for while begin declare language of do conflict constraint generate_series jsonb_array_elements json_array_elements jsonb_each jsonb_set to_jsonb to_json array_length cardinality mod power sqrt random age make_interval new char_length octet_length chr ascii initcap lpad rpad btrim ltrim rtrim strpos reverse repeat translate encode decode jsonb_extract_path_text jsonb_typeof jsonb_array_length row_to_json array_to_json array_to_string string_to_array bool_and bool_or every percentile_cont percentile_disc mode ntile cume_dist percent_rank nth_value current_setting set_config pg_sleep exp ln log sign trunc width_bucket clock_timestamp statement_timestamp transaction_timestamp timeofday justify_days date_bin isfinite overlaps".split(" "));
+    function sqlCalls(sql) {
+      const out = /* @__PURE__ */ new Set();
+      for (const m of sql.matchAll(/(?<![\w$."'])("?[a-zA-Z_][\w$]*"?(?:\s*\.\s*"?[a-zA-Z_][\w$]*"?)?)\s*\(/g)) {
+        const name = require_semantic_identity().norm(m[1]);
+        const parts = name.split(".");
+        if (SQL_NOT_FN.has(parts[parts.length - 1]) || parts[0] === "pg_catalog") continue;
+        if (/\b(into|table|references|exists|index|on|view|type)\s*$/i.test(sql.slice(Math.max(0, m.index - 12), m.index))) continue;
+        out.add(name);
+      }
+      return [...out];
+    }
+    var looksCall = (s) => /\b(select|call|perform)\s+"?[\w.]+"?\s*\(/i.test(s) || /\{\s*(\?\s*=\s*)?call\s/i.test(s);
+    var looksSql = (s) => /\b(select\s[\s\S]*\bfrom|insert\s+into|update\s+\S+\s+set|delete\s+from|merge\s+into|truncate)\b/i.test(s);
+    function stringLiterals(t) {
+      const out = [];
+      const re = /"""([\s\S]*?)"""|"((?:[^"\\\n]|\\.)*)"/g;
+      let m, cur = null;
+      while (m = re.exec(t)) {
+        const val = m[1] !== void 0 ? m[1] : m[2].replace(/\\n/g, "\n").replace(/\\"/g, '"');
+        if (cur && /^\s*\+\s*$/.test(t.slice(cur.end, m.index))) {
+          cur.value += val;
+          cur.end = m.index + m[0].length;
+          continue;
+        }
+        if (cur) out.push(cur);
+        cur = { value: val, index: m.index, end: m.index + m[0].length };
+      }
+      if (cur) out.push(cur);
+      return out;
+    }
+    var tag = (xml, name) => {
+      const m = xml.match(new RegExp(`<${name}>\\s*([^<]*?)\\s*</${name}>`));
+      return m ? m[1] : null;
+    };
+    function parsePom(text) {
+      const noComments = text.replace(/<!--[\s\S]*?-->/g, "");
+      const props = {};
+      const propsBlock = noComments.match(/<properties>([\s\S]*?)<\/properties>/);
+      if (propsBlock) for (const m of propsBlock[1].matchAll(/<([\w.-]+)>\s*([^<]*?)\s*<\/\1>/g)) props[m[1]] = m[2];
+      const parentBlock = noComments.match(/<parent>([\s\S]*?)<\/parent>/);
+      const parent = parentBlock ? { groupId: tag(parentBlock[1], "groupId"), artifactId: tag(parentBlock[1], "artifactId"), version: tag(parentBlock[1], "version") } : null;
+      const head = noComments.replace(/<parent>[\s\S]*?<\/parent>/, "").replace(/<(dependencies|dependencyManagement|build|profiles|properties|modules|repositories|pluginRepositories|distributionManagement|reporting)>[\s\S]*?<\/\1>/g, "");
+      const self = { groupId: tag(head, "groupId") || parent?.groupId, artifactId: tag(head, "artifactId"), version: tag(head, "version") || parent?.version };
+      props["project.version"] = self.version;
+      props["project.groupId"] = self.groupId;
+      if (parent?.version) props["project.parent.version"] = parent.version;
+      const res = (v) => v && v.replace(/\$\{([^}]+)\}/g, (a, k) => props[k] ?? a);
+      const deps = [];
+      for (const m of noComments.matchAll(/<dependency>([\s\S]*?)<\/dependency>/g)) {
+        const d = m[1];
+        deps.push({ groupId: res(tag(d, "groupId")), artifactId: res(tag(d, "artifactId")), version: res(tag(d, "version")), scope: tag(d, "scope") || (tag(d, "type") === "pom" ? "import" : null) });
+      }
+      return { self, parent, deps, props };
+    }
+    function gradleVars(text) {
+      const out = {};
+      const t = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'])\/\/[^\n]*/g, "$1");
+      const str = (v) => {
+        const m = String(v).trim().match(/^(["'])((?:(?!\1).)*)\1/);
+        return m ? m[2] : null;
+      };
+      const put = (k, raw) => {
+        const v = String(raw).trim();
+        const map = v.match(/^\[([\s\S]*)\]$/) || v.match(/^mapOf\(([\s\S]*)\)$/);
+        if (map) {
+          for (const m of map[1].matchAll(/["']?([\w.-]+)["']?\s*(?::|to)\s*(["'][^"']*["'])/g)) out[`${k}.${m[1]}`] = str(m[2]);
+          return;
+        }
+        const s = str(v);
+        if (s !== null) out[k] = s;
+        else if (/^[\d.]+$/.test(v)) out[k] = v;
+        else if (/^[\w.]+$/.test(v)) out[k] = `\${${v}}`;
+      };
+      for (const m of t.matchAll(/\b(?:project\.)?ext\s*\{/g)) {
+        let depth = 1, i = m.index + m[0].length;
+        const start = i;
+        for (; i < t.length && depth; i++) {
+          if (t[i] === "{") depth++;
+          else if (t[i] === "}") depth--;
+        }
+        const body = t.slice(start, i - 1);
+        for (const a of body.matchAll(/^\s*(?:set\s*\(\s*["'](\w+)["']\s*,\s*([^)\n]+)\)|(\w+)\s*=\s*(\[[\s\S]*?\]|[^\n]+))/gm)) put(a[1] || a[3], (a[2] || a[4]).replace(/[;,]\s*$/, ""));
+      }
+      const line = [
+        /\b(?:project\.)?ext\.(\w+)\s*=\s*(\[[\s\S]*?\]|[^\n;]+)/g,
+        /\bext\s*\[\s*["'](\w+)["']\s*\]\s*=\s*([^\n;]+)/g,
+        /\b(?:project\.)?ext\.set\s*\(\s*["'](\w+)["']\s*,\s*([^)\n]+)\)/g,
+        /\bextra\s*\[\s*["'](\w+)["']\s*\]\s*=\s*([^\n;]+)/g,
+        /\bextra\.set\s*\(\s*["'](\w+)["']\s*,\s*([^)\n]+)\)/g,
+        /\bval\s+(\w+)(?:\s*:\s*String)?\s+by\s+extra\s*\(\s*([^)\n]+)\)/g,
+        /^\s*(?:def|val|var)\s+(\w+)(?:\s*:\s*String)?\s*=\s*(mapOf\([\s\S]*?\)|\[[\s\S]*?\]|[^\n;]+)/gm
+      ];
+      for (const re of line) for (const m of t.matchAll(re)) put(m[1], m[2]);
+      return out;
+    }
+    function gradleResolve(v, props) {
+      if (v == null) return v;
+      let out = String(v);
+      for (let i = 0; i < 5 && /\$/.test(out); i++) {
+        const next = out.replace(/\$\{([\w.]+)\}|\$([A-Za-z_]\w*(?:\.\w+)*)/g, (a, k1, k2) => {
+          const k = k1 || k2;
+          if (props[k] !== void 0) return props[k];
+          const parts = k.split(".");
+          for (let n = parts.length - 1; n > 0; n--) {
+            const head = parts.slice(0, n).join(".");
+            if (props[head] !== void 0) return props[head] + "." + parts.slice(n).join(".");
+          }
+          return a;
+        });
+        if (next === out) break;
+        out = next;
+      }
+      return out;
+    }
+    function parseGradle(text, props = {}) {
+      const deps = [];
+      const all = { ...props, ...gradleVars(text) };
+      const res = (v) => v ? gradleResolve(v, all) : v;
+      const conf = "implementation|api|compile|compileOnly|runtimeOnly|annotationProcessor|kapt|testImplementation";
+      const re = new RegExp(`\\b(${conf})\\s*\\(?\\s*(?:(?:platform|enforcedPlatform)\\s*\\(\\s*)?["']([^:"'\\s]+):([^:"'\\s]+)(?::([^"'\\s]+))?["']`, "g");
+      for (const m of text.matchAll(re)) if (m[1] !== "testImplementation") deps.push({ groupId: m[2], artifactId: m[3], version: res(m[4]) || null, scope: m[1] });
+      const mapRe = new RegExp(`\\b(${conf})\\s*\\(?\\s*group\\s*[:=]\\s*["']([^"']+)["']\\s*,\\s*name\\s*[:=]\\s*["']([^"']+)["'](?:\\s*,\\s*version\\s*[:=]\\s*(["'][^"']*["']|[\\w.]+))?`, "g");
+      for (const m of text.matchAll(mapRe)) {
+        if (m[1] === "testImplementation") continue;
+        const v = m[4] ? /^["']/.test(m[4]) ? m[4].slice(1, -1) : `\${${m[4]}}` : null;
+        deps.push({ groupId: m[2], artifactId: m[3], version: res(v) || null, scope: m[1] });
+      }
+      const group = text.match(/^\s*group\s*=\s*["']([^"']+)["']/m);
+      const boot = text.match(/id\s*\(?\s*["']org\.springframework\.boot["']\s*\)?\s*version\s*["']([^"']+)["']/);
+      for (const d of deps) if (d.version && /\$/.test(d.version)) d.unresolvedVersion = true;
+      return { deps, group: group && group[1], bootVersion: boot && boot[1], vars: all };
+    }
+    function extract(root, { internalGroups = [], profile, files: providedFiles } = {}) {
+      const started = Date.now();
+      const files = providedFiles || walk(root);
+      const code = files.filter((f) => /\.(java|kt|groovy)$/.test(f.path)).map((f) => ({ ...f, clean: stripComments(f.text) }));
+      const unresolved = /* @__PURE__ */ new Set();
+      const cfg = loadConfig(files, { profile });
+      const resolve = resolver(cfg.merged, unresolved);
+      const at = (f, idx) => ({ file: f.path, line: lineAt(f.text, idx) });
+      const constants = {};
+      const valueFields = {};
+      for (const f of code) {
+        for (const m of f.clean.matchAll(/\b(?:static\s+final|final\s+static|const\s+val)\s+(?:String\s+)?(\w+)\s*(?::\s*String\s*)?=\s*((?:"(?:[^"\\]|\\.)*"\s*\+?\s*)+)/g)) {
+          constants[m[1]] = [...m[2].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((x) => x[1]).join("");
+        }
+        for (const m of f.clean.matchAll(/@Value\s*\(\s*"([^"]+)"\s*\)\s*(?:(?:private|protected|public|final|lateinit|var|val)\s+)*(?:[\w<>]+\s+)?(\w+)/g)) valueFields[m[2]] = m[1];
+      }
+      const fromExpr = (x) => {
+        if (typeof x === "string") return resolve(x);
+        const e = x.expr.trim();
+        const spel = e.match(/^"?#\{'?(\$\{[^}]+\})'?(?:\.split\([^)]*\))?\}"?$/);
+        if (spel) return resolve(spel[1]);
+        const id = e.split(".").pop();
+        if (constants[id] !== void 0) return resolve(constants[id]);
+        if (valueFields[id] !== void 0) return resolve(valueFields[id]);
+        const getter = e.match(/(?:get)?(\w+)\(\)$/);
+        if (getter && valueFields[getter[1][0].toLowerCase() + getter[1].slice(1)]) return resolve(valueFields[getter[1][0].toLowerCase() + getter[1].slice(1)]);
+        return { unresolved: e };
+      };
+      const values = (arr) => (arr || []).map(fromExpr).flatMap((v) => typeof v === "string" ? v.split(",").map((s) => s.trim()).filter(Boolean) : [v]);
+      const show = (v) => typeof v === "string" ? v : `?${v.unresolved}`;
+      const endpoints = [], feign = [], consumes = [], produces = [], tables = [], calls = [], esIndices = [], http = [];
+      for (const f of code) {
+        const t = f.clean;
+        const isController = /@(Rest)?Controller\b/.test(t);
+        const feignAnno = annotations(t, ["FeignClient"])[0];
+        if (isController || feignAnno) {
+          const firstType = t.search(/(?:^|\s)(?:class|interface)\s+\w+/);
+          const classMap = annotations(t.slice(0, Math.max(firstType, 0)), ["RequestMapping"])[0];
+          const base = classMap ? values(classMap.args.value || classMap.args.path).map(show)[0] || "" : "";
+          for (const a of annotations(t, MAPPINGS)) {
+            if (a.start < firstType) continue;
+            const paths = values(a.args.value || a.args.path).map(show);
+            const reqMethods = (a.args.method || []).map((x) => typeof x === "string" ? x : x.expr.split(".").pop());
+            const methods = HTTP_ANNO[a.name] ? [HTTP_ANNO[a.name]] : reqMethods.length ? reqMethods : ["ANY"];
+            const handler = `${typeAt(t, a.start)}.${methodAfter(t, a.end)}`;
+            for (const m of methods) for (const p of paths.length ? paths : [""]) {
+              const item = { method: m, path: joinPath(base, p), handler, ...at(f, a.start) };
+              if (feignAnno) {
+                const fa = feignAnno.args;
+                item.client = show(values(fa.name || fa.value || fa.contextId)[0] || "?");
+                item.url = fa.url ? show(values(fa.url)[0]) : null;
+                item.path = joinPath(fa.path ? show(values(fa.path)[0]) : "", base, p);
+                feign.push(item);
+              } else endpoints.push(item);
+            }
+          }
+        }
+        for (const a of annotations(t, ["KafkaListener"])) {
+          const topics = values(a.args.topics || a.args.value);
+          const pattern = a.args.topicPattern ? values(a.args.topicPattern).map(show) : [];
+          const group = a.args.groupId ? show(values(a.args.groupId)[0]) : a.args.id ? show(values(a.args.id)[0]) : null;
+          const handler = `${typeAt(t, a.start)}.${methodAfter(t, a.end) || "(class)"}`;
+          for (const tp of topics) consumes.push({ topic: show(tp), group, handler, via: "@KafkaListener", ...at(f, a.start) });
+          for (const p of pattern) consumes.push({ topic: p, pattern: true, group, handler, via: "@KafkaListener(topicPattern)", ...at(f, a.start) });
+        }
+        const kafkaReceivers = /* @__PURE__ */ new Set();
+        for (const d of t.matchAll(/\b(?:KafkaTemplate|KafkaOperations|KafkaProducer|ReactiveKafkaProducerTemplate)\s*(?:<[^;{}()]{1,250}>)?\s+([\w$]+)/g)) kafkaReceivers.add(d[1]);
+        for (const d of t.matchAll(/\b([\w$]+)\s*:\s*(?:[\w$.]+\.)?(?:KafkaTemplate|KafkaOperations|KafkaProducer|ReactiveKafkaProducerTemplate)\b/g)) kafkaReceivers.add(d[1]);
+        for (const m of t.matchAll(/(\w+)\s*\.\s*(send|sendDefault)\s*\(\s*/g)) {
+          const recv = m[1];
+          if (!kafkaReceivers.has(recv) && (!/kafka|template|producer|publisher|bridge/i.test(recv) || /jms|rabbit|amqp|mail|sms|rest|web|http/i.test(recv))) continue;
+          const open = m.index + m[0].length - 1;
+          const args = splitTop(balanced(t, t.lastIndexOf("(", open)).inner);
+          let first = args[0] || "";
+          const pr = first.match(/new\s+ProducerRecord\s*(?:<[^>]*>)?\s*\(([\s\S]*)\)$/);
+          if (pr) first = splitTop(pr[1])[0];
+          if (m[2] === "sendDefault") {
+            produces.push({ topic: "(default topic)", via: `${recv}.sendDefault`, ...at(f, m.index) });
+            continue;
+          }
+          const v = parseValue(first)[0];
+          if (v === void 0) continue;
+          const topic = show(fromExpr(v));
+          if (/bridge/i.test(recv)) {
+            const dest = cfg.merged[`spring.cloud.stream.bindings.${topic}.destination`];
+            produces.push({ topic: dest ? resolve(dest) : topic, binding: topic, via: "StreamBridge.send", ...at(f, m.index) });
+          } else produces.push({ topic, via: `${recv}.${m[2]}`, ...at(f, m.index) });
+        }
+        const ent = /@Entity\b/.test(t);
+        if (ent) {
+          const tbl = annotations(t, ["Table"])[0];
+          const cls = (t.match(/(?:class|data\s+class)\s+(\w+)/) || [])[1];
+          const name = tbl && (tbl.args.name || tbl.args.value) ? show(values(tbl.args.name || tbl.args.value)[0]) : snake(cls || "?");
+          const schema = tbl && tbl.args.schema ? show(values(tbl.args.schema)[0]) : null;
+          tables.push({ table: (schema ? `${schema}.${name}` : name).toLowerCase(), access: "entity", via: `@Entity ${cls}`, entity: cls, ...at(f, t.indexOf("@Entity")) });
+        }
+        for (const m of t.matchAll(/interface\s+(\w+)\s*(?:<[^>]*>)?\s*:?\s*(?:extends\s+)?[\w.]*?(Jpa|Crud|PagingAndSorting|ListCrud|ListPagingAndSorting|Reactive\w*|R2dbc|Coroutine\w*)Repository\s*<\s*(\w+)/g)) {
+          tables.push({ table: null, entity: m[3], access: "repository", via: `${m[1]} (${m[2]}Repository)`, ...at(f, m.index) });
+        }
+        for (const s of stringLiterals(t)) {
+          const isSql = looksSql(s.value);
+          if (!isSql && !looksCall(s.value)) continue;
+          const snippet = s.value.replace(/\s+/g, " ").slice(0, 300);
+          if (isSql) for (const r of sqlRefs(s.value)) tables.push({ ...r, via: "sql", sql: snippet, ...at(f, s.index) });
+          for (const name of sqlCalls(s.value)) calls.push({ name, via: "sql", sql: snippet, ...at(f, s.index) });
+        }
+        for (const a of annotations(t, ["Procedure", "NamedStoredProcedureQuery"])) {
+          const n = a.args.procedureName || a.name === "Procedure" && a.args.value;
+          if (n) calls.push({ name: show(values(n)[0]).toLowerCase(), via: `@${a.name}`, explicit: true, ...at(f, a.start) });
+        }
+        for (const m of t.matchAll(/\.(withProcedureName|withFunctionName|createStoredProcedureQuery)\s*\(\s*"([\w.]+)"/g)) {
+          calls.push({ name: m[2].toLowerCase(), via: m[1], explicit: true, ...at(f, m.index) });
+        }
+        for (const a of annotations(t, ["Document"])) {
+          if (a.args.indexName) esIndices.push({ index: show(values(a.args.indexName)[0]), via: "@Document", ...at(f, a.start) });
+        }
+        for (const m of t.matchAll(/IndexCoordinates\s*\.\s*of\s*\(\s*([^)]+)\)/g)) {
+          esIndices.push({ index: show(fromExpr(parseValue(splitTop(m[1])[0])[0] || { expr: m[1] })), via: "IndexCoordinates.of", ...at(f, m.index) });
+        }
+        for (const s of stringLiterals(t)) {
+          const u = s.value.match(/^(https?|lb):\/\/([^/\s"'$]+|\$\{[^}]+\})[^\s"']*$/);
+          if (u && !/(w3\.org|xmlns|schema|apache\.org|springframework\.org|example\.com)/i.test(s.value)) http.push({ url: resolve(s.value), target: resolve(u[2]), via: "code", ...at(f, s.index) });
+        }
+      }
+      for (const f of files) {
+        const isMigration = /(db\/migration|liquibase|changelog|flyway|migrations?)\//i.test(f.path);
+        if (/\.sql$/.test(f.path) || /\.xml$/.test(f.path) && /<mapper\b|<changeSet\b|<databaseChangeLog\b/.test(f.text) || /\.ya?ml$/.test(f.path) && /databaseChangeLog/.test(f.text)) {
+          if (isMigration) {
+            for (const m of f.text.matchAll(new RegExp(`create\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?${TABLE_RE}`, "gi"))) tables.push({ table: require_semantic_identity().norm(m[1]), access: "owner", via: "migration", ...at(f, m.index) });
+            for (const m of f.text.matchAll(/<createTable\b([^>]*)>/g)) {
+              const tn = (m[1].match(/tableName="([^"]+)"/) || [])[1];
+              const sc = (m[1].match(/schemaName="([^"]+)"/) || [])[1];
+              if (tn) tables.push({ table: (sc ? `${sc}.${tn}` : tn).toLowerCase(), access: "owner", via: "liquibase", ...at(f, m.index) });
+            }
+          } else {
+            const via = /\.xml$/.test(f.path) ? "mybatis" : "sql file";
+            for (const r of sqlRefs(f.text)) tables.push({ ...r, via, ...at(f, 0) });
+            for (const name of sqlCalls(f.text)) calls.push({ name, via, ...at(f, 0) });
+          }
+        }
+      }
+      const datasources = [];
+      const declaredTopics = [];
+      for (const [k, raw] of Object.entries(cfg.merged)) {
+        const v = resolve(String(raw));
+        const b = k.match(/^spring\.cloud\.stream\.bindings\.([^.]+)\.destination$/);
+        if (b) {
+          const out = /-out-\d+$|output/i.test(b[1]);
+          (out ? produces : consumes).push({ topic: v, binding: b[1], group: out ? void 0 : resolve(cfg.merged[`spring.cloud.stream.bindings.${b[1]}.group`] || "") || null, via: "stream binding", file: "config", line: 0, key: k });
+          continue;
+        }
+        if (/(^|\.)(url|jdbc-url|jdbcUrl)$/.test(k) && /^(jdbc|r2dbc):/.test(v)) {
+          const m = v.match(/^(?:jdbc|r2dbc):(\w+):(?:\/\/)?([^/?;]+)\/([^?;]+)/);
+          datasources.push({ key: k, kind: m ? m[1] : "unknown", host: m ? m[2] : null, db: m ? m[3] : null, url: v.replace(/password=[^&;]+/gi, "password=***") });
+          continue;
+        }
+        if (/topic/i.test(k) && /^[\w.\-]+$/.test(v) && !/^\d+$/.test(v) && !/(partitions|replicas|replication|retention|count|enabled|size|timeout)/i.test(k)) declaredTopics.push({ key: k, topic: v });
+        if (/^(https?|lb):\/\//.test(v)) http.push({ url: v, target: (v.match(/^\w+:\/\/([^/:]+)/) || [])[1], key: k, via: "config", file: "config", line: 0 });
+        if (/(index(-|_)?name|\.index)$/i.test(k) && /^[\w.\-*]+$/.test(v)) esIndices.push({ index: v, via: "config", key: k, file: "config", line: 0 });
+      }
+      const entityTable = Object.fromEntries(tables.filter((t) => t.access === "entity").map((t) => [t.entity, t.table]));
+      for (const t of tables) if (t.access === "repository") t.table = entityTable[t.entity] || snake(t.entity);
+      const deps = [];
+      let self = null, bootVersion = null;
+      const gradleProps = {};
+      for (const f of files) if (/gradle\.properties$/.test(f.path)) Object.assign(gradleProps, parseProperties(f.text));
+      const scripts = files.filter((f) => /(build|settings)\.gradle(\.kts)?$/.test(f.path)).sort((a, b) => a.path.split("/").length - b.path.split("/").length);
+      for (const f of scripts) for (const [k, v] of Object.entries(gradleVars(f.text))) if (gradleProps[k] === void 0) gradleProps[k] = v;
+      const modules = /* @__PURE__ */ new Set();
+      for (const f of files) {
+        if (path.basename(f.path) === "pom.xml") {
+          const p = parsePom(f.text);
+          if (!self || f.path === "pom.xml") self = p.self;
+          if (p.self.artifactId) modules.add(`${p.self.groupId}:${p.self.artifactId}`);
+          if (p.parent && p.parent.artifactId === "spring-boot-starter-parent") bootVersion = p.parent.version;
+          for (const d of p.deps) deps.push({ ...d, from: f.path });
+        } else if (/build\.gradle(\.kts)?$/.test(f.path)) {
+          const g = parseGradle(f.text, gradleProps);
+          if (g.group && !self) self = { groupId: g.group, artifactId: path.basename(root), version: gradleResolve(gradleProps.version, gradleProps) || null };
+          bootVersion = bootVersion || g.bootVersion;
+          for (const d of g.deps) deps.push({ ...d, from: f.path });
+        }
+      }
+      const ownPrefix = self?.groupId ? self.groupId.split(".").slice(0, 2).join(".") : null;
+      const isInternal = (g) => !!g && (internalGroups.length ? internalGroups.some((p) => g === p || g.startsWith(p + ".")) : !!ownPrefix && (g === ownPrefix || g.startsWith(ownPrefix + ".")));
+      const seen = /* @__PURE__ */ new Set();
+      const dependencies = { internal: [], external: [], modules: [...modules] };
+      for (const d of deps) {
+        const key = `${d.groupId}:${d.artifactId}`;
+        if (!d.groupId || seen.has(key) || modules.has(key)) continue;
+        seen.add(key);
+        (isInternal(d.groupId) ? dependencies.internal : dependencies.external).push({ groupId: d.groupId, artifactId: d.artifactId, version: d.version, scope: d.scope });
+      }
+      if (!bootVersion) bootVersion = (deps.find((d) => d.groupId === "org.springframework.boot" && d.version) || {}).version || null;
+      return {
+        app: {
+          name: cfg.merged["spring.application.name"] ? resolve(cfg.merged["spring.application.name"]) : null,
+          groupId: self?.groupId || null,
+          artifactId: self?.artifactId || null,
+          version: self?.version || null,
+          springBoot: bootVersion,
+          port: cfg.merged["server.port"] ? resolve(String(cfg.merged["server.port"])) : null,
+          contextPath: cfg.merged["server.servlet.context-path"] ? resolve(cfg.merged["server.servlet.context-path"]) : null,
+          profiles: cfg.profiles
+        },
+        endpoints,
+        feign,
+        kafka: { consumes, produces, declared: declaredTopics },
+        db: { datasources, tables, calls },
+        es: esIndices,
+        http,
+        dependencies,
+        config: { files: [...new Set(cfg.sources.map((s) => s.file))], keys: Object.keys(cfg.merged).length, unresolved: [...unresolved].sort() },
+        stats: { files: files.length, sourceFiles: code.length, ms: Date.now() - started }
+      };
+    }
+    module2.exports = { extract, walk, parseYaml, parseProperties, parsePom, parseGradle, gradleVars, gradleResolve, sqlRefs, sqlCalls, stripComments, splitTop, balanced, annoArgs, methodAfter, stringLiterals, loadConfig, resolver };
+  }
+});
+
+// lib/codegraph.js
+var require_codegraph = __commonJS({
+  "lib/codegraph.js"(exports2, module2) {
+    var path = require("path");
+    var X = require_extract();
+    var KEYWORDS = new Set("if for while switch catch return synchronized new super this assert throw try else do case default when in is as fun val var it typeof sizeof yield await".split(" "));
+    var STEREO = { RestController: "controller", Controller: "controller", Service: "service", Repository: "repository", Component: "component", Configuration: "configuration", Entity: "entity", FeignClient: "feign", KafkaListener: "listener", Document: "document", Embeddable: "embeddable", MappedSuperclass: "entity", ControllerAdvice: "controller-advice", RestControllerAdvice: "controller-advice", SpringBootApplication: "application", ConfigurationProperties: "properties" };
+    var INJECT = /* @__PURE__ */ new Set(["Autowired", "Inject", "Resource", "Value"]);
+    var LOMBOK_CTOR = /* @__PURE__ */ new Set(["RequiredArgsConstructor", "AllArgsConstructor"]);
+    var BEAN = /* @__PURE__ */ new Set(["controller", "service", "repository", "component", "configuration", "listener", "controller-advice", "application", "feign"]);
+    function blankStrings(t) {
+      const parts = [];
+      let i = 0, from = 0;
+      const blank = (a, b) => t.slice(a, b).replace(/[^\n]/g, " ");
+      while (i < t.length) {
+        const c = t[i];
+        if (c === '"' && t.startsWith('"""', i)) {
+          const e = t.indexOf('"""', i + 3);
+          const end = e < 0 ? t.length : e;
+          parts.push(t.slice(from, i + 3), blank(i + 3, end));
+          i = from = end;
+          if (e >= 0) {
+            parts.push('"""');
+            i = from = e + 3;
+          }
+          continue;
+        }
+        if (c === '"' || c === "'") {
+          let j = i + 1;
+          while (j < t.length && t[j] !== c && t[j] !== "\n") {
+            if (t[j] === "\\") j++;
+            j++;
+          }
+          j = Math.min(j, t.length);
+          parts.push(t.slice(from, i + 1), blank(i + 1, j));
+          i = from = j;
+          if (t[j] === c) i++, parts.push(c), from = i;
+          continue;
+        }
+        i++;
+      }
+      parts.push(t.slice(from));
+      return parts.join("");
+    }
+    function lineIndex(s) {
+      const nl = [];
+      for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) === 10) nl.push(i);
+      return (idx) => {
+        let lo = 0, hi = nl.length;
+        while (lo < hi) {
+          const m = lo + hi >> 1;
+          if (nl[m] < idx) lo = m + 1;
+          else hi = m;
+        }
+        return lo + 1;
+      };
+    }
+    function closeBrace(s, open) {
+      let d = 0;
+      for (let i = open; i < s.length; i++) {
+        if (s[i] === "{") d++;
+        else if (s[i] === "}" && --d === 0) return i;
+      }
+      return s.length - 1;
+    }
+    function closeParen(s, open) {
+      let d = 0;
+      for (let i = open; i < s.length; i++) {
+        if (s[i] === "(") d++;
+        else if (s[i] === ")" && --d === 0) return i;
+      }
+      return s.length - 1;
+    }
+    function stripAnnotations(h) {
+      const annos = [];
+      let out = "", i = 0;
+      while (i < h.length) {
+        if (h[i] === "@" && /[A-Za-z]/.test(h[i + 1] || "")) {
+          const m = h.slice(i).match(/^@([\w.]+)/);
+          annos.push(m[1].split(".").pop());
+          i += m[0].length;
+          const p = h.slice(i).match(/^\s*\(/);
+          if (p) i = closeParen(h, i + p[0].length - 1) + 1;
+          continue;
+        }
+        out += h[i++];
+      }
+      return { annos, rest: out };
+    }
+    function splitTop(s) {
+      const out = [];
+      let d = 0, cur = "";
+      for (const c of s || "") {
+        if ("(<[{".includes(c)) d++;
+        else if (")>]}".includes(c)) d--;
+        if (c === "," && d === 0) {
+          out.push(cur);
+          cur = "";
+          continue;
+        }
+        cur += c;
+      }
+      if (cur.trim()) out.push(cur);
+      return out.map((x) => x.trim());
+    }
+    function params(text, kt) {
+      return splitTop((text || "").replace(/->/g, "  ")).map((p) => {
+        const r = stripAnnotations(p).rest.replace(/\b(final|private|protected|public|internal|override|val|var|vararg)\b/g, " ").trim();
+        if (!r) return null;
+        const value = valueKey(p);
+        if (kt) {
+          const m2 = r.match(/^([\w$]+)\s*:\s*([^=]+?)\s*(=.*)?$/s);
+          return m2 ? { name: m2[1], type: m2[2].trim(), ...value } : null;
+        }
+        const m = r.match(/^([\s\S]+?)\s*(?:\.\.\.)?\s+([\w$]+)$/);
+        return m ? { name: m[2], type: m[1].replace(/\s+/g, " ").trim(), ...value } : null;
+      }).filter(Boolean);
+    }
+    function valueKey(text) {
+      const m = String(text || "").match(/@Value\s*\(\s*(?:value\s*=\s*)?"\$\{([^}:"]+)(:[^}"]*)?\}"/);
+      return m ? { value: m[1].trim(), ...m[2] !== void 0 ? { valueDefault: true } : {} } : {};
+    }
+    var baseType = (t) => String(t || "").replace(/<[\s\S]*$/, "").replace(/\[\]|\?|\.\.\./g, "").trim();
+    var typeArgs = (t) => {
+      const m = String(t || "").match(/<([\s\S]*)>/);
+      return m ? splitTop(m[1]).map((x) => baseType(x.replace(/^\?\s*(extends|super)\s+/, ""))) : [];
+    };
+    var ktComplete = (h) => {
+      const t = h.trim();
+      return t && !/[,(=.:+\-*/&|?]$|->$/.test(t) && !/^(@[\w.]+(\([^)]*\))?\s*)+$/.test(t);
+    };
+    function segments(s, from, to, kt) {
+      const out = [];
+      let depth = 0, paren = 0, seg = from, open = -1;
+      for (let i = from; i < to; i++) {
+        const c = s[i];
+        if (c === "(") paren++;
+        else if (c === ")") paren--;
+        else if (c === "{") {
+          if (depth === 0 && paren === 0) open = i;
+          depth++;
+        } else if (c === "}") {
+          depth--;
+          if (depth === 0 && open >= 0 && paren === 0) {
+            out.push({ header: s.slice(seg, open), start: seg, open, close: i });
+            seg = i + 1;
+            open = -1;
+            const after = s.slice(i + 1).match(/^\s*;/);
+            if (after) {
+              i += after[0].length;
+              seg = i + 1;
+            }
+          }
+        } else if (depth === 0 && paren === 0 && (c === ";" || kt && c === "\n")) {
+          const h = s.slice(seg, i);
+          if (c === ";" || ktComplete(h)) {
+            if (h.trim()) out.push({ header: h, start: seg, open: -1, close: i });
+            seg = i + 1;
+          }
+        }
+      }
+      if (s.slice(seg, to).trim()) out.push({ header: s.slice(seg, to), start: seg, open: -1, close: to });
+      return out;
+    }
+    var TYPE_RE = /(?<![\w$.@])(class|interface|enum|record|object|@interface)\s+([A-Za-z_$][\w$]*)/g;
+    function parseFile(rel, text) {
+      const kt = /\.kts?$/.test(rel);
+      const clean = X.stripComments(text);
+      const s = blankStrings(clean);
+      const lineOf = lineIndex(s);
+      const pkg = (s.match(/^\s*package\s+([\w.]+)/m) || [])[1] || "";
+      const imports = {}, wild = [];
+      for (const m of s.matchAll(/^\s*import\s+(static\s+)?([\w.]+?)(\.\*)?(?:\s+as\s+(\w+))?\s*;?\s*$/gm)) {
+        if (m[3]) {
+          if (!m[1]) wild.push(m[2]);
+          continue;
+        }
+        imports[m[4] || m[2].split(".").pop()] = m[1] ? m[2].split(".").slice(0, -1).join(".") : m[2];
+      }
+      const test = /(^|\/)src\/(test|it|integrationTest|testFixtures)\//.test(rel);
+      const types = [];
+      for (const m of s.matchAll(TYPE_RE)) {
+        if (m[2] === "object" || m[1] === "object" && /companion\s*$/.test(s.slice(Math.max(0, m.index - 12), m.index))) continue;
+        let h = m.index;
+        while (h > 0 && !";{}".includes(s[h - 1])) h--;
+        const { annos, rest } = stripAnnotations(s.slice(h, m.index));
+        let j = m.index + m[0].length;
+        const g = s.slice(j).match(/^\s*</);
+        if (g) {
+          let d = 0;
+          for (j += g[0].length - 1; j < s.length; j++) {
+            if (s[j] === "<") d++;
+            else if (s[j] === ">" && --d === 0) {
+              j++;
+              break;
+            }
+          }
+        }
+        let ctor = null;
+        const p = s.slice(j).match(/^\s*(?:(?:private|protected|internal|public)\s+)?(?:constructor\s*)?(?:@\w+\s*)*\(/);
+        let ctorAt = null;
+        if (p) {
+          const close = closeParen(s, j + p[0].length - 1);
+          ctor = params(clean.slice(j + p[0].length, close), kt);
+          ctorAt = [j + p[0].length, close];
+          j = close + 1;
+        }
+        let k = j, supers = "";
+        for (; k < s.length; k++) {
+          if (s[k] === "{" || s[k] === ";") break;
+          if (kt && s[k] === "\n" && ktComplete(supers) && !/^\s*[:,{]/.test(s.slice(k + 1, k + 40)) && supers.trim()) break;
+          if (s[k] === "(") {
+            const c = closeParen(s, k);
+            supers += s.slice(k, c + 1).replace(/[^\n]/g, " ");
+            k = c;
+            continue;
+          }
+          supers += s[k];
+        }
+        const hasBody = s[k] === "{";
+        const bodyEnd = hasBody ? closeBrace(s, k) : k;
+        const ext = [], impl = [];
+        if (kt) {
+          for (const part of splitTop(supers.replace(/^\s*:/, ""))) {
+            const n = baseType(part.replace(/\(.*$/, "").replace(/\bby\b[\s\S]*$/, ""));
+            if (/^[A-Z][\w.]*$/.test(n)) (/\(/.test(part) ? ext : impl).push(n);
+          }
+        } else {
+          const em = supers.match(/\bextends\s+([\s\S]+?)(?=\bimplements\b|$)/);
+          const im = supers.match(/\bimplements\s+([\s\S]+)$/);
+          if (em) for (const part of splitTop(em[1])) ext.push(baseType(part));
+          if (im) for (const part of splitTop(im[1])) impl.push(baseType(part));
+        }
+        const superArgs = [...supers.matchAll(/<([^{]*)>/g)].flatMap((x) => splitTop(x[1]).map(baseType)).filter((x) => /^[A-Z]/.test(x));
+        types.push({
+          name: m[2],
+          kind: m[1] === "@interface" ? "annotation" : m[1],
+          annos,
+          mods: rest.trim().split(/\s+/).filter(Boolean),
+          start: h,
+          nameAt: m.index,
+          line: lineOf(m.index),
+          endLine: lineOf(bodyEnd),
+          body: hasBody ? [k, bodyEnd] : null,
+          ctor,
+          ctorAt,
+          ext,
+          impl,
+          superArgs
+        });
+      }
+      for (const t of types) {
+        const outer = types.filter((o) => o !== t && o.body && o.body[0] < t.nameAt && t.nameAt < o.body[1]).sort((a, b) => b.body[0] - a.body[0])[0];
+        t.outer = outer || null;
+      }
+      const fqn = (t) => t.outer ? `${fqn(t.outer)}.${t.name}` : pkg ? `${pkg}.${t.name}` : t.name;
+      const classes = [];
+      for (const t of types) {
+        const c = {
+          id: fqn(t),
+          name: t.name,
+          pkg,
+          file: rel,
+          line: t.line,
+          endLine: t.endLine,
+          kind: t.kind,
+          annos: t.annos,
+          mods: t.mods,
+          role: t.annos.map((a) => STEREO[a]).find(Boolean) || (test ? "test" : null),
+          test,
+          ext: t.ext,
+          impl: t.impl,
+          superArgs: t.superArgs,
+          fields: [],
+          ctorParams: [],
+          methods: [],
+          uses: /* @__PURE__ */ new Set()
+        };
+        if (/Repository$/.test(t.name) && t.kind === "interface" && t.ext.some((e) => /Repository$|CrudRepository|JpaRepository/.test(e))) c.role = "repository";
+        if (t.ctor) {
+          const at = (name) => {
+            const i = clean.slice(t.ctorAt[0], t.ctorAt[1]).search(new RegExp(`\\b${name.replace(/\$/g, "\\$")}\\b\\s*(?:[,:=]|$)`));
+            return i < 0 ? t.line : lineOf(t.ctorAt[0] + i);
+          };
+          if (kt || t.kind === "record") for (const p of t.ctor) c.fields.push({ name: p.name, type: p.type, annos: [], final: true, line: at(p.name) });
+          c.ctorParams.push(...t.ctor);
+        }
+        if (t.body) {
+          for (const seg of segments(s, t.body[0] + 1, t.body[1], kt)) member(c, seg, s, clean, lineOf, kt, t.name);
+        }
+        const lombokCtor = t.annos.some((a) => LOMBOK_CTOR.has(a));
+        const bean = BEAN.has(c.role) || t.annos.some((a) => /^(Service|Component|Repository|Controller|RestController|Configuration)$/.test(a));
+        for (const f of c.fields) {
+          if (f.annos.some((a) => INJECT.has(a)) || bean && (lombokCtor && f.final && !f.static || c.ctorParams.some((p) => p.name === f.name && baseType(p.type) === baseType(f.type)))) f.inject = true;
+        }
+        c.bean = bean;
+        c.lombok = t.annos.filter((a) => /^(Data|Getter|Setter|Builder|Value|RequiredArgsConstructor|AllArgsConstructor|NoArgsConstructor|Slf4j)$/.test(a));
+        const accessor = (name, f, implicit) => {
+          if (!c.methods.some((m) => m.name === name && !m.params.length)) c.methods.push({ name, params: [], ret: f.type, annos: [], mods: ["public"], line: f.line, startLine: f.line, endLine: f.line, body: null, implicit, field: f.name });
+        };
+        if (t.kind === "record") for (const f of c.fields.filter((f2) => !f2.static)) accessor(f.name, f, "record-accessor");
+        if (c.lombok.some((a) => /^(Data|Getter|Value)$/.test(a))) for (const f of c.fields.filter((f2) => !f2.static)) accessor(`${/^boolean$/.test(f.type) ? "is" : "get"}${f.name[0].toUpperCase()}${f.name.slice(1)}`, f, "lombok-getter");
+        classes.push(c);
+      }
+      return { file: rel, pkg, imports, wild, kt, test, classes, text: s, clean };
+    }
+    function member(c, seg, s, clean, lineOf, kt, className) {
+      const { annos, rest } = stripAnnotations(seg.header);
+      const h = rest.trim();
+      if (!h || /(?<![\w$.@])(class|interface|enum|record|object)\s+[A-Za-z_$]/.test(h) || /^(companion\s+object|init|static)$/.test(h)) return;
+      const words = h.split(/\s+/);
+      const mods = words.filter((w) => /^(public|protected|private|internal|static|final|abstract|default|synchronized|override|open|suspend|transient|volatile|native|lateinit|const)$/.test(w));
+      let m;
+      const block = seg.open >= 0;
+      if (kt && (m = h.match(/\bfun\s+(?:<[^>]*>\s*)?(?:[\w.]+\.)?([\w$]+)\s*\(/))) {
+        const po = seg.start + seg.header.indexOf("(", seg.header.indexOf(m[0]) + m[0].length - 1);
+        const pc = closeParen(s, po);
+        const ret = (s.slice(pc + 1, block ? seg.open : seg.close).match(/^\s*:\s*([^={]+)/) || [])[1];
+        const at = seg.start + seg.header.indexOf(m[1], seg.header.indexOf("fun"));
+        c.methods.push(method(m[1], params(clean.slice(po + 1, pc), true), ret ? ret.trim() : "Unit", annos, mods, seg, lineOf, at, block ? [seg.open, seg.close] : [pc, seg.close]));
+        return;
+      }
+      if (kt && (m = h.match(/\b(val|var)\s+([\w$]+)\s*(?::\s*([^=]+?))?\s*(?:=\s*([\s\S]*))?$/))) {
+        let type = m[3] && m[3].trim();
+        if (!type && m[4]) {
+          const call = m[4].match(/^([A-Z][\w$.]*)\s*[(<]/);
+          if (call) type = call[1];
+        }
+        c.fields.push({ name: m[2], type: type || "?", annos, final: m[1] === "val", static: false, line: lineOf(seg.start + seg.header.indexOf(m[2])), lateinit: mods.includes("lateinit") });
+        return;
+      }
+      if (!kt) {
+        const eq = h.indexOf("=");
+        m = h.match(/(?:^|[\s>\]])([\w$]+)\s*\(([\s\S]*)\)\s*(?:throws\s+[\w.,\s]+)?\s*(?:default\s+[\s\S]*)?$/);
+        if (m && (eq < 0 || eq > h.indexOf(m[1] + "(")) && !/\bnew\s*$/.test(h.slice(0, h.lastIndexOf(m[1], h.indexOf("("))))) {
+          const name = m[1];
+          if (KEYWORDS.has(name)) return;
+          const before = h.slice(0, h.indexOf(name + (h[h.indexOf(name) + name.length] === "(" ? "(" : ""))).trim();
+          let ret = before;
+          for (let changed = true; changed; ) {
+            const r2 = ret.replace(/^\s*(public|protected|private|static|final|abstract|default|synchronized|native|strictfp)\b/, "").replace(/^\s*<[^()]*?>(?=\s)/, "");
+            changed = r2 !== ret;
+            ret = r2;
+          }
+          ret = ret.trim();
+          const pIdx = seg.start + seg.header.indexOf("(", seg.header.indexOf(name));
+          const pc = closeParen(s, pIdx);
+          const ps = params(clean.slice(pIdx + 1, pc), false);
+          const at = seg.start + seg.header.indexOf(name);
+          if (name === className && (!ret || ret === className || mods.includes(ret))) {
+            c.ctorParams.push(...ps);
+            c.methods.push({ ...method("<init>", ps, "", annos, mods, seg, lineOf, at, block ? [seg.open, seg.close] : null), ctor: true });
+            return;
+          }
+          c.methods.push(method(name, ps, ret, annos, mods, seg, lineOf, at, block ? [seg.open, seg.close] : null));
+          return;
+        }
+        m = h.match(/^((?:(?:public|protected|private|static|final|transient|volatile)\s+)*)([\w$.]+(?:\s*<[\s\S]*>)?(?:\s*\[\])*)\s+([\w$]+)\s*(=[\s\S]*)?$/);
+        if (m && !KEYWORDS.has(m[3]) && !/^(return|throw|package|import)$/.test(m[2])) {
+          c.fields.push({ name: m[3], type: m[2].replace(/\s+/g, ""), annos, final: /\bfinal\b/.test(m[1]), static: /\bstatic\b/.test(m[1]), line: lineOf(seg.start + seg.header.lastIndexOf(m[3])), ...valueKey(clean.slice(seg.start, seg.close)) });
+        }
+      }
+    }
+    function method(name, ps, ret, annos, mods, seg, lineOf, at, body) {
+      return { name, params: ps, ret: (ret || "").trim(), annos, mods, line: lineOf(at), startLine: lineOf(seg.start + seg.header.search(/\S/)), endLine: lineOf(seg.close), body };
+    }
+    function build(root, texts, meta = {}, extracted = null) {
+      const files = [];
+      for (const [rel, text] of texts) {
+        try {
+          files.push(parseFile(rel, text));
+        } catch (e) {
+          files.push({ file: rel, error: e.message, classes: [] });
+        }
+      }
+      const byId = /* @__PURE__ */ new Map(), bySimple = /* @__PURE__ */ new Map();
+      for (const f of files) for (const c of f.classes) {
+        byId.set(c.id, c);
+        (bySimple.get(c.name) || bySimple.set(c.name, []).get(c.name)).push(c.id);
+      }
+      const edges = [];
+      const edge = (from, to, kind, where, arity, types, fromSymbol) => edges.push([from, to, kind, where || "", arity, types, fromSymbol]);
+      for (const f of files) {
+        const local = new Map(f.classes.map((c) => [c.name, c.id]));
+        const resolveType = (name) => {
+          const n = baseType(name);
+          if (!n || !/^[A-Z_$]/.test(n.split(".").pop())) return null;
+          if (n.includes(".")) {
+            if (byId.has(n)) return n;
+            const [head, ...tail] = n.split(".");
+            const h = resolveType(head);
+            if (h && byId.has(`${h}.${tail.join(".")}`)) return `${h}.${tail.join(".")}`;
+            return /^[a-z]/.test(n) ? `ext:${n}` : null;
+          }
+          if (local.has(n)) return local.get(n);
+          if (f.imports[n]) return byId.has(f.imports[n]) ? f.imports[n] : `ext:${f.imports[n]}`;
+          if (f.pkg && byId.has(`${f.pkg}.${n}`)) return `${f.pkg}.${n}`;
+          for (const w of f.wild) if (byId.has(`${w}.${n}`)) return `${w}.${n}`;
+          const all = bySimple.get(n);
+          if (all && all.length === 1) return all[0];
+          return null;
+        };
+        f.resolveType = resolveType;
+        for (const c of f.classes) {
+          const where = `${f.file}:${c.line}`;
+          for (const e of c.ext) {
+            const id = resolveType(e);
+            if (id) {
+              edge(c.id, id, "extends", where);
+              c.extIds = [...c.extIds || [], id];
+            }
+          }
+          for (const e of c.impl) {
+            const id = resolveType(e);
+            if (id) {
+              edge(c.id, id, "implements", where);
+              c.implIds = [...c.implIds || [], id];
+            }
+          }
+          for (const a of c.superArgs) {
+            const id = resolveType(a);
+            if (id && byId.has(id)) edge(c.id, id, c.role === "repository" ? "repository" : "uses", where);
+          }
+          for (const fl of c.fields) {
+            fl.typeId = resolveType(fl.type);
+            for (const t of [fl.typeId, ...typeArgs(fl.type).map(resolveType)]) if (t) edge(c.id, t, fl.inject ? "injects" : "uses", `${f.file}:${fl.line}`);
+          }
+          for (const p of c.ctorParams) {
+            p.typeId = resolveType(p.type);
+            if (p.typeId) edge(c.id, p.typeId, c.bean ? "injects" : "uses", where);
+          }
+          for (const m of c.methods) {
+            m.id = `${c.id}#${m.name}`;
+            const methodEdge = (from, to, kind, where2, arity, types) => edge(from, to, kind, where2, arity, types, from === m.id ? `${c.id}#${require_semantic_identity().signature(m)}` : void 0);
+            methodEdge(m.id, c.id, "member", `${f.file}:${m.line}`);
+            for (const p of m.params) {
+              p.typeId = resolveType(p.type);
+              for (const t of [p.typeId, ...typeArgs(p.type).map(resolveType)]) if (t) methodEdge(m.id, t, "uses", `${f.file}:${m.line}`);
+            }
+            const r = resolveType(m.ret);
+            if (r) methodEdge(m.id, r, "uses", `${f.file}:${m.line}`);
+            if (m.body) calls(f, c, m, byId, resolveType, methodEdge);
+          }
+        }
+      }
+      for (const c of byId.values()) {
+        for (const sup of [...c.implIds || [], ...c.extIds || []]) {
+          const sc = byId.get(sup);
+          if (!sc) continue;
+          for (const m of c.methods) if (sc.methods.some((x) => x.name === m.name)) edge(`${sup}#${m.name}`, m.id, "dispatch", `${c.file}:${m.line}`);
+        }
+      }
+      const declared = new Set(edges.filter((e) => e[2] === "member").map((e) => e[0]));
+      for (const e of [...edges]) if (e[2] === "calls" && !declared.has(e[1])) {
+        const cls = e[1].split("#")[0];
+        if (byId.has(cls)) {
+          declared.add(e[1]);
+          edge(e[1], cls, "member", "inherited");
+        }
+      }
+      const entityTable = /* @__PURE__ */ new Map();
+      for (const f of files) for (const c of f.classes) {
+        if (!c.annos.includes("Entity") && !c.annos.includes("MappedSuperclass") && !c.annos.includes("Embeddable")) continue;
+        const ann = annoArgsOf(f.clean, c.line, "Table");
+        const table = ((ann.schema ? `${ann.schema}.` : "") + (ann.name || snake(c.name))).toLowerCase();
+        if (c.annos.includes("Entity")) {
+          entityTable.set(c.id, table);
+          edge(c.id, `table:${table}`, "entity", `${f.file}:${c.line}`);
+        }
+        c.table = table;
+        for (const fl of c.fields) {
+          if (fl.static || fl.annos.includes("Transient")) continue;
+          const col = annoArgsOf(f.clean, fl.line, "Column", "JoinColumn").name || snake(fl.name) + (fl.annos.some((a) => /^(ManyToOne|OneToOne)$/.test(a)) ? "_id" : "");
+          if (fl.annos.some((a) => /^(OneToMany|ManyToMany)$/.test(a))) continue;
+          fl.column = col.toLowerCase();
+          edge(`${c.id}.${fl.name}`, `column:${table}.${fl.column}`, "column", `${f.file}:${fl.line}`);
+        }
+      }
+      let passport = null;
+      try {
+        passport = extracted || X.extract(root);
+      } catch (e) {
+        passport = { error: e.message };
+      }
+      const enclosing = memberAt(files);
+      const at = (x) => x.file && x.file !== "config" ? enclosing(x.file, x.line) : null;
+      const norm = (p) => String(p || "").replace(/\{[^}]*\}/g, "{}").replace(/\/+$/, "") || "/";
+      if (passport && !passport.error) {
+        for (const e of passport.endpoints || []) {
+          const m = at(e);
+          if (m) edge(`endpoint:${e.method} ${norm(e.path)}`, m, "handler", `${e.file}:${e.line}`);
+        }
+        for (const e of passport.feign || []) {
+          const m = at(e);
+          if (m) edge(m, `endpoint:${e.method} ${norm(e.path)}`, "calls-http", `${e.file}:${e.line}`);
+        }
+        for (const k of passport.kafka?.consumes || []) {
+          const m = at(k);
+          if (m && !/^\?/.test(k.topic)) edge(m, `topic:${k.topic}`, "consumes", `${k.file}:${k.line}`);
+        }
+        for (const k of passport.kafka?.produces || []) {
+          const m = at(k);
+          if (m && !/^\?|^\(/.test(k.topic)) edge(`topic:${k.topic}`, m, "produced-by", `${k.file}:${k.line}`);
+        }
+        for (const t of passport.db?.tables || []) {
+          if (!t.table || t.access === "entity" || t.access === "repository") continue;
+          const m = at(t);
+          if (t.access === "function") {
+            if (m) edge(m, `pgfn:${t.table}`, "calls", `${t.file}:${t.line}`);
+            continue;
+          }
+          edge(m || `file:${t.file}`, `table:${t.table}`, t.access, `${t.file}:${t.line}`);
+        }
+        for (const c of passport.db?.calls || []) {
+          const m = at(c);
+          if (m) edge(m, `pgfn:${c.name}`, "calls", `${c.file}:${c.line}`);
+        }
+        for (const e of passport.es || []) {
+          const m = at(e);
+          if (m && !/^\?/.test(e.index)) edge(m, `es:${e.index}`, "es", `${e.file}:${e.line}`);
+        }
+      }
+      const sql = [];
+      for (const f of files) for (const c of f.classes) for (const m of c.methods) {
+        if (!m.body) continue;
+        for (const lit of X.stringLiterals(f.clean.slice(m.body[0], m.body[1] + 1))) {
+          if (/\b(select|insert|update|delete|merge|call)\b/i.test(lit.value) && lit.value.length > 12) sql.push({ m: m.id, sql: lit.value.slice(0, 2e3), tables: X.sqlRefs(lit.value).map((r) => r.table.toLowerCase()) });
+        }
+      }
+      const classes = [];
+      for (const f of files) for (const c of f.classes) {
+        classes.push({
+          id: c.id,
+          name: c.name,
+          file: c.file,
+          line: c.line,
+          endLine: c.endLine,
+          kind: c.kind,
+          role: c.role,
+          bean: !!c.bean,
+          test: c.test,
+          annos: c.annos,
+          lombok: c.lombok,
+          table: c.table,
+          ext: c.extIds || [],
+          impl: c.implIds || [],
+          fields: c.fields.map((x) => ({ name: x.name, type: x.type, typeId: x.typeId || null, annos: x.annos, inject: !!x.inject, final: !!x.final, static: !!x.static, line: x.line, column: x.column, value: x.value, valueDefault: x.valueDefault })),
+          ctor: c.ctorParams.map((p) => ({ name: p.name, type: p.type, typeId: p.typeId || null, value: p.value, valueDefault: p.valueDefault })),
+          methods: c.methods.map((m) => ({ name: m.name, signature: require_semantic_identity().signature(m), legacyId: `${c.id}#${m.name}`, symbol: `${c.id}#${require_semantic_identity().signature(m)}`, params: m.params.map((p) => ({ name: p.name, type: p.type, typeId: p.typeId || null })), ret: m.ret, annos: m.annos, mods: m.mods, line: m.line, startLine: m.startLine, endLine: m.endLine, ctor: !!m.ctor, abstract: !m.body }))
+        });
+      }
+      return {
+        ...meta,
+        builtAt: (/* @__PURE__ */ new Date()).toISOString(),
+        identityVersion: "dt.identity/v1",
+        classes,
+        edges: dedupe(edges),
+        preciseEdges: edges,
+        sql,
+        app: passport && !passport.error ? { ...passport.app, dependencies: passport.dependencies } : null,
+        errors: files.filter((f) => f.error).map((f) => ({ file: f.file, error: f.error }))
+      };
+    }
+    function calls(f, c, m, byId, resolveType, edge) {
+      const body = f.text.slice(m.body[0], m.body[1] + 1);
+      const where = `${f.file}:${m.line}`;
+      const vars = /* @__PURE__ */ new Map();
+      for (const fl of c.fields) vars.set(fl.name, fl.type);
+      for (const p of c.ctorParams) if (!vars.has(p.name)) vars.set(p.name, p.type);
+      for (const p of m.params) vars.set(p.name, p.type);
+      for (const x of body.matchAll(/(?<![\w$.])([A-Z][\w$.]*(?:<[^;(){}=]*?>)?(?:\[\])?)\s+([a-z_$][\w$]*)\s*[=;:,)]/g)) vars.set(x[2], x[1]);
+      for (const x of body.matchAll(/\b(?:val|var)\s+([a-z_$][\w$]*)\s*(?::\s*([A-Z][\w$.<>?, ]*?))?\s*=\s*([A-Z][\w$.]*)?/g)) vars.set(x[1], x[2] || x[3] || "?");
+      const self = new Set(c.methods.map((x) => x.name));
+      const seen = /* @__PURE__ */ new Set();
+      const sourceLine = lineIndex(f.clean);
+      const once = (to, kind, arity, types, offset = 0) => {
+        const k = `${to}|${kind}|${arity}|${JSON.stringify(types)}|${offset}`;
+        if (!seen.has(k)) {
+          seen.add(k);
+          edge(m.id, to, kind, `${f.file}:${sourceLine(m.body[0] + offset)}`, arity, types);
+        }
+      };
+      const argumentsOf = (open) => splitTop(f.clean.slice(m.body[0] + open + 1, m.body[0] + closeParen(body, open)));
+      const argTypes = (open) => argumentsOf(open).map((a) => {
+        a = a.trim();
+        return vars.get(a) || (/^[+-]?\d+[lL]$/.test(a) ? "long" : /^[+-]?\d+$/.test(a) ? "int" : /^"/.test(a) ? "String" : /^(true|false)$/.test(a) ? "boolean" : (a.match(/^new\s+([\w.]+)/) || [])[1] || null);
+      });
+      const argc = (open) => {
+        const inner = body.slice(open + 1, closeParen(body, open));
+        return inner.trim() ? splitTop(inner).length : 0;
+      };
+      const elems = /* @__PURE__ */ new Set();
+      for (const t of vars.values()) {
+        const em = String(t).match(/^(?:java\.util\.)?(?:List|Set|Collection|Iterable|Optional|ObjectProvider|Provider|Stream|Supplier)\s*<\s*(?:\?\s*extends\s+)?([\w$.]+)/) || String(t).match(/^(?:java\.util\.)?Map\s*<[^,]+,\s*(?:\?\s*extends\s+)?([\w$.]+)/) || String(t).match(/^([\w$.]+)\[\]$/);
+        if (em) {
+          const id = resolveType(em[1]);
+          if (id && byId.has(id)) elems.add(id);
+        }
+      }
+      if (elems.size) {
+        for (const x of body.matchAll(/\.\s*([\w$]+)\s*\(/g)) for (const id of elems) if (byId.get(id).methods.some((mm) => mm.name === x[1])) once(`${id}#${x[1]}`, "calls", argc(x.index + x[0].length - 1));
+      }
+      for (const x of body.matchAll(/(?<![\w$])([\w$]+)\s*(?:\?\.|\.|::)\s*([\w$]+)\s*(\(|\{)?/g)) {
+        const [, recv, name, paren] = x;
+        if (recv === "this" || recv === "super") {
+          if (paren && self.has(name)) once(`${c.id}#${name}`, "calls", argc(x.index + x[0].length - 1), argTypes(x.index + x[0].length - 1), x.index);
+          continue;
+        }
+        const t = vars.has(recv) ? vars.get(recv) : /^[A-Z]/.test(recv) ? recv : null;
+        if (!t) continue;
+        const id = resolveType(t);
+        if (!id) continue;
+        if (paren || x[0].includes("::")) once(`${id}#${name}`, "calls", paren === "(" ? argc(x.index + x[0].length - 1) : void 0, paren === "(" ? argTypes(x.index + x[0].length - 1) : void 0, x.index);
+        else if (!/^[A-Z]/.test(name) && name !== "class") once(`${id}.${name}`, "reads", void 0, void 0, x.index);
+        const g = name.match(/^(get|set|is)([A-Z][\w$]*)$/);
+        if (g && byId.has(id)) {
+          const fn = g[2][0].toLowerCase() + g[2].slice(1);
+          if (byId.get(id).fields.some((fl) => fl.name === fn)) once(`${id}.${fn}`, g[1] === "set" ? "writes" : "reads", void 0, void 0, x.index);
+        }
+      }
+      for (const x of body.matchAll(/(?<![\w$.])([a-z_$][\w$]*)\s*\(/g)) if (self.has(x[1]) && !KEYWORDS.has(x[1])) once(`${c.id}#${x[1]}`, "calls", argc(x.index + x[0].length - 1), argTypes(x.index + x[0].length - 1), x.index);
+      for (const x of body.matchAll(/\bnew\s+([A-Z][\w$.]*)\s*(?:<[^>]*>)?\s*(\()?/g)) {
+        const id = resolveType(x[1]);
+        if (!id) continue;
+        once(id, "uses", void 0, void 0, x.index);
+        if (x[2]) {
+          const close = closeParen(body, x.index + x[0].length - 1);
+          const after = body.slice(close + 1).match(/^\s*\.\s*([\w$]+)\s*\(/);
+          if (after) once(`${id}#${after[1]}`, "calls");
+        }
+      }
+      for (const x of body.matchAll(/(?<![\w$.])([A-Z][\w$]*)\b/g)) {
+        const id = resolveType(x[1]);
+        if (id && byId.has(id) && id !== c.id) once(id, "uses", void 0, void 0, x.index);
+      }
+    }
+    function annoArgsOf(clean, line, ...names) {
+      const lines = clean.split("\n");
+      const before = lines.slice(Math.max(0, line - 8), line).join("\n");
+      const cut = Math.max(before.lastIndexOf(";", before.length - lines[line - 1].length - 1), before.lastIndexOf("}", before.length - lines[line - 1].length - 1), before.lastIndexOf("{", before.length - lines[line - 1].length - 1));
+      const chunk = before.slice(cut + 1);
+      for (const n of names) {
+        const re = new RegExp(`@${n}\\s*\\(([^)]*)\\)`, "g");
+        let m, last = null;
+        while (m = re.exec(chunk)) last = m;
+        if (last) {
+          const out = {};
+          for (const a of last[1].matchAll(/(\w+)\s*=\s*"([^"]*)"/g)) out[a[1]] = a[2];
+          const bare = last[1].match(/^\s*"([^"]*)"\s*$/);
+          if (bare && !out.name) out.name = bare[1];
+          return out;
+        }
+      }
+      return {};
+    }
+    var snake = (s) => s.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+    function memberAt(files) {
+      const by = /* @__PURE__ */ new Map();
+      for (const f of files) {
+        const ranges = [];
+        for (const c of f.classes) {
+          ranges.push({ id: c.id, from: c.line, to: c.endLine, size: c.endLine - c.line });
+          for (const m of c.methods) ranges.push({ id: `${c.id}#${m.name}`, from: m.startLine, to: m.endLine, size: m.endLine - m.startLine });
+        }
+        by.set(f.file, ranges);
+      }
+      return (file, line) => {
+        const r = (by.get(file) || []).filter((x) => x.from <= line && line <= x.to).sort((a, b) => a.size - b.size)[0];
+        if (r) return r.id;
+        const next = (by.get(file) || []).filter((x) => x.id.includes("#") && x.from > line && x.from - line <= 3).sort((a, b) => a.from - b.from)[0];
+        return next ? next.id : null;
+      };
+    }
+    function dedupe(edges) {
+      const seen = /* @__PURE__ */ new Set();
+      return edges.filter((e) => {
+        const k = `${e[0]}|${e[1]}|${e[2]}`;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
+    }
+    module2.exports = { build, parseFile, blankStrings, segments, snake, baseType };
+  }
+});
+
+// lib/semantic-repository.js
+var require_semantic_repository = __commonJS({
+  "lib/semantic-repository.js"(exports2, module2) {
+    var { parseFile, snake } = require_codegraph();
+    var { balanced, annoArgs, sqlRefs, stringLiterals } = require_extract();
+    var spring = /^(?:Jpa|Crud|ListCrud|PagingAndSorting|ListPagingAndSorting|ReactiveCrud|R2dbc)Repository$/;
+    function collect(facts, file, bytes) {
+      if (!file.endsWith(".java")) return;
+      const text = bytes.toString();
+      if (!/Repository\b|@(?:[\w.]+\.)?(?:Entity|Table|Query|NativeQuery)\b/.test(text)) return;
+      const f = parseFile(file, text), lines = f.clean.split("\n");
+      for (const c of f.classes) {
+        const base = { owner: c.id, file, line: c.line };
+        if (c.annos.includes("Table") || c.annos.includes("Entity")) {
+          const prefix = lines.slice(0, c.line).join("\n").split(/\bclass\s+/).slice(0, -1).join("class ").split("}").pop();
+          const annotation = [...prefix.matchAll(/@(?:[\w.]+\.)?Table\s*\(/g)].pop();
+          const args = annotation && annoArgs(balanced(prefix, annotation.index + annotation[0].length - 1)?.inner);
+          const table = args?.name?.[0] || args?.value?.[0];
+          if (!annotation && c.annos.includes("Entity")) facts.push({ ...base, entity: c.name, table: snake(c.name), naming: "assumed-snake-case" });
+          if (typeof table === "string" && /^[\w$]+$/.test(table)) facts.push({ ...base, entity: c.name, table, schema: args.schema?.[0] });
+        }
+        if (c.kind !== "interface") continue;
+        const parent = c.ext.find((e) => (spring.test(e) || e === "Repository") && (!f.imports[e] || f.imports[e].startsWith("org.springframework.data.")));
+        const entity = c.superArgs?.[0];
+        const queries = [];
+        for (const m of c.methods) {
+          if (m.body != null || !m.annos.some((a) => ["Query", "NativeQuery", "Procedure", "Modifying"].includes(a))) continue;
+          const decl = lines.slice(m.startLine - 1, m.endLine).join("\n");
+          const match = /@(?:[\w.]+\.)?(NativeQuery|Query)\s*\(/.exec(decl);
+          const inner = match && balanced(decl, match.index + match[0].length - 1)?.inner;
+          const literal = inner && stringLiterals(inner)[0];
+          const query = { name: m.name, start: m.startLine, end: m.endLine };
+          if (literal && /^\s*(?:value\s*=\s*)?$/.test(inner.slice(0, literal.index)) && /^\s*(?:,|$)/.test(inner.slice(literal.end))) {
+            query.sql = literal.value.trim().slice(0, 2e3);
+            query.native = match[1] === "NativeQuery" || /\bnativeQuery\s*=\s*true\b/.test(inner);
+          }
+          queries.push(query);
+        }
+        if (parent || queries.length) facts.push({ ...base, queries, entityType: parent && entity && (f.imports[entity] || entity), pkg: c.pkg });
+      }
+    }
+    function resolver(facts) {
+      const entities = facts.filter((f) => f.entity);
+      const owners = /* @__PURE__ */ new Map();
+      for (const r of facts.filter((f) => f.queries)) {
+        const candidates = entities.filter((e) => e.owner === r.entityType || e.owner === (r.pkg ? r.pkg + "." : "") + r.entityType);
+        owners.set(r.owner, owners.has(r.owner) ? null : { ...r, mapping: candidates.length === 1 ? candidates[0] : null });
+      }
+      return (call, target) => {
+        const owner = target?.owner || call.methodFullName?.split(":")[0].split(".").slice(0, -1).join(".");
+        const r = owners.get(owner);
+        if (!r || target && (!target.abstract || target.file !== r.file)) return [];
+        const named = r.queries.filter((q) => q.name === call.name);
+        const matches = target ? named.filter((q) => target.line >= q.start && target.line <= q.end) : named;
+        const query = matches[0], entity = r.mapping;
+        let refs = [], origin = "spring-data-derived";
+        if (named.length) {
+          if (matches.length !== 1 || !query.sql || !target) return [];
+          origin = query.native ? "native-query" : "declared-query";
+          const sql = query.sql.replace(/\bupdate\s+([\w.]+)\s+(?:as\s+)?\w+\s+set\b/i, "update $1 set");
+          refs = sqlRefs(sql).filter((ref) => ref.access !== "function").flatMap((ref) => {
+            if (!query.native && entity && ref.table === entity.entity.toLowerCase()) return [{ ...ref, table: [entity.schema, entity.table].filter(Boolean).join(".") }];
+            if (!query.native && /\b(?:from|join|update)\s+[A-Z]/.test(sql)) return [];
+            return [ref];
+          });
+        } else if (entity) {
+          const access = /^(save|delete|remove|insert|update)(?:[A-Z]|$)/.test(call.name) ? "write" : /^(find|read|get|query|search|stream|count|exists)(?:[A-Z]|$)/.test(call.name) ? "read" : null;
+          if (access) refs = [{ access, table: [entity.schema, entity.table].filter(Boolean).join(".") }];
+        }
+        return refs.slice(0, 16).map(({ table, access }, index) => {
+          const parts = table.split(".");
+          return {
+            type: "port",
+            id: "repository:" + call.id + ":" + index,
+            portType: "db-" + access,
+            method: call.caller,
+            call: call.id,
+            file: call.file,
+            line: call.line,
+            boundary: { table: parts.pop(), schema: parts.pop() },
+            repository: { origin, owner, method: call.name, file: r.file, line: query?.start || target?.line || r.line, sql: query?.sql, mapping: query?.native ? void 0 : entity || void 0 }
+          };
+        });
+      };
+    }
+    module2.exports = { collect, resolver };
+  }
+});
+
 // lib/semantic-protocol.js
 var require_semantic_protocol = __commonJS({
   "lib/semantic-protocol.js"(exports2, module2) {
@@ -345,11 +1796,13 @@ var require_semantic_query_engine = __commonJS({
     async function index(a) {
       const source = path.join(a.dir, "projection.jsonl"), target = path.join(a.dir, "navigation.sqlite");
       if (fs.lstatSync(source).isSymbolicLink() || fs.statSync(source).size > 256 * 1048576) throw Error("Semantic projection is a symlink or exceeds the 256 MiB reader budget");
+      const repositories = path.join(a.dir, "repositories.json");
       const signature = stamp(source);
+      const identityKey = INDEX_VERSION + ":" + signature + (fs.existsSync(repositories) ? ":" + stamp(repositories) : "");
       try {
         const existing = new DatabaseSync(target, { readOnly: true });
         const meta = existing.prepare("select value from metadata where key=?").get("identity");
-        if (meta?.value === INDEX_VERSION + ":" + signature) return existing;
+        if (meta?.value === identityKey) return existing;
         existing.close();
       } catch {
       }
@@ -382,9 +1835,30 @@ var require_semantic_query_engine = __commonJS({
         }
         if (meta.protocol !== "dt.semantic.projection/v1") throw Error("Semantic projection protocol is missing or unsupported");
         if (!Object.keys(summary).length) throw Error("Semantic projection final summary is missing; incomplete artifacts are not queryable");
-        db.prepare("insert into metadata values(?,?)").run("identity", INDEX_VERSION + ":" + signature);
+        db.prepare("insert into metadata values(?,?)").run("identity", identityKey);
         db.prepare("insert into metadata values(?,?)").run("coverage", JSON.stringify({ meta, summary }));
-        db.exec("create unique index record_identity on records(type,id); create index symbols_fullname on records(type,full_name); create index symbols_name on records(type,name); create index symbols_file on records(type,file,line); create index records_method on records(type,method); create index call_targets on targets(target_id,call_id); create index call_targets_forward on targets(call_id,target_id); COMMIT");
+        db.exec("create unique index record_identity on records(type,id); create index symbols_fullname on records(type,full_name); create index symbols_name on records(type,name); create index symbols_file on records(type,file,line); create index records_method on records(type,method); create index call_targets on targets(target_id,call_id); create index call_targets_forward on targets(call_id,target_id);");
+        if (fs.existsSync(repositories)) {
+          const facts = JSON.parse(fs.readFileSync(repositories, "utf8"));
+          const resolve = require_semantic_repository().resolver(facts);
+          const owners = new Set(facts.filter((f) => f.queries).map((f) => f.owner));
+          const target2 = db.prepare("select raw from records where type='symbol' and id=?");
+          const exactTarget = db.prepare("select raw from records where type='symbol' and full_name=? limit 2");
+          const calls = db.prepare("select raw from records where type='call' and name not like '<%'");
+          for (const row of calls.iterate()) {
+            const call = JSON.parse(row.raw);
+            if (call.targetsTruncated || call.targets?.length > 1 || call.callbackTargets?.length) continue;
+            let method = call.targets?.length ? parse(target2.get(String(call.targets[0]))) : null;
+            if (!method && !owners.has(call.methodFullName?.split(":")[0].split(".").slice(0, -1).join("."))) continue;
+            if (!method && call.methodFullName && !/<unknown|<unresolved/.test(call.methodFullName)) {
+              const exact = exactTarget.all(call.methodFullName);
+              if (exact.length > 1) continue;
+              method = parse(exact[0]);
+            }
+            for (const port of resolve(call, method)) put.run("port", port.id, "", "", "", port.file, port.line, String(port.method), JSON.stringify(port));
+          }
+        }
+        db.exec("COMMIT");
         db.close();
         if (stamp(source) !== signature) throw Error("Projection changed while indexing");
         fs.renameSync(temporary, target);
@@ -497,7 +1971,7 @@ var require_semantic_query_engine = __commonJS({
         }
         for (const p of (a.ports || []).concat(options.ports || []).filter((p2) => sources(a).some((s) => (!p2.repo || p2.repo === s.repo) && (!p2.revision || p2.revision === s.sha)))) portRows.push({ analysis: a, raw: p });
       }
-      const ports = [];
+      const ports = [], repositoryCalls = /* @__PURE__ */ new Set();
       for (const { analysis: a, raw: p, detected } of portRows) {
         if (p.disabled || p.enabled === false) continue;
         const type = p.portType || p.type, handler = p.handler || {}, boundary = p.boundary || {};
@@ -519,6 +1993,22 @@ var require_semantic_query_engine = __commonJS({
           else gaps.push({ kind: "port-call-binding", port: p.id, detail: "Explicit port call location is missing or ambiguous" });
         }
         const source = origin(a, p.file), id = "port:" + digest([a.id, p.id, type, p.service, p.env, p.repo, p.revision]).slice(0, 24), port = { id, kind: "port", revisionKey: matched[0]?.revisionKey, workspace: matched[0]?.workspace, portType: type, name: p.id, analysisId: a.id, repo: p.repo || matched[0]?.repo || source.repo, sha: p.revision || matched[0]?.sha || source.sha, env: Object.hasOwn(p, "env") ? p.env : a.env || a.manifest?.env || null, service: p.service || a.service || a.manifest?.service || null, boundary, evidence: p.evidence || { origin: "detected", code: p.code, repo: source.repo, sha: source.sha, file: source.file, line: p.line }, certainty: detected ? "candidate" : p.evidence?.origin === "manual" ? "declared" : "detected", file: handler.file || source.file, line: handler.line || p.line, handlerCandidates: matched.map((n) => n.id), callId, mappings: p.mappings || [], gaps: p.gaps || [] };
+        if (detected && p.repository && matched.length === 1) {
+          const declaration = origin(a, p.repository.file);
+          const mapping = p.repository.mapping && origin(a, p.repository.mapping.file);
+          port.evidence = {
+            ...p.repository,
+            ...frameSource(a, declaration),
+            repo: declaration.repo,
+            sha: declaration.sha,
+            file: declaration.file,
+            nodeId: callId,
+            mapping: mapping && { ...p.repository.mapping, ...frameSource(a, mapping), repo: mapping.repo, sha: mapping.sha, file: mapping.file },
+            runtime: "unverified"
+          };
+          repositoryCalls.add(a.id + ":" + callId);
+          link(matched[0].id, id, "repository-access", port.evidence, { certainty: "candidate", proof: "repository-mapping" });
+        }
         nodes.set(id, port);
         ports.push(port);
         if (!exact || matched.length !== 1) {
@@ -526,6 +2016,7 @@ var require_semantic_query_engine = __commonJS({
           if (matched.length > 1) ambiguities.push({ selector: handler, candidates: matched.map((n) => n.id) });
           continue;
         }
+        if (detected && p.repository && type === "db-write") continue;
         const inbound = ["http-ingress", "kafka-consume", "scheduled", "db-read"].includes(type);
         link(inbound ? id : matched[0].id, inbound ? matched[0].id : id, type === "db-read" ? "data-read" : type === "db-write" ? "data-write" : "port-handler", port.evidence, { certainty: port.certainty, proof: detected ? "candidate" : "declared" });
       }
@@ -622,8 +2113,9 @@ var require_semantic_query_engine = __commonJS({
           const executable = targets.filter((t) => !t.abstract);
           const alternatives = executable.length ? executable : targets;
           if (alternatives.length > 1) ambiguities.push({ call: { analysisId: a.id, nodeId: call.id, repo: callSource.repo, sha: callSource.sha, file: callSource.file, line: call.line }, candidates: alternatives.map((t) => t.id) });
-          if (targets.length && !executable.length && call.dispatch === "DYNAMIC_DISPATCH") gaps.push({ kind: "unresolved-dispatch", analysisId: a.id, repo: callSource.repo, file: callSource.file, line: call.line, name: call.name, detail: "Only an abstract target was retained. Check the concrete handler and exact service/library revisions." });
-          if (!targets.length && !call.name.startsWith("<operator>")) gaps.push({ kind: "unresolved-call", analysisId: a.id, repo: callSource.repo, sha: callSource.sha, file: callSource.file, line: call.line, name: call.name, methodFullName: call.methodFullName });
+          const repository = repositoryCalls.has(a.id + ":" + call.id);
+          if (!repository && targets.length && !executable.length && call.dispatch === "DYNAMIC_DISPATCH") gaps.push({ kind: "unresolved-dispatch", analysisId: a.id, repo: callSource.repo, file: callSource.file, line: call.line, name: call.name, detail: "Only an abstract target was retained. Check the concrete handler and exact service/library revisions." });
+          if (!repository && !targets.length && !call.name.startsWith("<operator>")) gaps.push({ kind: "unresolved-call", analysisId: a.id, repo: callSource.repo, sha: callSource.sha, file: callSource.file, line: call.line, name: call.name, methodFullName: call.methodFullName });
           for (const target of targets.slice(0, 20)) {
             const callback = callbacks.has(target.locator.nodeId);
             link(node.id, target.id, callback ? "virtual-dispatch" : binding ? "exact-library-call" : resolution === "native-call-edge" ? "call" : "signature-call", { origin: "joern", resolution: callback ? "retained-subtype" : resolution, analysisId: a.id, nodeId: call.id, repo: callSource.repo, sha: callSource.sha, file: callSource.file, line: call.line, code: call.code, ...binding ? { dependency: binding } : {} }, { certainty: alternatives.length > 1 ? "ambiguous" : callback ? "candidate" : resolution === "native-call-edge" ? "static" : "candidate", proof: "call-reachability", arguments: call.arguments });
@@ -878,6 +2370,10 @@ var require_semantic_query_engine = __commonJS({
         } else if (["paths", "slice"].includes(operation)) {
           const fromLine = args.from?.kind === "line", toLine = (args.to || args.target)?.kind === "line";
           const from = fromLine ? [] : choose(args.from), to = toLine ? [] : choose(args.to || args.target), targets = new Set(to.map((n) => n.id));
+          const repositoryPort = (p) => p.evidence?.runtime === "unverified" && p.evidence?.owner && p.callId;
+          const effects = graph.ports.filter((p) => repositoryPort(p) && to.some((n) => n.id === p.id || n.kind === "call" && n.analysisId === p.analysisId && n.locator.nodeId === p.callId));
+          if (effects.length > 16) base.gaps.push({ kind: "repository-effect-budget", omitted: effects.length - 16 });
+          if (effects.length) base.repositoryEffects = effects.slice(0, 16).map(({ analysisId, callId, portType, boundary, evidence }) => ({ analysisId, callId, portType, boundary, evidence, certainty: "candidate" }));
           const selectedValue = (node, selector = {}) => ({ kind: node.kind, name: node.name, repo: node.repo, signature: node.signature, file: node.file, line: node.line, ...node.code ? { call: node.code } : {}, ...selector.argument !== void 0 ? { argument: selector.argument, value: node.arguments?.find((p) => p.index === selector.argument)?.code ?? null } : {}, ...selector.parameter !== void 0 ? { parameter: selector.parameter } : {} });
           if (args.includeContext) base.pathContext = require_semantic_path_context().collect(graph, args, from, to);
           base.selectedValues = { from: from.slice(0, 8).map((n) => selectedValue(n, args.from)), to: to.slice(0, 8).map((n) => selectedValue(n, args.to || args.target)), omitted: Math.max(0, from.length - 8) + Math.max(0, to.length - 8), meaning: "Source expressions at selected values; these are not observed runtime amounts" };
@@ -898,7 +2394,7 @@ var require_semantic_query_engine = __commonJS({
                 if (n.kind === "port") {
                   if (n.callId) {
                     const record = parse(a.db.prepare("select raw from records where type='call' and id=?").get(String(n.callId)));
-                    return record ? mode === "controlflow" || source ? [String(record.id)] : (record.arguments || []).filter((p) => p.index > 0).map((p) => String(p.id)) : [];
+                    return record ? mode === "controlflow" || source ? [String(record.id)] : (record.arguments || []).filter((p) => p.index > 0 && (argument === void 0 || p.index === argument)).map((p) => String(p.id)) : [];
                   }
                   if (["http-ingress", "kafka-consume", "scheduled"].includes(n.portType)) {
                     return n.handlerCandidates.flatMap((id) => {
