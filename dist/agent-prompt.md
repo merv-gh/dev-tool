@@ -30,7 +30,7 @@ CI: jenkins_jobs/build/log/tests inspect evidence; jenkins_wait/bitbucket_pr_wai
 
 8. Otherwise tool_search → tool_describe → tool_execute. search_tools is an unlisted alias. tool_search discovers script_search (saved scripts), code_search (source) and specialized searches. workflow_plan/handbook explain workflows. test_run: omit tests=all; string/list accepted; scope="diff" or tests="-diff" selects changes with explicit conservative fallback. Omit workspace only when unique; poll by job only. Stop owned runtimes; release leases. Never retain credentials.
 9. Cite interactive views and ids/file:line; summarize tables. Markdown-link external apps.
-9a. Failures/stalls: call_history (running steps, failed=true), dt_log failed=true, doctor repo=PROJECT/slug. job_cancel stops owned work. Report failed steps/errors.
+9a. Stalls: call_history, dt_log failed=true, doctor. job_cancel stops owned work. Follow libraryRequests via library_search, then library_bind. Ask for repo/module if ambiguous.
 10. Source queries are read-only; workspace edits, artifacts and permitted requests have declared effects. Report cleanup failures. Distinguish failed execution from completed effects whose capture/transport failed; reconcile unknown outcomes instead of repeating effects.
 
 repo_model joins source/Joern hierarchies and sampled telemetry. action=check,machine=SM37.push checks workspace push; other repos need retained analyses. Finite checks prove no source behavior.

@@ -1,7 +1,7 @@
 {
   "protocol": "dt.repo-source/v1",
   "repo": "dev-tool",
-  "sourceDigest": "19ed9c109422a9932f3c8369f64863814b6ceccfb5d36723cec071fc3eb51363",
+  "sourceDigest": "5929b416ad0021e1e51692987d847c5f4ae1a43a25ce9a070d28a175f0aaa738",
   "machines": [
     {
       "id": "IO.atomic-file",
@@ -1150,7 +1150,7 @@
         },
         {
           "file": "lib/runner.js",
-          "line": 94,
+          "line": 96,
           "snippet": "const reply = require('./state-machine').create(require('./lifecycles').settlement);"
         }
       ],
@@ -2606,7 +2606,7 @@
       "consumers": [
         {
           "file": "lib/git.js",
-          "line": 52,
+          "line": 53,
           "snippet": "const lifecycle = require('./state-machine').create(require('./lifecycles').gitFetch);"
         }
       ],

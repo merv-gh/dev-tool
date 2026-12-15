@@ -6991,6 +6991,8 @@ Workflow: [Explore a service and its surroundings](README.md#services) · Origin
 
 ## code
 
+- [`library_search`](#tool-library_search)
+- [`library_bind`](#tool-library_bind)
 - [`code_index`](#tool-code_index)
 - [`code_search`](#tool-code_search)
 - [`code_symbols`](#tool-code_symbols)
@@ -7081,6 +7083,100 @@ Workflow: [Explore a service and its surroundings](README.md#services) · Origin
 - [`scenario_stop`](#tool-scenario_stop)
 - [`scenario_cleanup`](#tool-scenario_cleanup)
 - [`scenario_run`](#tool-scenario_run)
+
+<a id="tool-library_search"></a>
+
+### library_search
+
+Find a missing internal artifact in cached Maven/Gradle modules. Set repo to inspect a Bitbucket repository, nested builds and Git submodules.
+
+Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "artifact": {
+      "type": "string",
+      "description": "Artifact id"
+    },
+    "group": {
+      "type": "string",
+      "description": "Group id"
+    },
+    "workspace": {
+      "type": "string",
+      "description": "Workspace id"
+    },
+    "repo": {
+      "type": "string",
+      "description": "PROJECT/repo"
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [
+    "artifact"
+  ],
+  "additionalProperties": false
+}
+```
+
+</details>
+
+<a id="tool-library_bind"></a>
+
+### library_bind
+
+Resolve an unresolved workspace dependency from a verified PROJECT/repo and module. Check the requested version and pin only this workspace.
+
+Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "workspace": {
+      "type": "string",
+      "description": "Workspace id"
+    },
+    "artifact": {
+      "type": "string",
+      "description": "Artifact id"
+    },
+    "group": {
+      "type": "string",
+      "description": "Group id"
+    },
+    "repo": {
+      "type": "string",
+      "description": "PROJECT/repo"
+    },
+    "module": {
+      "type": "string",
+      "description": "Relative build folder"
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [
+    "workspace",
+    "artifact",
+    "repo"
+  ],
+  "additionalProperties": false
+}
+```
+
+</details>
 
 <a id="tool-code_index"></a>
 

@@ -1,6 +1,6 @@
 {
   "protocol": "dt.release-inventory/v1",
-  "sourceDigest": "19ed9c109422a9932f3c8369f64863814b6ceccfb5d36723cec071fc3eb51363",
+  "sourceDigest": "5929b416ad0021e1e51692987d847c5f4ae1a43a25ce9a070d28a175f0aaa738",
   "tools": [
     {
       "name": "find",
@@ -1062,6 +1062,29 @@
       "integrationReferences": [
         "test/showcase.live.test.js"
       ]
+    },
+    {
+      "name": "library_search",
+      "group": "code",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/flows.test.js",
+        "test/passport-resolution.test.js"
+      ],
+      "integrationReferences": []
+    },
+    {
+      "name": "library_bind",
+      "group": "code",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/flows.test.js"
+      ],
+      "integrationReferences": []
     },
     {
       "name": "code_index",

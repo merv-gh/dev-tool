@@ -277,3 +277,47 @@ test('cold module search pins a nested Gradle publication and warns about a miss
   assert.ok(require('../lib/codeindex').load(pin.index).list.some(f=>f.path==='Payment.java'));
   assert.deepEqual((await prepare(ws.id,{git:{}})).libraries,partial.libraries);
 });
+
+test('model can inspect a Git submodule hint, resolve a nested Maven artifact and pin only the requesting workspace',async()=>{
+  const W=require('../lib/workspace'),T=require('../lib/tools'),A=require('../lib/workspace-analysis');
+  const ws=await W.open({project:'SHOP',repo:'orders-service',ref:'main',fresh:true,libraries:false,url:'file://'+repos['SHOP/orders-service'],git:gitImpl});
+  const pom=path.join(W.checkId(ws.id).path,'pom.xml');
+  fs.writeFileSync(pom,fs.readFileSync(pom,'utf8').replace('acme-web-starter','hidden-invoice-model'));
+  const partial=await A.prepare(ws.id,{git:gitImpl});
+  const request=partial.libraryRequests.find(d=>d.artifact==='hidden-invoice-model');
+  assert.equal(request.next.tool,'library_search');
+  assert.match(request.ask,/PROJECT\/repo/);
+  fs.writeFileSync(path.join(path.dirname(pom),'.gitmodules'),'[submodule "models"]\n path = libs/models\n url = ../remote-types.git\n');
+  const local=await T.call(request.next.tool,request.next.arguments);
+  assert.ok(local.submodules.some(s=>s.repositoryHint==='SHOP/remote-types'));
+  const parent=repos['HUB/umbrella']=path.join(home,'remote/HUB/umbrella');
+  fs.mkdirSync(parent,{recursive:true});
+  fs.writeFileSync(path.join(parent,'.gitmodules'),'[submodule "bills"]\n path = libs/bills\n url = ssh://git@bb:7999/HUB/remote-types.git\n');
+  const root=repos['HUB/remote-types']=path.join(home,'remote/HUB/remote-types');
+  const module='services/invoices/model';
+  fs.mkdirSync(path.join(root,module),{recursive:true});
+  fs.writeFileSync(path.join(root,'pom.xml'),'<project><artifactId>parent</artifactId></project>');
+  fs.writeFileSync(path.join(root,module,'pom.xml'),'<project><groupId>com.acme.libs</groupId><artifactId>hidden-invoice-model</artifactId><version>1.2.0</version></project>');
+  fs.writeFileSync(path.join(root,module,'Invoice.java'),'public record Invoice(int id) {}');
+  git(root,'init','-q','-b','main');git(root,'add','.');git(root,'commit','-qm','modules');git(root,'tag','v1.2.0');
+  const hints=await T.call(request.next.tool,{...request.next.arguments,repo:'HUB/umbrella'});
+  assert.equal(hints.submodules[0].repositoryHint,'HUB/remote-types');
+  const result=await T.call('library_search',{...request.next.arguments,repo:hints.submodules[0].repositoryHint});
+  const match=result.candidates[0];
+  assert.equal(match.module,module);assert.equal(match.next.tool,'library_bind');
+  const G=require('../lib/git'),old={remoteRefs:G.remoteRefs,fetchRef:G.fetchRef};
+  G.remoteRefs=(p,r,o)=>old.remoteRefs(p,r,{...o,url:'file://'+repos[p+'/'+r]});
+  G.fetchRef=(p,r,ref,o)=>old.fetchRef(p,r,ref,{...o,url:'file://'+repos[p+'/'+r]});
+  try{
+    await assert.rejects(T.call('library_bind',{...match.next.arguments,module:'../escape'}),/Invalid module/);
+    const wrong=await T.call('library_bind',{...match.next.arguments,module:'services'});
+    assert.equal(wrong.bound,false);
+    assert.match(wrong.libraryRequests[0].reason,/does not declare/);
+    const bound=await T.call(match.next.tool,match.next.arguments);
+    assert.equal(bound.bound,true,JSON.stringify(bound));
+    assert.equal(bound.sha,git(root,'rev-parse','v1.2.0'));
+    assert.equal(bound.module,module);
+    assert.equal((await A.prepare(ws.id,{git:{}})).libraryGraphComplete,true);
+    assert.deepEqual(require('../lib/config').getPersonal().libraryRepos,{});
+  }finally{Object.assign(G,old);}
+});

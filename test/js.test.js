@@ -29,7 +29,7 @@ const writeConfig = (scripts) => {
   require('../lib/config').reload();
 };
 test.before(() => new Promise(r => api.listen(0, '127.0.0.1', () => { base = `http://127.0.0.1:${api.address().port}`; writeConfig({}); r(); })));
-test.after(() => { api.close(); fs.rmSync(home, { recursive: true, force: true }); });
+test.after(async () => { await new Promise(resolve => api.close(resolve)); await require('../lib/state-store').close(); fs.rmSync(home, { recursive: true, force: true }); });
 
 test('sandbox: helpers work; no files, no environment, a timeout', async () => {
   const js = require('../lib/js');

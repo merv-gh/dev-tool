@@ -867,6 +867,8 @@ Repository aliases can advance as new commits are fetched. For a review, keep th
 
 Semantic reparsing is a job and preserves a last good generation. Do not delete an old index simply to make a progress indicator disappear. Observe the returned job, inspect its error/gaps and query the intended retained generation. Concurrent stories do not share owned jobs or private correction overlays.
 
+Follow libraryRequests with library_search. Inspect a candidate with repo=PROJECT/repo for nested Maven and Gradle builds and Git submodule hints. Ask for the publishing repository and module path if evidence is ambiguous. Use library_bind to verify the version and attach the source to the selected workspace. Retry the original analysis.
+
 If an internal library’s exact version cannot be resolved, passport reports its bounded search/fallback. Default-branch source helps exploration, but cannot prove behavior of the deployed artifact. Record the fallback, inspect build.gradle/pom.xml and select the exact source before making a compatibility claim.
 
 **Rebuild derived catalog from cache** · `catalog_sync`
@@ -2595,7 +2597,7 @@ Search a task term, tool name or group. Select a tool to read its contract, requ
 
 The portable repository reference records built-in tools at generation time. The running registry remains authoritative for extensions and permissions. A required field can still need a real returned ID; blank values or an invented analysis/lease/workspace ID are not useful arguments.
 
-The [complete built-in reference](tools.md) contains 348 tools with exact schemas. In the app, the reference uses the current authorized registry and includes configured extensions.
+The [complete built-in reference](tools.md) contains 350 tools with exact schemas. In the app, the reference uses the current authorized registry and includes configured extensions.
 
 ### When a tool is missing
 

@@ -75,3 +75,39 @@ test('a dependency version property is not proof of the library own version',asy
  A.file=async(p,r,file)=>file==='build.gradle'?"version = '1.0'\next { dependencyVersion = '99.0' }\n":null;
  const hit=await P.branchDeclaring({project:'LIB',repo:'libs'},'99.0',new Set(['main']));assert.equal(hit,null);
 });
+
+test('a stuck Git adapter yields a warning with the blocked stage, respecting the whole graph deadline',async()=>{
+ setConfig({passports:{...config.passports,libraryResolutionTimeoutMs:500,libraryGraphTimeoutMs:250}});
+ const started=Date.now(),logs=[];
+ const stuck={remoteRefs:()=>new Promise(()=>{})};
+ const libs=await P.fetchLibraries(Array.from({length:10},(_,i)=>dep(String(i))),stuck,{log:m=>logs.push(m)});
+ assert.equal(libs.length,10);
+ assert(libs.every(l=>/time budget|timed out/.test(l.error)),JSON.stringify(libs));
+ assert.equal(libs[0].stage,'checking tags and branches');
+ assert(logs.some(m=>m.includes('checking tags')));
+ assert(Date.now()-started<3500);
+});
+test('a blocked Bitbucket name search is aborted and returns an actionable missing-library request',async()=>{
+ const server=require('node:http').createServer(()=>{});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ try{
+  setConfig({bitbucket:{url:'http://127.0.0.1:'+server.address().port,token:'fixture-token'},passports:{...config.passports,libraryResolutionTimeoutMs:200,libraryRepos:{}}});
+  const deps=[{...dep('1.0'),artifactId:'missing-model'}];
+  const libs=await P.fetchLibraries(deps,git);
+  assert.match(libs[0].error,/timed out/);
+  const graph=require('../lib/workspace-analysis').closure(deps,libs,'checkout');
+  assert.equal(graph.libraryRequests[0].next.tool,'library_search');
+  assert.equal(graph.libraryRequests[0].next.arguments.workspace,'checkout');
+  assert.deepEqual(graph.pins,[]);
+ }finally{server.closeAllConnections();server.close();}
+});
+
+test('passport jobs stop on a stalled required source lookup or checkout',async()=>{
+ setConfig({passports:{...config.passports,sourceTimeoutMs:150}});
+ const previous=A.repos,stall=()=>new Promise(()=>{});
+ try{
+  A.repos=stall;
+  await assert.rejects(P.build('blocked-service'),/Resolve repository blocked-service timed out/);
+  await assert.rejects(P.build('blocked-service',{repo:'APP/blocked',gitImpl:{fetchRef:stall}}),/Fetch APP\/blocked@default branch timed out/);
+ }finally{A.repos=previous;}
+});

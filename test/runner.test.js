@@ -133,3 +133,16 @@ test('runner execution joins the client trace without passing telemetry or crede
   const rows=(await O.snapshot()).spans,parent=rows.find(r=>r.name==='runner.parent'),child=rows.find(r=>r.name==='runner.exec');assert.ok(child);assert.equal(child.traceId,parent.traceId);assert.equal(child.parentSpanId,parent.spanId);assert.equal(child.status,'ok');assert.doesNotMatch(JSON.stringify(rows),/runner-test-token/);
  } finally {O.setEnabled(false);}
 });
+
+test('runner Maven probe sets JAVA_HOME and PATH from DT_JAVA_HOME even without a shell Java environment',async()=>{
+  const saved={JAVA_HOME:process.env.JAVA_HOME,DT_JAVA_HOME:process.env.DT_JAVA_HOME,DT_MAVEN:process.env.DT_MAVEN};
+  const jdk=path.join(home,'test jdk'),bin=path.join(jdk,'bin'),mvn=path.join(home,'mvn');
+  fs.mkdirSync(bin,{recursive:true});
+  for(const name of ['java','javac'])fs.writeFileSync(path.join(bin,name),'#!/bin/sh\necho JDK\n',{mode:0o755});
+  fs.writeFileSync(mvn,'#!/bin/sh\ntest -n "$JAVA_HOME" && test "$(command -v java)" = "$JAVA_HOME/bin/java" || exit 3\necho "Maven $JAVA_HOME"\n',{mode:0o755});
+  try{
+    delete process.env.JAVA_HOME;process.env.DT_JAVA_HOME=jdk;process.env.DT_MAVEN=mvn;
+    const info=await require('../lib/runner').info();
+    assert.equal(info.maven.ok,true);assert.equal(info.maven.out,'Maven '+jdk);
+  }finally{for(const [k,v] of Object.entries(saved)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});

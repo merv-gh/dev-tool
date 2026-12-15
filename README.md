@@ -1013,7 +1013,17 @@ dt runs it once at start and prints the problems to the log.
 
 The Bitbucket catalog reads nested Gradle Groovy and Kotlin builds, multiline includes, directory mappings and literal publication or archive names. It checks up to 100 module builds per repository. Name normalization handles case and punctuation. Dynamically computed coordinates may need an explicit mapping.
 
-**A library of a passport has `error: no Bitbucket repo for …`.** First run `catalog_sync what=bitbucket` once: it indexes every repo's folders and modules, so a library in `commons/audit` is found by its artifactId. Without the index, dt looks for the library's repo by its artifactId, shorter forms of it (`acme-starter-kafka` → `acme-starter`, for a module of a bigger repo), the name without suffixes like `-starter`/`-core`, and the end of its groupId; in the repo it reads only the module that declares the artifact. When the repo is named otherwise, map it: `"passports": { "libraryRepos": { "acme-starter-*": "LIB/platform-starters" } }` (artifactId or `groupId:artifactId` globs). Gradle versions may come from `gradle.properties`, `ext { }` / `ext.x`, `def`/`val`, `extra[...]`, and maps like `$versions.kafka`.
+**A starter or model library is missing.** A partial analysis returns warnings and `libraryRequests`. Start with the suggested `library_search`. Add a candidate repository to inspect its nested Gradle and Maven build files and Git submodule hints. If no candidate fits, ask for the publishing repository and relative build folder. For a workspace, use `library_bind` and retry the analysis. Only a verified pin enters the workspace graph. A repository search refreshes the shared discovery index. A workspace pin does not edit global configuration.
+
+```sh
+node cli.js tool library_search '{"workspace":"ID","artifact":"acme-orders-model"}'
+node cli.js tool library_search '{"workspace":"ID","artifact":"acme-orders-model","repo":"LIB/contracts"}'
+node cli.js tool library_bind '{"workspace":"ID","artifact":"acme-orders-model","repo":"LIB/contracts","module":"orders/api/model"}'
+```
+
+Each required passport source step (repository lookup, deployed commit lookup, Git checkout) has a separate deadline of 180000 ms by default, configurable via `passports.sourceTimeoutMs`. Library preparation reports progress during discovery, version checks, fetching and indexing. `passports.libraryResolutionTimeoutMs` defaults to 60000 per library and `passports.libraryGraphTimeoutMs` to 120000 for the dependency graph. These deadlines cover network waits. `passports.libraryFetchTimeoutMs` controls individual Git fetches. Use `catalog_sync` with `what=bitbucket` for a separate, full repository refresh.
+
+**Persistent mappings.** A full Bitbucket refresh indexes every repo's folders and modules, so a library in `commons/audit` is found by its artifactId. Without the index, dt looks for the library's repo by its artifactId, shorter forms of it (`acme-starter-kafka` → `acme-starter`, for a module of a bigger repo), the name without suffixes like `-starter`/`-core`, and the end of its groupId; in the repo it reads only the module that declares the artifact. When the repo is named otherwise, map it: `"passports": { "libraryRepos": { "acme-starter-*": "LIB/platform-starters" } }` (artifactId or `groupId:artifactId` globs). Gradle versions may come from `gradle.properties`, `ext { }` / `ext.x`, `def`/`val`, `extra[...]`, and maps like `$versions.kafka`.
 
 ## Development
 ```bash
