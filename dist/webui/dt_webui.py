@@ -57,3 +57,11 @@ def _manifest(tools_dict, deferred):
 
 middleware.apply_tool_search = _search
 tool_search.build_deferred_tools_manifest = _manifest
+
+# Native discovery silently omits a failed spec from its list. Retry just
+# that document before WebUI saves a partial server list.
+from open_webui.utils import tools as _native_tools
+from dt_discovery import guarded_discovery
+
+if getattr(_native_tools, "ENABLE_TOOL_SERVERS", False):
+    _native_tools.get_tool_servers_data = guarded_discovery(_native_tools.get_tool_servers_data)

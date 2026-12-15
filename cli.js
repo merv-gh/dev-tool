@@ -226,7 +226,8 @@ const commands = {
   },
 
   async serve(opts) {
-    require('./server').start({ port: Number(opts.port) || 4000, host: opts.lan ? '0.0.0.0' : (opts.host || '127.0.0.1') });
+    const server = require('./server').start({ port: Number(opts.port) || 4000, host: opts.lan ? '0.0.0.0' : (opts.host || '127.0.0.1') });
+    require('./lib/tool-availability').supervise(server);
     return undefined;
   },
 };

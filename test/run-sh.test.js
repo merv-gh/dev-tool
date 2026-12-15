@@ -18,6 +18,7 @@ if [ "$1" = info ]; then exit 1; fi
 printf '%s\\n' "$COMPOSE_PROFILES" > "$CAPTURE.profiles"
 printf '%s\\n' "$DT_SEMANTIC_URL" > "$CAPTURE.url"
 printf '%s\\n' "$DT_BUNDLE_REVISION" > "$CAPTURE.revision"
+printf '%s\\n' "$DT_WEBUI_REVISION" > "$CAPTURE.webui"
 printf '%s\\n' "$DT_OPERATIONAL_METRICS" > "$CAPTURE.metrics"
 printf '%s\\n' "$OTEL_EXPORTER_OTLP_ENDPOINT" > "$CAPTURE.endpoint"
 printf '%s\\n' "$@" > "$CAPTURE.args"
@@ -29,7 +30,7 @@ printf '%s\\n' "$@" > "$CAPTURE.args"
     const result = spawnSync('sh', [path.join(code, 'run.sh'), '--home', home, ...args], { env: { ...env, ...extra }, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     const read = name => fs.readFileSync(path.join(root, 'capture.' + name), 'utf8').trim();
-    return { profiles: read('profiles'), url: read('url'), revision: read('revision'), metrics: read('metrics'), endpoint: read('endpoint'), args: read('args').split('\n'), secrets: fs.readFileSync(path.join(home, '.env'), 'utf8') };
+    return { profiles: read('profiles'), url: read('url'), revision: read('revision'), webui: read('webui'), metrics: read('metrics'), endpoint: read('endpoint'), args: read('args').split('\n'), secrets: fs.readFileSync(path.join(home, '.env'), 'utf8') };
   } };
 }
 
@@ -123,4 +124,17 @@ test('installer forwards no-webui to the launcher without contacting an existing
   for(const key of ['COMPOSE_PROFILES','DT_HOME','DT_SEMANTIC_ENABLED','DT_SEMANTIC_URL','DT_SEMANTIC_TOKEN'])delete env[key];
   const r=spawnSync('sh',[path.join(__dirname,'../install.sh'),'--dir',f.code,'--home',f.home,'--no-webui'],{env,encoding:'utf8',timeout:10000});
   assert.equal(r.status,0,r.stderr);assert.equal(fs.readFileSync(path.join(f.root,'capture.profiles'),'utf8').trim(),'browser,graph,jdk,testdb,semantic');assert.doesNotMatch(r.stdout,/^chat:/m);
+});
+
+test('WebUI restarts for recovery script updates and skips unrelated bundle changes', t => {
+  const f = fixture(t);
+  const dir = path.join(f.code, 'dist/webui');
+  fs.mkdirSync(dir);
+  const script = path.join(dir, 'dt_discovery.py');
+  fs.writeFileSync(script, 'v1');
+  const first = f.run().webui;
+  fs.writeFileSync(path.join(f.code, 'dist/view.html'), 'view-v2');
+  assert.equal(f.run().webui, first);
+  fs.writeFileSync(script, 'v2');
+  assert.notEqual(f.run().webui, first);
 });

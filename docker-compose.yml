@@ -95,7 +95,7 @@ services:
     ports:
       - "${DT_BIND:-127.0.0.1}:${DT_PORT:-4000}:4000"
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
       interval: 5s
       timeout: 5s
       retries: 12
@@ -257,6 +257,8 @@ services:
   webui:
     profiles: [webui]
     image: ghcr.io/open-webui/open-webui:${OPEN_WEBUI_VERSION:-v0.12.4}
+    labels:
+      dev-tool.webui: ${DT_WEBUI_REVISION:-manual}
     command: ["python3", "/dt-webui/start_webui.py"]
     environment:
       DT_WEBUI_RECOVERY: ${DT_WEBUI_RECOVERY:-true}
@@ -295,7 +297,7 @@ services:
     ports:
       - "127.0.0.1:${WEBUI_PORT:-3000}:8080"
     depends_on:
-      dt: { condition: service_started }
+      dt: { condition: service_healthy }
       browser: { condition: service_started, required: false }
       graph: { condition: service_started, required: false }
     restart: unless-stopped

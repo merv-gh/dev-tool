@@ -274,6 +274,12 @@ Admin's **Runtime** tab shows parent/child executions, cancellation and cleanup,
 
 Configure `server.accessTokens` for separate principals and send `X-DT-Story` for each chat or task. Mutable folders, handles and histories are scoped to that pair; shared infrastructure catalogs stay reusable. `code_start`, `code_wait` and `code_cancel` support resumable observations without repeating tool effects. Node code keeps direct `fetch`; optional QuickJS handles pure transforms. See [runtime administration and token setup](docs/runtime-administration.md) and [metadata storage](docs/operational-metadata.md) for boundaries, limits, persistence and backup.
 
+### When tools disappear
+
+Check `GET /health` for the HTTP process and `GET /ready` for the tool registry. A 503 from readiness includes a reason. Check the actual OpenAPI URL with the same profile and credentials as the client to diagnose access issues. Compose waits for readiness before starting Open WebUI. Slow optional plugin downloads can finish after discovery. Refresh the schema to pick up newly installed tools.
+
+Run `docker compose logs dt webui` and look for `tool-server` events in `cache/logs/dt.log`. These record readiness changes, failed and restored discovery, listener closure, shutdown signals and exits. For abrupt kills check Docker's exit code and OOMKilled flag since the process cannot log SIGKILL. The bundled WebUI recovery shim retries a missing dt schema once with the same connection settings. It never replays tool calls.
+
 ## Add tools at runtime
 
 All of this lives under `tools` in `config.json` and reloads on save (or **Reload tools** on `/admin`), with no restart. Open WebUI picks up new tools the next time it loads the tool list. Definitions that are invalid are shown on `/admin` and skipped, and the other tools keep working.

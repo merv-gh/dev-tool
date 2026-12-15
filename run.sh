@@ -115,6 +115,8 @@ run_phase prepared
 # Compose cannot see bind-mounted changes. Include every runtime asset: views and
 # worker scripts can be cached by a long-lived process too.
 export DT_BUNDLE_REVISION=$(cd "$CODE/dist" && find . -type f -exec cksum {} + | LC_ALL=C sort | cksum | awk '{print $1 "-" $2}')
+# WebUI imports these scripts once at startup. Leave active chats alone on unrelated builds.
+export DT_WEBUI_REVISION=$(cd "$CODE/dist" && find . -type f -path './webui/*.py' -exec cksum {} + | LC_ALL=C sort | cksum | awk '{print $1 "-" $2}')
 # Refresh the worker's vendored runtime after git pull. Docker caches unchanged layers.
 if [ "${1:-}" = up ]; then
   shift

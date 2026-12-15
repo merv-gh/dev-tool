@@ -1,7 +1,7 @@
 {
   "protocol": "dt.repo-source/v1",
   "repo": "dev-tool",
-  "sourceDigest": "cb93b9daf8a0f59ea82ae8007f862a7b8ce8bb09c14edcd22c6af974701c9605",
+  "sourceDigest": "1b196fa3397c2afb548aaa57ba5a62dbe32de9377039efa3aff42bbbb4519cf3",
   "machines": [
     {
       "id": "IO.atomic-file",
@@ -1475,7 +1475,7 @@
       "consumers": [
         {
           "file": "lib/tools.js",
-          "line": 1060,
+          "line": 1083,
           "snippet": "const activation=require('./state-machine').create(require('./lifecycles').registry,prior?'active':'missing');"
         }
       ],

@@ -189,6 +189,10 @@ const routes = [
   ['POST','/api/pages/detail',true,async(req,res)=>{await pageAccess();send(res,200,await require('./lib/ui-pages').detail(await readJsonBody(req)));}],
   ['GET','/api/pages/job',true,async(req,res,url)=>{await pageAccess();send(res,200,await require('./lib/ui-pages').run({job:url.searchParams.get('job')}));}],
   ['GET', '/', false, (req, res) => send(res, 200, { name: 'dt', mcp: '/mcp', openapi: '/openapi.json', tools: '/api/tools', status: '/api/status', admin: '/admin', results: '/view', prompt: '/api/prompt' })],
+  ['GET', '/ready', false, async (req,res)=>{
+    const status = await req.dtReadiness();
+    send(res,status.ok?200:503,status);
+  }],
   ['GET', '/health', false, (req, res) => send(res, 200, { ok: true, version: VERSION })],
   ['GET', '/api/status', false, (req, res) => send(res, 200, { trusted: trusted(req), ...status() })],
   ['GET', '/api/prompt', false, (req, res, url) => { res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8' }); res.end(require('./lib/webui').prompt(url.searchParams.get('profile') || undefined)); }],
@@ -408,11 +412,25 @@ const routes = [
 
 function start({ port = 4000, host = '127.0.0.1' } = {}) {
   require('./lib/operational-metrics').start();
-  const server = httpMod.createServer(async (req, res) => {
+  const availability = require('./lib/tool-availability');
+  const server = httpMod.createServer((req,res)=>{
+    req.dtReadiness=monitor.readiness;
+    monitor.observe(req,res);
+    handleRequest(req,res).catch(error=>{
+      availability.log('request_failed',{code:availability.code(error)});
+      if (res.headersSent || res.destroyed) return res.destroy();
+      send(res,500,{error:'Request failed'});
+    });
+  });
+  const monitor = availability.monitor(server);
+  async function handleRequest(req,res) {
     const controller=new AbortController();req.dtSignal=controller.signal;
     const disconnected=()=>{if(!res.writableEnded)controller.abort('HTTP client disconnected');};
     req.once('aborted',disconnected);res.once('close',disconnected);
-    const url = new URL(req.url, 'http://x'),A=require('./lib/access');
+    let url;
+    try { url = new URL(req.url, 'http://x'); }
+    catch { return send(res,400,{error:'Invalid request URL'}); }
+    const A=require('./lib/access');
     let identity;try{if(require('./lib/cors').handle(req,res))return;require('./lib/security').enforce(req);identity=A.identity(req);}catch(e){return send(res,e.statusCode||403,errorPayload(e));}
     const supplied=!!req.headers.authorization||!!cookie(req,'dt_key');
     if(!identity&&getServer().securityProfile==='team'&&url.pathname==='/api/status')return send(res,403,{error:'Authentication is required'});
@@ -449,12 +467,12 @@ function start({ port = 4000, host = '127.0.0.1' } = {}) {
     } catch (e) {
       if (!res.headersSent) send(res, e.statusCode || (['DT_NOT_FOUND','NOT_FOUND'].includes(e.code)?404:['STATE_CONFLICT','STALE_REVISION'].includes(e.code)?409:e.code === 'DT_PROFILE_UNKNOWN' || e.code === 'DT_ARGUMENT_INVALID' ? 400 : 500), errorPayload(e)); else res.end();
     }
-  });
+  }
   require('./lib/tool-socket').attach(server,{errorPayload});
   server.once('close',()=>{require('./lib/automation-flow').close().catch(()=>{});require('./lib/operational-metrics').stop().catch(()=>{});});
   // the browser container starts after dt is healthy and reads these secrets once
   try { require('./lib/browser').writeSecrets(); } catch (e) { console.error(`browser secrets: ${e.message}`); }
-  tools.ready().catch(e => console.error(`tools: ${e.message}`));
+  monitor.readiness();
   require('./lib/task-harness').startSupervisor().catch(e => console.error(`task harness: ${e.message}`));
   server.once('close', () => { require('./lib/task-harness').close().catch(() => {}); });
   // what fetching and tests need, once at start: problems go to the log (dt doctor for the full list)
@@ -464,9 +482,15 @@ function start({ port = 4000, host = '127.0.0.1' } = {}) {
     for (const c of bad) console.error(`doctor: ${c.status.toUpperCase()} ${c.check}: ${c.detail}${c.fix ? ` (fix: ${c.fix})` : ''}`);
   }).catch(e => console.error(`doctor: ${e.message}`)), 2000).unref();
   // workspaces nobody used for tests.workspaceDays
-  const sweep = () => { try { require('./lib/workspace').sweep().then(r => { if (r.length) console.error(`workspaces removed (unused ${require('./lib/config').getTests().workspaceDays} days): ${r.join(', ')}`); }); } catch {} };
-  setTimeout(sweep, 5000).unref();
-  setInterval(sweep, 6 * 3600e3).unref();
+  const sweep = async () => {
+    try {
+      const removed = await require('./lib/workspace').sweep();
+      if (removed.length) console.error('Unused workspaces removed: '+removed.length);
+    } catch (error) { availability.log('workspace_sweep_failed',{code:availability.code(error)}); }
+  };
+  const initialSweep = setTimeout(sweep,5000).unref();
+  const periodicSweep = setInterval(sweep,6*3600e3).unref();
+  server.once('close',()=>{clearTimeout(initialSweep);clearInterval(periodicSweep);});
   const serviceEnvironmentSweep = setInterval(() => require('./lib/service-environments').maintenance().catch(error => console.error('service environments: ' + error.message)), 30000);
   serviceEnvironmentSweep.unref();
   server.once('close', () => { clearInterval(serviceEnvironmentSweep); require('./lib/service-env-worker').runtime().close(); });

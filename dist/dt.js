@@ -18316,7 +18316,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "cb93b9daf8a0f59ea82ae8007f862a7b8ce8bb09c14edcd22c6af974701c9605",
+      sourceDigest: "1b196fa3397c2afb548aaa57ba5a62dbe32de9377039efa3aff42bbbb4519cf3",
       machines: [
         {
           id: "IO.atomic-file",
@@ -19790,7 +19790,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/tools.js",
-              line: 1060,
+              line: 1083,
               snippet: "const activation=require('./state-machine').create(require('./lifecycles').registry,prior?'active':'missing');"
             }
           ],
@@ -29909,7 +29909,7 @@ var require_trace4 = __commonJS({
       try {
         const line = JSON.stringify(require_redact().clean({ at: (/* @__PURE__ */ new Date()).toISOString(), owner: c?.owner || require_access().owner(), ...event }, { known: callSecrets.get(c) || [] }));
         append(logFile(), line, limits());
-        if (jsonStderr() && level() !== "quiet") process.stderr.write(line + "\n");
+        if (event.kind !== "tool-server" && jsonStderr() && level() !== "quiet") process.stderr.write(line + "\n");
       } catch {
       }
     }
@@ -30098,7 +30098,7 @@ var require_trace4 = __commonJS({
       }
       return records.filter((record) => ids.has(record.executionId) || traceIds.has(record.id));
     }
-    module2.exports = { export: exportTrace, carrier, runCarrier, call, step, note, child, kill, current, list, tail, secs, append, logFile };
+    module2.exports = { write, export: exportTrace, carrier, runCarrier, call, step, note, child, kill, current, list, tail, secs, append, logFile };
   }
 });
 
@@ -89850,7 +89850,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "cb93b9daf8a0f59ea82ae8007f862a7b8ce8bb09c14edcd22c6af974701c9605";
+      if (true) return "1b196fa3397c2afb548aaa57ba5a62dbe32de9377039efa3aff42bbbb4519cf3";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -101301,6 +101301,99 @@ var require_tools_ui_trace = __commonJS({
   }
 });
 
+// lib/tool-availability.js
+var require_tool_availability = __commonJS({
+  "lib/tool-availability.js"(exports2, module2) {
+    function log(event, fields = {}) {
+      const entry = { kind: "tool-server", event, pid: process.pid, uptimeSec: Math.floor(process.uptime()), ...fields };
+      try {
+        require_trace4().write(entry);
+      } catch {
+      }
+      try {
+        if (process.env.DT_LOG !== "quiet") require("node:fs").writeSync(2, JSON.stringify({ at: (/* @__PURE__ */ new Date()).toISOString(), ...entry }) + "\n");
+      } catch {
+      }
+    }
+    function code(error) {
+      return /^[A-Z][A-Z_0-9]{1,60}$/.test(error?.code) ? error.code : "INTERNAL_ERROR";
+    }
+    function monitor(server) {
+      let state, lastDiscoveryFailure = 0;
+      server.on(require("node:events").errorMonitor, (error) => log("listener_error", { code: code(error) }));
+      server.on("listening", () => log("listening", { port: server.address().port }));
+      server.once("close", () => log("listener_closed"));
+      async function readiness() {
+        let reason, count, plugins;
+        try {
+          const tools = require_tools();
+          const registry = await tools.ready({ discovery: true });
+          count = registry.active.length;
+          plugins = registry.errors.length;
+          if (require_config().generation().lastError) reason = "invalid_config";
+          else if (!count) reason = "no_enabled_tools";
+          else if (tools.registryStatus().lastError) reason = "last_good_registry";
+        } catch {
+          reason = "registry_unavailable";
+        }
+        const ok = !reason || reason === "last_good_registry";
+        const current = [reason, count, plugins].join("/");
+        if (state !== current) {
+          log(ok ? "ready" : "unavailable", { reason, count, registryErrors: plugins });
+          state = current;
+        }
+        return { ok, ...reason ? { reason } : {} };
+      }
+      function observe(req, res) {
+        if (!/^\/(?:openapi[./]|oapi\/|mcp(?:\?|$)|api\/tools?(?:[/?]|$))/.test(req.url)) return;
+        const discovery = req.url.startsWith("/openapi");
+        const started = Date.now();
+        res.once("close", () => {
+          const status = res.writableFinished ? res.statusCode : 499;
+          if (status >= 500 || status === 499 || discovery && status >= 400) {
+            const now = Date.now();
+            if (!discovery || now - lastDiscoveryFailure > 1e4)
+              log(discovery ? "discovery_failed" : "transport_failed", { status, elapsedMs: now - started });
+            if (discovery) lastDiscoveryFailure = now;
+          } else if (discovery && lastDiscoveryFailure && status === 200) {
+            log("discovery_restored");
+            lastDiscoveryFailure = 0;
+          }
+        });
+      }
+      return { readiness, observe };
+    }
+    function supervise(server) {
+      let stopping;
+      process.on("uncaughtExceptionMonitor", (error, origin) => log("fatal", { origin, code: code(error) }));
+      process.once("exit", (exitCode) => log("exit", { exitCode, signal: stopping }));
+      function stop(signal) {
+        if (stopping) return;
+        stopping = signal;
+        log("shutdown_requested", { signal });
+        const deadline = setTimeout(() => {
+          log("drain_timeout", { signal });
+          process.exit(1);
+        }, 8e3);
+        server.close(async (error) => {
+          if (error) log("close_error", { code: code(error) });
+          const cleanup = await Promise.allSettled([
+            require_isolate().stop(),
+            require_state_store().close(),
+            require_observations().close()
+          ]);
+          const failed = cleanup.filter((r) => r.status === "rejected").length;
+          if (failed) log("cleanup_failed", { failed });
+          clearTimeout(deadline);
+          process.exit(error || failed ? 1 : 0);
+        });
+      }
+      for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => stop(signal));
+    }
+    module2.exports = { log, code, monitor, supervise };
+  }
+});
+
 // lib/browser.js
 var require_browser = __commonJS({
   "lib/browser.js"(exports2, module2) {
@@ -102689,7 +102782,29 @@ var require_tools = __commonJS({
       reg = { sig: signature(), all, active, byName: Object.fromEntries(active.map((x) => [x.name, x])), errors, builtAt: (/* @__PURE__ */ new Date()).toISOString(), plugins: t.plugins };
       return reg;
     }
-    async function ready() {
+    var downloads = /* @__PURE__ */ new Map();
+    async function preparePlugins(specs, discovery) {
+      if (!specs.length) return;
+      const key = JSON.stringify([require_config().getServer().securityProfile, specs]);
+      let pending = downloads.get(key);
+      if (!pending) {
+        pending = fetchRemote(specs).finally(() => downloads.delete(key));
+        downloads.set(key, pending);
+      }
+      if (!discovery) return pending;
+      let timer;
+      try {
+        await Promise.race([pending, new Promise((resolve2) => {
+          timer = setTimeout(() => {
+            require_tool_availability().log("plugin_download_pending");
+            resolve2();
+          }, 2500);
+        })]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    async function ready({ discovery = false } = {}) {
       const A = require_access(), C = require_config(), E = require_execution(), scope = A.current().scopeKey, pinned = E.current()?.registry;
       if (pinned && pinned.scopeKey === scope) return pinned;
       const prior = registries.get(scope), sig = signature();
@@ -102702,7 +102817,7 @@ var require_tools = __commonJS({
             activation.to("building");
             C.reload();
             const before = signature();
-            await fetchRemote(C.getTools().plugins);
+            await preparePlugins(C.getTools().plugins, discovery);
             try {
               require_browser().writeSecrets();
             } catch {
@@ -102773,7 +102888,7 @@ var require_tools = __commonJS({
       return { ...t.inputRules, type: "object", properties: { ...props(t.input), all: require_tool_output().ALL }, required: t.required || [], ...t.strictInput ? { additionalProperties: false } : {} };
     }
     async function schemas({ profile = "all", metadata = false } = {}) {
-      const r = await ready();
+      const r = await ready({ discovery: true });
       const visible = r.active.filter((t) => {
         try {
           require_access().checkTool(t.name);
@@ -110608,6 +110723,10 @@ var require_server2 = __commonJS({
         send(res, 200, await require_ui_pages().run({ job: url.searchParams.get("job") }));
       }],
       ["GET", "/", false, (req, res) => send(res, 200, { name: "dt", mcp: "/mcp", openapi: "/openapi.json", tools: "/api/tools", status: "/api/status", admin: "/admin", results: "/view", prompt: "/api/prompt" })],
+      ["GET", "/ready", false, async (req, res) => {
+        const status2 = await req.dtReadiness();
+        send(res, status2.ok ? 200 : 503, status2);
+      }],
       ["GET", "/health", false, (req, res) => send(res, 200, { ok: true, version: VERSION3 })],
       ["GET", "/api/status", false, (req, res) => send(res, 200, { trusted: trusted(req), ...status() })],
       ["GET", "/api/prompt", false, (req, res, url) => {
@@ -110989,7 +111108,18 @@ var require_server2 = __commonJS({
     ];
     function start({ port = 4e3, host = "127.0.0.1" } = {}) {
       require_operational_metrics().start();
-      const server = httpMod.createServer(async (req, res) => {
+      const availability = require_tool_availability();
+      const server = httpMod.createServer((req, res) => {
+        req.dtReadiness = monitor.readiness;
+        monitor.observe(req, res);
+        handleRequest(req, res).catch((error) => {
+          availability.log("request_failed", { code: availability.code(error) });
+          if (res.headersSent || res.destroyed) return res.destroy();
+          send(res, 500, { error: "Request failed" });
+        });
+      });
+      const monitor = availability.monitor(server);
+      async function handleRequest(req, res) {
         const controller = new AbortController();
         req.dtSignal = controller.signal;
         const disconnected = () => {
@@ -110997,7 +111127,13 @@ var require_server2 = __commonJS({
         };
         req.once("aborted", disconnected);
         res.once("close", disconnected);
-        const url = new URL(req.url, "http://x"), A = require_access();
+        let url;
+        try {
+          url = new URL(req.url, "http://x");
+        } catch {
+          return send(res, 400, { error: "Invalid request URL" });
+        }
+        const A = require_access();
         let identity;
         try {
           if (require_cors().handle(req, res)) return;
@@ -111051,7 +111187,7 @@ var require_server2 = __commonJS({
           if (!res.headersSent) send(res, e.statusCode || (["DT_NOT_FOUND", "NOT_FOUND"].includes(e.code) ? 404 : ["STATE_CONFLICT", "STALE_REVISION"].includes(e.code) ? 409 : e.code === "DT_PROFILE_UNKNOWN" || e.code === "DT_ARGUMENT_INVALID" ? 400 : 500), errorPayload(e));
           else res.end();
         }
-      });
+      }
       require_tool_socket().attach(server, { errorPayload });
       server.once("close", () => {
         require_automation_flow().close().catch(() => {
@@ -111064,7 +111200,7 @@ var require_server2 = __commonJS({
       } catch (e) {
         console.error(`browser secrets: ${e.message}`);
       }
-      tools.ready().catch((e) => console.error(`tools: ${e.message}`));
+      monitor.readiness();
       require_task_harness().startSupervisor().catch((e) => console.error(`task harness: ${e.message}`));
       server.once("close", () => {
         require_task_harness().close().catch(() => {
@@ -111075,16 +111211,20 @@ var require_server2 = __commonJS({
         console.error(`doctor: ${d.counts.ok} ok, ${d.counts.warn} warnings, ${d.counts.fail} failing`);
         for (const c of bad) console.error(`doctor: ${c.status.toUpperCase()} ${c.check}: ${c.detail}${c.fix ? ` (fix: ${c.fix})` : ""}`);
       }).catch((e) => console.error(`doctor: ${e.message}`)), 2e3).unref();
-      const sweep = () => {
+      const sweep = async () => {
         try {
-          require_workspace().sweep().then((r) => {
-            if (r.length) console.error(`workspaces removed (unused ${require_config().getTests().workspaceDays} days): ${r.join(", ")}`);
-          });
-        } catch {
+          const removed = await require_workspace().sweep();
+          if (removed.length) console.error("Unused workspaces removed: " + removed.length);
+        } catch (error) {
+          availability.log("workspace_sweep_failed", { code: availability.code(error) });
         }
       };
-      setTimeout(sweep, 5e3).unref();
-      setInterval(sweep, 6 * 36e5).unref();
+      const initialSweep = setTimeout(sweep, 5e3).unref();
+      const periodicSweep = setInterval(sweep, 6 * 36e5).unref();
+      server.once("close", () => {
+        clearTimeout(initialSweep);
+        clearInterval(periodicSweep);
+      });
       const serviceEnvironmentSweep = setInterval(() => require_service_environments().maintenance().catch((error) => console.error("service environments: " + error.message)), 3e4);
       serviceEnvironmentSweep.unref();
       server.once("close", () => {
@@ -111335,7 +111475,8 @@ var commands = {
     return commands.serve({ lan: true, port: process.env.PORT });
   },
   async serve(opts) {
-    require_server2().start({ port: Number(opts.port) || 4e3, host: opts.lan ? "0.0.0.0" : opts.host || "127.0.0.1" });
+    const server = require_server2().start({ port: Number(opts.port) || 4e3, host: opts.lan ? "0.0.0.0" : opts.host || "127.0.0.1" });
+    require_tool_availability().supervise(server);
     return void 0;
   }
 };
