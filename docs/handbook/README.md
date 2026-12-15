@@ -2595,7 +2595,7 @@ Search a task term, tool name or group. Select a tool to read its contract, requ
 
 The portable repository reference records built-in tools at generation time. The running registry remains authoritative for extensions and permissions. A required field can still need a real returned ID; blank values or an invented analysis/lease/workspace ID are not useful arguments.
 
-The [complete built-in reference](tools.md) contains 347 tools with exact schemas. In the app, the reference uses the current authorized registry and includes configured extensions.
+The [complete built-in reference](tools.md) contains 348 tools with exact schemas. In the app, the reference uses the current authorized registry and includes configured extensions.
 
 ### When a tool is missing
 
@@ -2747,6 +2747,8 @@ Import an owned architecture_service result using dossier= to retain its full JS
 Each revision pins a file inventory. Archive moves only the current inventory path; historical files survive. Restore publishes an old inventory as a new revision with a new reason and current expected_revision. Storage limits reject new publication while preserving retained history.
 
 ### Test from the entry to observable exits
+
+List the current entry points with test_suggest and a workspace. Repeat with target set to one entry to preview builders, guard cases and side-effect assertions. Review assumptions and disabled cases before saving files. Mock interactions do not prove delivery or database state.
 
 Start from the independently expected business outcome. test_context defaults to public callers of a requested class; choose a relevant entry when several candidates exist. Keep the real service and internal-library chain. Inspect integrationPlan and its proof limits.
 

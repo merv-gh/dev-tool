@@ -534,6 +534,17 @@ The passport now has **flows**: every entry point (endpoints, also the ones a li
 
 `impact` crosses the same line. Changing `OrderService#place` reaches `POST /process/{type}` served by the library.
 
+**Entry-point test suggestions.** Run `test_suggest` on a workspace to list HTTP handlers, Kafka listeners, scheduled jobs and other detected consumers, including pinned starter code. Copy an exact entry into the second call.
+
+```sh
+node cli.js tool test_suggest '{"workspace":"ID"}'
+node cli.js tool test_suggest '{"workspace":"ID","target":"kafka payments"}'
+```
+
+The second call returns `plan` and proposed `files`. It refreshes the source graph and waits for configured Joern analysis. Check warnings for missing libraries, unmatched methods and source-only fallback. The plan includes guard locations, assumptions, builders, mock interactions and candidate output fields. Consecutive supported early returns get a test for each rejection plus a valid input that passes all guards. For example, a payment listener rejecting zero amounts and blocked customers gets three cases. Unresolved predicates and incomplete inputs have TODOs in disabled tests. This is branch planning, not exhaustive path enumeration.
+
+Review the expected outcomes, merge any existing files and use `workspace_write` followed by `test_run` with `coverage:true`. The preview never installs tests. MockMvc and direct listener invocation exercise the service chain. Use isolated replay for actual SQL changes, serialized messages and HTTP requests. Check measured coverage before claiming a branch was exercised.
+
 **Flow tests.** `test_context` with an endpoint (`"POST /process/order"`), a listener, a job, a library class or `flow: true` gives the context for one isolated test of the whole flow:
 
 - the **real beans of the chain** in `@Import`, including the library's;

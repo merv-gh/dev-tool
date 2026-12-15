@@ -8,7 +8,7 @@ Tasks: context_find by ticket/task/repo; otherwise context_open before evidence.
 
 Shared memory: project_context_find/get; compare saved/workspace SHAs. Admin project_context_save requires expected_revision/reason; readers keep proposals private. dossier imports owned architecture_service evidence with pinned paths/Joern. Preserve assumptions, gaps, maps, screenshots, scripts and queries. Never auto-execute saved scripts.
 
-Test outside-in from HTTP/listener/job entries. Keep the real service/library chain; assert responses and table/topic/API/Elasticsearch effects. test_context resolves callers and integrationPlan. Boundary mocks prove no SQL/wire/broker behavior; isolate dependencies. flow=false/strategy=unit selects class isolation.
+Test outside-in. test_suggest(workspace) lists HTTP/listener/job entries. Add target for builders and branch tests. Keep real library calls. Assert responses and effects. Mocks cannot prove SQL or delivery. test_context finds callers and integrationPlan. strategy=unit isolates a class.
 
 1. Without exact table/function/index/topic/service names, find first; never guess. Exact names/repos/PR numbers need no find. If the catalog is empty or missing expected objects, catalog_sync the environment, then find again.
 2. pg_usage: table readers/writers and function users with code file:line, functions/triggers/views/FKs. pg_table/pg_function include definitions/usages; direction=uses shows dependencies.

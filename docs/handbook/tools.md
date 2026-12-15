@@ -7007,6 +7007,7 @@ Workflow: [Explore a service and its surroundings](README.md#services) · Origin
 - [`workspace_delete`](#tool-workspace_delete)
 - [`workspace_patch`](#tool-workspace_patch)
 - [`workspace_drop`](#tool-workspace_drop)
+- [`test_suggest`](#tool-test_suggest)
 - [`test_context`](#tool-test_context)
 - [`workspace_push`](#tool-workspace_push)
 - [`test_data`](#tool-test_data)
@@ -8037,6 +8038,53 @@ Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) 
     "workspace": {
       "type": "string",
       "description": "Workspace id"
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [
+    "workspace"
+  ]
+}
+```
+
+</details>
+
+<a id="tool-test_suggest"></a>
+
+### test_suggest
+
+List current workspace entry points. Pass one entry as target for Joern guard cases, Java input builders and side-effect assertions. Preview only.
+
+Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "workspace": {
+      "type": "string",
+      "description": "Workspace id"
+    },
+    "target": {
+      "type": "string",
+      "description": "Exact entry or Class#method"
+    },
+    "env": {
+      "type": "string",
+      "enum": [
+        "dev"
+      ],
+      "default": "dev",
+      "description": "Environment"
+    },
+    "db": {
+      "type": "string",
+      "description": "Fixture catalog database"
     },
     "all": {
       "type": "boolean",

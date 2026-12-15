@@ -18271,7 +18271,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "ca3ccb7f1009baa8b3aa58921a23a15bf29ad95914ac948df0aba3e6e9841312",
+      sourceDigest: "19ed9c109422a9932f3c8369f64863814b6ceccfb5d36723cec071fc3eb51363",
       machines: [
         {
           id: "IO.atomic-file",
@@ -51745,6 +51745,7 @@ var require_tool_search = __commonJS({
     var STOP = new Set("a an and are as at be before but by can do does every for from get how i if in into is it its me my of on or our show that the their then these this through to use was we what when where which who why with without you your".split(" "));
     var cache = /* @__PURE__ */ new Map();
     var INTENTS = [
+      [/\b(test suggestions?|suggest (?:entrypoint |integration )?tests?|test_suggest|entry ?point tests?|generate tests?|branch test cases)\b/, ["test_suggest", "test_context", "test_data"]],
       [/\b(scripts?|saved workflows?|saved queries|saved requests)\b/, ["script_search", "script_list", "script_get", "script_run"]],
       [/\b(run (all |changed |affected |diff )?tests|test runner|test_run)\b/, ["test_run", "test_targets", "test_context"]],
       [/\b(interactive workbench|browse (contexts|tasks|services)|navigate (contexts|tasks|services)|service scripts|save (query|action))\b/, ["workbench_open", "workbench_save"]],
@@ -57651,7 +57652,7 @@ var require_flows = __commonJS({
     var SKIP_TYPES = /^(String|int|long|boolean|Integer|Long|Boolean|double|Double|Duration|BigDecimal)$/;
     var base = (t) => String(t || "").replace(/<[\s\S]*$/, "").trim();
     var elem = (t) => (String(t).match(/^(?:java\.util\.)?(?:List|Set|Collection|Iterable|Optional|ObjectProvider|Provider)\s*<\s*(?:\?\s*extends\s+)?([\w$.]+)/) || [])[1];
-    function flows(keys, { config = {}, maxDepth = 14 } = {}) {
+    function flows(keys, { config = {}, maxDepth = 14, inventory = false, selected } = {}) {
       const G = require_impact().loadLegacy({ repos: keys });
       const unresolved = /* @__PURE__ */ new Set();
       const resolve2 = X.resolver(config, unresolved);
@@ -57669,12 +57670,18 @@ var require_flows = __commonJS({
         for (const m of c.methods) for (const a of m.annos || []) if (ENTRY_ANNOS[a]) entries.push({ entry: `${ENTRY_ANNOS[a]} ${c.name}#${m.name}`, kind: ENTRY_ANNOS[a], method: `${c.id}#${m.name}` });
       }
       const seenEntry = /* @__PURE__ */ new Set();
-      return entries.filter((e) => {
+      const unique = entries.filter((e) => {
         const k = `${e.entry}|${e.method}`;
         if (seenEntry.has(k)) return false;
         seenEntry.add(k);
         return true;
-      }).map((e) => ({ ...e, ...walk(G, e.method, { resolve: resolve2, own, cls, maxDepth, config }) }));
+      });
+      if (inventory) return unique.flatMap((e) => {
+        const c = cls(e.method);
+        const matches = c?.methods.filter((m) => m.name === e.method.split("#")[1]) || [];
+        return (matches.length ? matches : [{}]).map((m) => ({ ...e, file: c?.file, repo: c?.repo, line: m.startLine, overloaded: matches.length > 1 || void 0 }));
+      });
+      return (selected ? unique.filter((e) => e.method === selected.method && e.entry === selected.entry) : unique).map((e) => ({ ...e, ...walk(G, e.method, { resolve: resolve2, own, cls, maxDepth, config }) }));
     }
     function walk(G, start, { resolve: resolve2, own, cls, maxDepth = 14 }) {
       const depth = /* @__PURE__ */ new Map([[start, 0]]);
@@ -64396,7 +64403,7 @@ var require_semantic_listing = __commonJS({
       fs3.mkdirSync(path3.dirname(target), { recursive: true, mode: 448 });
       fs3.writeFileSync(target, zlib2.gzipSync(bytes, { level: 1 }), { mode: 384 });
     }
-    function listing(a, db, ports, locate, allowSource) {
+    function listing(a, db, ports, locate, allowSource, testing) {
       const get = db.prepare("select raw from records where type='symbol' and id=?");
       const body = db.prepare("select raw from records where method=? and type in ('call','guard','fact') order by line, id limit 501");
       const parents = db.prepare("select c.method from targets t join records c on c.type='call' and c.id=t.call_id where t.target_id=? limit 65");
@@ -64468,13 +64475,13 @@ var require_semantic_listing = __commonJS({
                 continue;
               }
               pending.add(String(target));
-              calls.push({ target: String(target), line: r.line, callback: r.callbackTargets?.includes(target) || void 0 });
+              calls.push({ target: String(target), line: r.line, args: testing ? r.arguments?.filter((a2) => a2.index > 0).map((a2) => ({ index: a2.index, code: a2.code })) : void 0, callback: r.callbackTargets?.includes(target) || void 0 });
             }
           }
           const code = r.expression || r.code;
-          if (!lines && code) fragments.push({ line: r.line, code: code.slice(0, 1200), kind: r.type === "guard" ? "guard" : r.kind });
+          if ((!lines || testing) && code) fragments.push({ line: r.line, code: code.slice(0, 1200), kind: r.type === "guard" ? "guard" : r.kind, control: testing && r.type === "guard" ? r.kind : void 0 });
         }
-        const method = { ...loc, id, name: m.fullName || m.name, lines, fragments, calls, ports: attached.get(id) || [], entry: entries.has(id) };
+        const method = { ...loc, id, params: testing ? m.parameters?.map((p) => ({ name: p.name, index: p.index })) : void 0, name: m.fullName || m.name, lines, fragments, calls, ports: attached.get(id) || [], entry: entries.has(id) };
         size += Buffer.byteLength(JSON.stringify(method));
         methods.push(method);
       }
@@ -69725,7 +69732,7 @@ var require_task_harness = __commonJS({
       cancelled: []
     }, ["completed", "cancelled"]);
     var READ = /* @__PURE__ */ new Set(["service_boundaries", "change_investigate", "who_uses", "impact", "which_analyses_exist", "what_happens_from", "where_value_flows", "data_trace", "find", "pg_table", "pg_function", "pg_usage", "pg_query", "es_search", "es_health", "kafka_topic", "kafka_last", "kafka_lag", "consul_service", "docs_search", "docs_page", "knowledge_search", "semantic_capabilities", "semantic_search", "semantic_query", "semantic_trace", "health", "passports", "bitbucket_repos", "bitbucket_files", "bitbucket_file", "confluence_search", "confluence_page", "code_search", "code_symbols", "code_read", "project_context_find", "project_context_get", "workspace_list", "workspace_read", "workspace_patch", "workspace_coverage", "workspace_coverage_plan", "test_history", "test_result", "jenkins_jobs", "jenkins_build", "jenkins_log", "jenkins_tests", "bitbucket_pr_status", "bitbucket_pr"]);
-    var WORK = /* @__PURE__ */ new Set(["workspace_open", "workspace_write", "workspace_delete", "test_context", "test_run", "workspace_branches"]);
+    var WORK = /* @__PURE__ */ new Set(["workspace_open", "workspace_write", "workspace_delete", "test_suggest", "test_context", "test_run", "workspace_branches"]);
     var WATCH = /* @__PURE__ */ new Set(["jenkins_build", "bitbucket_pr_status"]);
     var STARTER = /* @__PURE__ */ new Set(["service_boundaries", "change_investigate", "find", "bitbucket_repos", "bitbucket_files", "bitbucket_file", "confluence_search", "confluence_page", "code_search", "code_read", "project_context_find", "project_context_get"]);
     var live = /* @__PURE__ */ new Map();
@@ -79893,6 +79900,7 @@ var require_workspace_selection = __commonJS({
       "workspace_coverage_plan",
       "test_run",
       "scenario_run",
+      "test_suggest",
       "test_context"
     ]);
     var loads = () => store().read("current");
@@ -80122,6 +80130,859 @@ var require_integration_plan = __commonJS({
       };
     }
     module2.exports = { plan };
+  }
+});
+
+// lib/testgen.js
+var require_testgen = __commonJS({
+  "lib/testgen.js"(exports2, module2) {
+    var fs3 = require("fs");
+    var path3 = require("path");
+    var W = require_workspace();
+    var findClass = (g, t) => {
+      const [cls] = String(t).split(/#|::/);
+      const all = g.classes.filter((c) => c.id === cls || c.id.endsWith(`.${cls}`) || c.name === cls || c.file === cls || c.file.endsWith(`/${cls}`));
+      return all.filter((c) => !c.test).concat(all.filter((c) => c.test));
+    };
+    function style(c, g, deps) {
+      if (c.role === "controller") return "webmvc";
+      if (c.role === "repository" && c.kind === "interface") return "jpa";
+      if (deps.some((d) => /^(JdbcTemplate|NamedParameterJdbcTemplate|JdbcClient|DataSource|EntityManager)$/.test(baseName(d.type)))) return "jdbc";
+      if (deps.length) return "mockito";
+      return "unit";
+    }
+    var baseName = (t) => String(t || "").replace(/<[\s\S]*$/, "").split(".").pop().trim();
+    function moduleOf(root, file) {
+      let dir = path3.dirname(path3.join(root, file));
+      while (dir.startsWith(root)) {
+        for (const f of ["pom.xml", "build.gradle.kts", "build.gradle"]) if (fs3.existsSync(path3.join(dir, f))) return { dir: path3.relative(root, dir).split(path3.sep).join("/") || ".", buildFile: f, text: fs3.readFileSync(path3.join(dir, f), "utf8") };
+        if (dir === root) break;
+        dir = path3.dirname(dir);
+      }
+      return { dir: ".", buildFile: null, text: "" };
+    }
+    function setup(root, mod, app) {
+      const all = [mod.text, fs3.existsSync(path3.join(root, "pom.xml")) ? fs3.readFileSync(path3.join(root, "pom.xml"), "utf8") : "", ...["build.gradle", "build.gradle.kts"].filter((f) => fs3.existsSync(path3.join(root, f))).map((f) => fs3.readFileSync(path3.join(root, f), "utf8"))].join("\n");
+      const boot = app?.springBoot || (all.match(/spring-boot-starter-parent<\/artifactId>\s*<version>([^<]+)/) || all.match(/org\.springframework\.boot['"]?\s*\)?\s*version\s*['"]([^'"]+)/) || [])[1] || null;
+      const [maj, min] = String(boot || "0.0").split(".").map(Number);
+      const has = (re2) => re2.test(all);
+      return {
+        springBoot: boot,
+        starterTest: has(/spring-boot-starter-test/),
+        junit: has(/junit:junit|junit<\/artifactId>\s*<version>4/) && !has(/junit-jupiter|spring-boot-starter-test/) ? 4 : 5,
+        mockito: has(/mockito|spring-boot-starter-test/),
+        assertj: has(/assertj|spring-boot-starter-test/),
+        testcontainers: has(/testcontainers/),
+        mockk: has(/mockk/),
+        mockBean: maj > 3 || maj === 3 && min >= 4 ? "MockitoBean" : "MockBean",
+        buildTool: mod.buildFile ? mod.buildFile === "pom.xml" ? "maven" : "gradle" : null
+      };
+    }
+    function argFor(type, ctx, name) {
+      const t = String(type).trim();
+      const b = baseName(t);
+      const td = ctx.testData;
+      if (td) {
+        const concept = name && (/^id$/i.test(name) ? ctx.concept : (String(name).match(/^(\w+?)Id$/) || [])[1]);
+        const id = concept && `${concept.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toUpperCase()}_ID`;
+        if (id && td.ids.has(id) && /^(long|Long)$/.test(b)) return `TestData.${id}`;
+        if (id && td.ids.has(id) && b === "String" && td.parsed.has(name)) return `String.valueOf(TestData.${id})`;
+        if (td.byType.has(b)) return `TestData.${td.byType.get(b)}()`;
+        if (b === "String" && ctx.topic && td.messages?.has(ctx.topic)) return `TestData.${td.messages.get(ctx.topic)}()`;
+      }
+      const imported = (n) => ctx.imports.has(n) || ctx.samePkg.has(n);
+      const fq = (pkg, n) => imported(n) ? n : `${pkg}.${n}`;
+      const P = { long: "1L", Long: "1L", int: "1", Integer: "1", short: "(short) 1", Short: "(short) 1", byte: "(byte) 1", double: "1.0", Double: "1.0", float: "1.0f", Float: "1.0f", boolean: "false", Boolean: "false", char: "'a'", String: '"test"', Object: "new Object()", CharSequence: '"test"' };
+      if (/\[\]$/.test(t)) return `new ${t.replace(/\[\]$/, "[0]")}`;
+      if (P[b] && !t.includes("<")) return P[b];
+      const J = {
+        BigDecimal: () => `new ${fq("java.math", "BigDecimal")}("10.00")`,
+        BigInteger: () => `${fq("java.math", "BigInteger")}.ONE`,
+        UUID: () => `${fq("java.util", "UUID")}.randomUUID()`,
+        List: () => `${fq("java.util", "List")}.of()`,
+        Set: () => `${fq("java.util", "Set")}.of()`,
+        Collection: () => `${fq("java.util", "List")}.of()`,
+        Map: () => `${fq("java.util", "Map")}.of()`,
+        Optional: () => `${fq("java.util", "Optional")}.empty()`,
+        LocalDate: () => `${fq("java.time", "LocalDate")}.of(2026, 1, 15)`,
+        LocalDateTime: () => `${fq("java.time", "LocalDateTime")}.of(2026, 1, 15, 10, 0)`,
+        Instant: () => `${fq("java.time", "Instant")}.parse("2026-01-15T10:00:00Z")`,
+        OffsetDateTime: () => `${fq("java.time", "OffsetDateTime")}.parse("2026-01-15T10:00:00Z")`,
+        ZonedDateTime: () => `${fq("java.time", "ZonedDateTime")}.parse("2026-01-15T10:00:00Z")`,
+        Duration: () => `${fq("java.time", "Duration")}.ofSeconds(1)`
+      };
+      if (J[b]) return J[b]();
+      const c = ctx.byName.get(b);
+      if (c) {
+        if (c.kind === "enum") return `${b}.values()[0]`;
+        if (c.kind === "interface") return `mock(${b}.class)`;
+        if (c.kind === "record" && c.ctor.length) return `new ${b}(${c.ctor.map((p) => argFor(p.type, ctx)).join(", ")})`;
+        const ctors = c.methods.filter((m) => m.ctor && !m.mods.includes("private") && !m.mods.includes("protected"));
+        const easiest = ctors.sort((x, y) => x.params.length - y.params.length)[0];
+        if (easiest) return `new ${b}(${easiest.params.map((p) => argFor(p.type, ctx)).join(", ")})`;
+        if (!c.methods.some((m) => m.ctor)) return `new ${b}()`;
+      }
+      return "null";
+    }
+    var BOUNDS = { BigDecimal: ["0.00", "0.01", "1.00", "12.345", "-1.00"], int: ["0", "1", "-1", "2147483647"], Integer: ["0", "1", "-1"], long: ["0", "1", "-1"], Long: ["0", "1", "-1"], String: ["''", "' '", "x"], boolean: ["true", "false"], Boolean: ["true", "false"], double: ["0.0", "0.1", "-1.0"] };
+    var indent = (s, n) => s.split("\n").map((l) => l ? " ".repeat(n) + l : l).join("\n");
+    var STATIC = /* @__PURE__ */ new Set(["get", "post", "put", "delete", "patch", "status", "content", "jsonPath", "when", "verify", "mock", "spy", "reset", "times", "never", "any", "eq", "assertThat", "request", "header"]);
+    var testName = (m, i, all, suffix = "") => {
+      let n = m.name + suffix;
+      if (STATIC.has(n)) n += "Test";
+      return all.filter((x) => x.name === m.name).length > 1 ? `${n}${i}` : n;
+    };
+    function javaSkeleton({ c, g, s, st, methods, deps, ctx, calls, ddl, db }) {
+      const imports = new Set(ctx.fileImports.filter((i) => !/^static /.test(i)).map((i) => `import ${i};`));
+      const add = (...xs) => xs.forEach((x) => imports.add(`import ${x};`));
+      const statics = /* @__PURE__ */ new Set();
+      const lines = [];
+      const name = `${c.name}Test`;
+      const fields = [];
+      const ann = [];
+      const mockBean = s.mockBean === "MockitoBean" ? "org.springframework.test.context.bean.override.mockito.MockitoBean" : "org.springframework.boot.test.mock.mockito.MockBean";
+      add("org.junit.jupiter.api.Test");
+      if (s.assertj) statics.add("import static org.assertj.core.api.Assertions.assertThat;");
+      statics.add("import static org.mockito.ArgumentMatchers.any;");
+      statics.add("import static org.mockito.Mockito.*;");
+      if (st === "mockito") {
+        if ([...ctx.stubs?.values() || []].flat().some((x) => x.includes("returnsFirstArg"))) statics.add("import static org.mockito.AdditionalAnswers.returnsFirstArg;");
+        if ([...ctx.stubs?.values() || []].flat().some((x) => x.includes("Optional."))) add("java.util.Optional");
+        if ([...ctx.stubs?.values() || []].flat().some((x) => x.includes("List.of("))) add("java.util.List");
+        add("org.junit.jupiter.api.extension.ExtendWith", "org.mockito.InjectMocks", "org.mockito.Mock", "org.mockito.junit.jupiter.MockitoExtension");
+        ann.push("@ExtendWith(MockitoExtension.class)");
+        for (const d of deps) {
+          if (/^(String|int|long|Integer|Long|boolean|Boolean)$/.test(baseName(d.type))) continue;
+          fields.push(`@Mock
+${d.type} ${d.name};`);
+        }
+        fields.push(`@InjectMocks
+${c.name} subject;`);
+      } else if (st === "webmvc") {
+        add("org.springframework.beans.factory.annotation.Autowired", "org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest", "org.springframework.test.web.servlet.MockMvc", "org.springframework.http.MediaType", mockBean);
+        statics.add("import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;");
+        statics.add("import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;");
+        ann.push(`@WebMvcTest(${c.name}.class)`);
+        fields.push("@Autowired\nMockMvc mvc;");
+        for (const d of deps) fields.push(`@${s.mockBean}
+${d.type} ${d.name};`);
+      } else if (st === "jpa" || st === "jdbc") {
+        add("org.springframework.beans.factory.annotation.Autowired", "org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase", "org.springframework.jdbc.core.JdbcTemplate");
+        if (st === "jpa") {
+          add("org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest");
+          ann.push("@DataJpaTest");
+        } else {
+          add("org.springframework.boot.test.autoconfigure.jdbc.JdbcTest", "org.springframework.context.annotation.Import");
+          ann.push("@JdbcTest", `@Import(${c.name}.class)`);
+        }
+        ann.push("@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)");
+        if (s.testcontainers && ddl) {
+          add("org.testcontainers.containers.PostgreSQLContainer", "org.testcontainers.junit.jupiter.Container", "org.testcontainers.junit.jupiter.Testcontainers", "org.springframework.test.context.DynamicPropertyRegistry", "org.springframework.test.context.DynamicPropertySource");
+          ann.push("@Testcontainers");
+          fields.push(`@Container
+static PostgreSQLContainer<?> pg = new PostgreSQLContainer<>("postgres:16-alpine").withInitScript("${ddl.resource}");`);
+          fields.push('@DynamicPropertySource\nstatic void db(DynamicPropertyRegistry r) {\n    r.add("spring.datasource.url", pg::getJdbcUrl);\n    r.add("spring.datasource.username", pg::getUsername);\n    r.add("spring.datasource.password", pg::getPassword);\n}');
+        }
+        fields.push(`@Autowired
+${c.name} subject;`, "@Autowired\nJdbcTemplate jdbc;");
+      } else {
+        fields.push(`${c.name} subject = ${argFor(c.name, ctx).replace(/^null$/, `new ${c.name}()`)};`);
+      }
+      const body = [];
+      methods.forEach((m, i) => {
+        const topic = (g.edges.find((e) => e[0] === `${c.id}#${m.name}` && e[2] === "consumes") || [])[1]?.replace(/^topic:/, "");
+        const call = `subject.${m.name}(${m.params.map((p) => argFor(p.type, { ...ctx, topic }, p.name)).join(", ")})`;
+        const ret = m.ret && m.ret !== "void";
+        const hint = (calls.get(m.name) || []).map((x) => `//   ${x}`).join("\n");
+        const throwsChecked = /throws\s/.test(m.throws || "");
+        const t = [];
+        t.push("@Test");
+        if (st === "webmvc") {
+          const ep = (g.endpointsOf.get(m.name) || [])[0];
+          if (!ep) return;
+          const [verb, p] = ep.split(" ");
+          const args = (p.match(/\{[^}]*\}/g) || []).map(() => "1");
+          const builder = { GET: "get", POST: "post", PUT: "put", DELETE: "delete", PATCH: "patch" }[verb] || "get";
+          const bodyParam = m.params.find((x) => x.annos?.includes("RequestBody")) || (/(POST|PUT|PATCH)/.test(verb) ? m.params.find((x) => !/^(Long|long|String|Integer|int|UUID)$/.test(baseName(x.type))) : null);
+          const expect = m.annos.includes("ResponseStatus") ? m.status || "isCreated" : "isOk";
+          t.push(`void ${testName(m, i, methods, `Returns${expect.replace(/^is/, "")}`)}() throws Exception {`);
+          t.push(`    // given${hint ? ": the controller calls\n" + indent(hint, 4) : ""}`);
+          t.push(`    mvc.perform(${builder}("${p.replace(/\{[^}]*\}/g, "{id}")}"${args.length ? ", " + args.join(", ") : ""})${bodyParam ? '\n            .contentType(MediaType.APPLICATION_JSON)\n            .content("{}")' : ""})`);
+          t.push(`        .andExpect(status().${expect}());`);
+          t.push("    // then: verify(...) the service call, check the JSON with jsonPath(...)");
+          t.push("}");
+        } else {
+          t.push(`void ${testName(m, i, methods)}()${throwsChecked ? " throws Exception" : ""} {`);
+          if (st === "jpa" || st === "jdbc") {
+            t.push(`    // given: rows the query needs (the test runs in a transaction that is rolled back)`);
+            for (const ins of (db?.inserts || []).slice(0, 4)) t.push(`    // jdbc.update(${JSON.stringify(ins.sql)}${ins.args.length ? ", " + ins.args.join(", ") : ""});`);
+          } else t.push(`    // given${hint ? `: ${m.name} calls
+${indent(hint, 4)}` : ""}`);
+          for (const stub of st === "mockito" && ctx.stubs?.get(m.name) || []) t.push(`    ${stub}`);
+          t.push(`    ${ret ? `var result = ${call};` : `${call};`}`);
+          if (st === "mockito") t.push("    // then: assertThat(result)... and verify(...) the calls that matter");
+          else if (ret && s.assertj) t.push("    // then", "    assertThat(result).isNotNull();");
+          else t.push("    // then");
+          t.push("}");
+        }
+        body.push(indent(t.join("\n"), 4));
+        const simple = m.params.length && m.params.every((p) => BOUNDS[baseName(p.type)]);
+        if ((st === "unit" || st === "mockito" && !(calls.get(m.name) || []).length) && simple && m.ret && m.ret !== "void") {
+          const rows = BOUNDS[baseName(m.params[0].type)].map((v) => `"${[v, ...m.params.slice(1).map((p) => BOUNDS[baseName(p.type)][1])].join(", ")}, ?"`);
+          const conv = (p) => baseName(p.type) === "BigDecimal" ? `new BigDecimal(${p.name})` : p.name;
+          const typ = (p) => baseName(p.type) === "BigDecimal" ? "String" : p.type;
+          body.push(indent([
+            `// Boundaries of ${m.name} in one test (needs junit-jupiter-params, in spring-boot-starter-test): fill in the expected values`,
+            "// @ParameterizedTest",
+            `// @CsvSource({ ${rows.join(", ")} })`,
+            `// void ${m.name}Cases(${[...m.params.map((p) => `${typ(p)} ${p.name}`), `String expected`].join(", ")}) {`,
+            `//     assertThat(subject.${m.name}(${m.params.map(conv).join(", ")})${baseName(m.ret) === "BigDecimal" ? ".toPlainString()" : ""}).isEqualTo(${/^(int|long|Integer|Long)$/.test(baseName(m.ret)) ? "Long.parseLong(expected)" : baseName(m.ret) === "boolean" || baseName(m.ret) === "Boolean" ? "Boolean.parseBoolean(expected)" : "expected"});`,
+            "// }"
+          ].join("\n"), 4));
+        }
+      });
+      const note = {
+        mockito: `Unit test of ${c.name}: its dependencies are mocks (Mockito strict stubs: stub only what the method uses).`,
+        webmvc: `Web layer test of ${c.name}: MockMvc against the controller only; its dependencies are ${s.mockBean}s.`,
+        jpa: `Repository test of ${c.name} against the real schema${s.testcontainers ? ` (Testcontainers + ${ddl?.resource})` : ` from SPRING_DATASOURCE_URL (dt test_run loads ${ddl?.resource || "the DDL snapshot"} into a throwaway database)`}.`,
+        jdbc: `JDBC test of ${c.name} against the real schema${s.testcontainers ? ` (Testcontainers + ${ddl?.resource})` : ` from SPRING_DATASOURCE_URL (dt test_run loads ${ddl?.resource || "the DDL snapshot"} into a throwaway database)`}.`,
+        unit: `Unit test of ${c.name}.`
+      }[st];
+      const pkg = c.id.slice(0, c.id.length - c.name.length - 1);
+      return [
+        pkg ? `package ${pkg};
+` : "",
+        [...imports].sort().join("\n"),
+        "",
+        [...statics].sort().join("\n"),
+        "",
+        `// ${note}`,
+        ...ann,
+        `class ${name} {`,
+        indent(fields.join("\n\n"), 4),
+        "",
+        body.join("\n\n"),
+        "}",
+        ""
+      ].join("\n").replace(/\n{3,}/g, "\n\n");
+    }
+    function inserts(cat, tables) {
+      const by = new Map(cat.tables.map((t) => [`${t.schema}.${t.name}`.toLowerCase(), t]));
+      const order = [], seen = /* @__PURE__ */ new Set();
+      const visit = (k) => {
+        if (seen.has(k) || !by.has(k)) return;
+        seen.add(k);
+        for (const c of by.get(k).constraints || []) if (c.type === "f" && c.ref) visit(c.ref.toLowerCase());
+        order.push(k);
+      };
+      tables.forEach(visit);
+      const val = (type) => /int|serial/.test(type) ? "1L" : /numeric|decimal|double|real/.test(type) ? 'new java.math.BigDecimal("10.00")' : /bool/.test(type) ? "true" : /timestamp|date/.test(type) ? "java.sql.Timestamp.from(java.time.Instant.now())" : /uuid/.test(type) ? "java.util.UUID.randomUUID()" : /json/.test(type) ? '"{}"' : '"test"';
+      return order.map((k) => {
+        const t = by.get(k);
+        const cols = t.columns.filter((c) => !c.nullable && !c.default && !c.identity);
+        const checks = (t.constraints || []).filter((c) => c.type === "c").map((c) => c.def);
+        return { table: k, sql: `insert into ${k} (${cols.map((c) => c.name).join(", ")}) values (${cols.map(() => "?").join(", ")})`, args: cols.map((c) => val(c.type)), checks };
+      });
+    }
+    function context2(id, target, { env, db: dbName, writeDdl = true, flow, strategy = "outside-in", allFunctions } = {}) {
+      const m = W.checkId(id);
+      const canonical = require_semantic_identity().parseCode(target);
+      if (canonical) {
+        if (!W.keys(id).includes(canonical.repo)) throw new Error(`Canonical target belongs to ${canonical.repo}; it is not in workspace ${id} or its bound libraries`);
+        const actual = require_codeindex().load(canonical.repo);
+        if (require_semantic_identity().revision(actual) !== canonical.revision) throw new Error("Canonical target revision does not match the indexed workspace; refresh code_symbols");
+        target = canonical.symbol;
+      }
+      if (!["outside-in", "unit"].includes(strategy)) throw Error("strategy must be outside-in or unit");
+      if (strategy === "unit") flow = false;
+      const wg = W.index(id).graph_();
+      const targetClasses = findClass(wg, target), memberName = String(target).split(/#|::/)[1];
+      if (flow !== false && targetClasses.length) {
+        const F = require_flows(), all = F.flows(W.keys(id), { config: F.serviceConfig(m.path) });
+        const ids = new Set(targetClasses.map((c2) => c2.id));
+        const matches = all.filter((f) => (f.chain || []).some((c2) => ids.has(c2.method.split("#")[0]) && (!memberName || c2.method.split("#")[1] === memberName.split("(")[0])));
+        const choices = [...new Map(matches.map((f) => [f.entry, f])).values()];
+        if (choices.length === 1) {
+          const result = flowContext(id, choices[0].entry);
+          if (result) return result;
+        }
+        if (choices.length > 1 && !flow) return { workspace: id, style: "integration-plan", candidates: choices.slice(0, 20).map((f) => ({ entry: f.entry, kind: f.kind, outputs: f.out })), truncated: choices.length > 20, integrationPlan: require_integration_plan().plan({ workspace: id, meta: m, skeleton: "none", candidates: choices.slice(0, 20).map((f) => f.entry) }), next: "Select the entry matching the requested behavior and call test_context with that target. Use flow=false or strategy=unit only for an intentional isolated unit test." };
+      }
+      const [tc, tm] = String(target).split(/#|::/);
+      const entryMethod = tm && findClass(wg, tc)[0]?.methods.find((x) => x.name === tm && x.annos.some((a) => /^(Scheduled|KafkaListener|EventListener|TransactionalEventListener|RabbitListener|JmsListener|SqsListener)$/.test(a)));
+      if (flow !== false && (flow || entryMethod || /^(GET|POST|PUT|DELETE|PATCH|ANY)\s+\//i.test(String(target)) || /^(kafka|scheduled|event|queue)\s/.test(String(target)) || !findClass(wg, target).length)) {
+        const fc = flowContext(id, target);
+        if (fc) return fc;
+      }
+      const idx = W.index(id);
+      const g = idx.graph_();
+      const found = findClass(g, target);
+      if (!found.length) {
+        const words = String(target).toLowerCase().split(/[#.\s/]+/).filter(Boolean);
+        const cands = g.classes.filter((c2) => words.some((w) => c2.id.toLowerCase().includes(w))).slice(0, 15).map((c2) => c2.id);
+        throw new Error(`no class "${target}" in workspace ${id}${cands.length ? `; similar: ${cands.join(", ")}` : ""}${(m.libs || []).length ? "" : ". If it is library code: build the service's passport (it indexes its libraries), or workspace_open libraries=true"}`);
+      }
+      const c = found[0];
+      const member = String(target).split(/#|::/)[1];
+      const root = m.path;
+      const src = fs3.readFileSync(path3.join(root, c.file), "utf8");
+      const srcLines = src.split("\n");
+      if (c.test && strategy !== "unit") {
+        const mod2 = moduleOf(root, c.file);
+        let source = src;
+        if (member) {
+          const identity = require_semantic_identity(), matches = c.methods.filter((x) => member.includes("(") ? identity.signature(x) === member : x.name === member);
+          if (matches.length > 1) throw new Error(`Ambiguous method ${member}; select a signature: ${matches.map(identity.signature).join(", ")}`);
+          if (!matches.length) throw new Error(`no method ${member} in ${c.id}`);
+          const method = matches[0];
+          source = srcLines.slice(0, c.line + 1).join("\n") + "\n    ...\n" + srcLines.slice(Math.max(0, method.startLine - 2), method.endLine + 1).join("\n");
+        }
+        return {
+          workspace: id,
+          class: c.id,
+          file: c.file,
+          style: "existing-test",
+          source,
+          setup: { ...setup(root, mod2, g.app), module: mod2.dir, buildFile: mod2.buildFile },
+          test: { path: c.file, exists: true, class: c.id },
+          skeleton: null,
+          testScope: "Existing test/test-support code. Preserve its assertions and inspect its dependency provider; generating another TestTest class is unnecessary.",
+          integrationPlan: require_integration_plan().plan({ workspace: id, meta: m, skeleton: "none" }),
+          next: { tool: "workflow_plan", arguments: { id: "test-dependency-leases" } }
+        };
+      }
+      const byName = new Map(g.classes.filter((x) => !x.test).map((x) => [x.name, x]));
+      const deps = [];
+      const seenDep = /* @__PURE__ */ new Set();
+      for (const p of c.bean ? c.ctor : []) if (!seenDep.has(p.name)) {
+        seenDep.add(p.name);
+        deps.push({ name: p.name, type: p.type, typeId: p.typeId });
+      }
+      for (const f of c.fields) if (f.inject && !seenDep.has(f.name)) {
+        seenDep.add(f.name);
+        deps.push({ name: f.name, type: f.type, typeId: f.typeId });
+      }
+      const st = style(c, g, deps);
+      const pub = (x) => !x.ctor && !x.mods.includes("private") && x.name !== "main";
+      let methods = c.methods.filter((x) => pub(x) && !x.abstract || c.kind === "interface" && !x.ctor);
+      if (member) {
+        const identity = require_semantic_identity();
+        methods = c.methods.filter((x) => member.includes("(") ? identity.signature(x) === member : x.name === member);
+        if (methods.length > 1) throw new Error(`Ambiguous method ${member}; select a signature: ${methods.map(identity.signature).join(", ")}`);
+      }
+      if (member && !methods.length) throw new Error(`no method ${member} in ${c.id}; it has ${c.methods.filter((x) => !x.ctor).map((x) => x.name).join(", ")}`);
+      const calls = /* @__PURE__ */ new Map();
+      const depByType = new Map(deps.map((d) => [d.typeId, d]));
+      for (const x of methods) {
+        const out2 = [];
+        for (const [from2, to2, kind, where, arity, types, fromSymbol] of g.preciseEdges || g.edges) {
+          if ((fromSymbol ? fromSymbol !== `${c.id}#${require_semantic_identity().signature(x)}` : from2 !== `${c.id}#${x.name}`) || kind !== "calls") continue;
+          const [tid, mname] = to2.split("#");
+          const d = depByType.get(tid) || deps.find((dd) => `ext:${dd.type.replace(/<.*$/, "")}` === tid || dd.typeId === tid);
+          if (!d) continue;
+          const dc = g.classes.find((k) => k.id === tid);
+          const dm = dc?.methods.find((k) => k.name === mname);
+          out2.push(`${d.name}.${mname}(${dm ? dm.params.map((p) => `${p.type} ${p.name}`).join(", ") : "..."})${dm?.ret ? ` -> ${dm.ret}` : ""}`);
+        }
+        calls.set(x.name, [...new Set(out2)]);
+      }
+      const depApi = deps.map((d) => {
+        const dc = g.classes.find((k) => k.id === d.typeId);
+        return { name: d.name, type: d.type, internal: !!dc, file: dc?.file, kind: dc?.kind, methods: dc ? dc.methods.filter(pub).map((k) => `${k.ret ? k.ret + " " : ""}${k.name}(${k.params.map((p) => `${p.type} ${p.name}`).join(", ")})`) : void 0 };
+      });
+      g.endpointsOf = /* @__PURE__ */ new Map();
+      for (const [from2, to2, kind] of g.edges) if (kind === "handler" && to2.startsWith(`${c.id}#`)) {
+        const mn = to2.split("#")[1];
+        (g.endpointsOf.get(mn) || g.endpointsOf.set(mn, []).get(mn)).push(from2.replace(/^endpoint:/, ""));
+      }
+      for (const x of methods) {
+        const raw = srcLines.slice(Math.max(0, x.startLine - 1), x.line).join("\n");
+        const mm = raw.match(/@(Get|Post|Put|Delete|Patch)Mapping\s*(?:\(\s*(?:value\s*=\s*|path\s*=\s*)?"([^"]*)")?/);
+        const base = (src.match(/@RequestMapping\s*\(\s*(?:value\s*=\s*|path\s*=\s*)?"([^"]*)"/) || [])[1] || "";
+        if (mm && g.endpointsOf.has(x.name)) g.endpointsOf.set(x.name, [`${mm[1].toUpperCase()} ${(base + "/" + (mm[2] || "")).replace(/\/+/g, "/").replace(/(.)\/$/, "$1")}`]);
+        const rs = raw.match(/@ResponseStatus\s*\(\s*(?:value\s*=\s*|code\s*=\s*)?HttpStatus\.(\w+)/);
+        if (rs) x.status = { CREATED: "isCreated", NO_CONTENT: "isNoContent", ACCEPTED: "isAccepted", OK: "isOk" }[rs[1]] || "is2xxSuccessful";
+        const ps = raw.match(/\(([\s\S]*)\)\s*(throws[^{]*)?\{?\s*$/);
+        if (ps) {
+          x.throws = ps[2] || "";
+          for (const p of x.params) p.annos = (ps[1].match(new RegExp(`((?:@\\w+(?:\\([^)]*\\))?\\s+)*)(?:final\\s+)?[\\w.<>,\\s\\[\\]?]+\\s+${p.name}\\b`)) || ["", ""])[1].match(/@(\w+)/g)?.map((a) => a.slice(1)) || [];
+        }
+      }
+      const tables = /* @__PURE__ */ new Set();
+      const own = (from2) => from2 === c.id || from2.startsWith(`${c.id}#`) || from2.startsWith(`${c.id}.`);
+      for (const [from2, to2] of g.edges) if (own(from2) && to2.startsWith("table:")) tables.add(to2.slice(6));
+      if (c.role === "repository") {
+        for (const [from2, to2, kind] of g.edges) if (from2 === c.id && kind === "repository") {
+          const ent = g.classes.find((k) => k.id === to2);
+          if (ent?.table) tables.add(ent.table);
+        }
+      }
+      const fnCalls = /* @__PURE__ */ new Set();
+      for (const [from2, to2] of g.edges) if (own(from2) && to2.startsWith("pgfn:")) fnCalls.add(to2.slice(5));
+      const mod = moduleOf(root, c.file);
+      const s = setup(root, mod, g.app);
+      let ddl = null, db = null;
+      if ((st === "jpa" || st === "jdbc" || tables.size) && env) {
+        const pg = require_pg();
+        const cats = pg.loadAll(env);
+        const { namesOf, resolve: resolve2 } = require_pgindex();
+        const has = (cat2) => [...tables].some((t) => resolve2(namesOf(cat2).rel, namesOf(cat2).relBy, t).keys.length) || [...fnCalls].some((f) => resolve2(namesOf(cat2).fn, namesOf(cat2).fnBy, f).keys.length);
+        const cat = dbName ? cats.find((x) => x.db === dbName) : cats.find(has);
+        if (cat) {
+          const resource = `dt-schema/${cat.db}.sql`;
+          const rel = `${mod.dir === "." ? "" : mod.dir + "/"}src/test/resources/${resource}`;
+          const D = require_ddl();
+          const prev = fs3.existsSync(path3.join(root, rel)) ? D.requested(fs3.readFileSync(path3.join(root, rel), "utf8")) : null;
+          const want = { tables: [...tables].filter((t) => resolve2(namesOf(cat).rel, namesOf(cat).relBy, t).keys.length), functions: [...fnCalls].filter((f) => resolve2(namesOf(cat).fn, namesOf(cat).fnBy, f).keys.length), views: [] };
+          if (allFunctions !== false) {
+            const schemas = new Set([...want.tables.flatMap((t) => resolve2(namesOf(cat).rel, namesOf(cat).relBy, t).keys), ...want.functions.flatMap((f) => resolve2(namesOf(cat).fn, namesOf(cat).fnBy, f).keys)].map((k) => k.split(".")[0].toLowerCase()));
+            want.functions = [.../* @__PURE__ */ new Set([...want.functions, ...(cat.functions || []).filter((f) => schemas.has(f.schema.toLowerCase()) && f.kind !== "aggregate" && f.kind !== "window").map((f) => `${f.schema}.${f.name}`)])];
+          }
+          if (prev) for (const k of ["tables", "functions", "views"]) want[k] = [.../* @__PURE__ */ new Set([...prev[k], ...want[k]])];
+          const snap = D.snapshot(env, cat.db, want);
+          if (writeDdl) W.write(id, rel, { content: snap.sql });
+          ddl = { db: cat.db, env, resource, path: rel, written: writeDdl, counts: snap.counts, tables: snap.tables, functions: snap.functions };
+          db = { inserts: inserts(cat, snap.tables.filter((t) => [...tables].some((x) => t === x || t.endsWith(`.${x}`)))) };
+        } else ddl = { note: `no synced database in ${env} has ${[...tables].join(", ")}: catalog_sync what=pg, then pass db=` };
+      } else if (st === "jpa" || st === "jdbc") ddl = { note: "pass env (and db) to get the DDL snapshot for this test" };
+      const testData = readTestData(root, g);
+      const stubs = /* @__PURE__ */ new Map();
+      if (testData) for (const x of methods) {
+        const out2 = [];
+        for (const e of g.edges) {
+          const [from2, to2, kind] = e;
+          if (from2 !== `${c.id}#${x.name}` || kind !== "calls") continue;
+          const [tid, mname] = to2.split("#");
+          const d = depByType.get(tid);
+          if (!d) continue;
+          const dc = g.classes.find((k) => k.id === tid);
+          const dm = dc?.methods.find((k) => k.name === mname);
+          const entityId = g.edges.find((r) => r[0] === tid && r[2] === "repository")?.[1];
+          const entity = entityId && g.classes.find((k) => k.id === entityId)?.name;
+          const body = srcLines.slice(Math.max(0, x.startLine - 1), x.endLine).join("\n");
+          const reads = readsOf(g, root, tid, mname, entityId);
+          const line = stubOf({ mock: d.name, method: mname, params: dm ? dm.params.map((p) => p.type) : null, arity: e[4] ?? (/^(findAll|count|flush)$/.test(mname) ? 0 : 1), ret: dm?.ret, entity, body, ...reads }, testData);
+          if (line) out2.push(line);
+        }
+        if (out2.length) stubs.set(x.name, [...new Set(out2)]);
+      }
+      const kt = /\.kt$/.test(c.file);
+      const fileImports = [...src.matchAll(/^\s*import\s+(static\s+)?([\w.*]+)\s*;?\s*$/gm)].map((x) => (x[1] ? "static " : "") + x[2]);
+      const ctx = { imports: new Set(fileImports.map((i) => i.split(".").pop())), samePkg: new Set(g.classes.filter((x) => x.id === `${c.id.slice(0, c.id.length - c.name.length)}${x.name}`).map((x) => x.name)), byName, fileImports, testData, stubs, concept: c.name.replace(/(Service|Controller|Resource|Listener|Handler|Dao|Repository|Impl)$/, "") };
+      const testDir = c.file.replace(/(^|\/)src\/main\/(java|kotlin)\//, `$1src/test/$2/`);
+      const testPath = testDir.replace(/\.(java|kt)$/, `Test.$1`);
+      const existing = fs3.existsSync(path3.join(root, testPath));
+      let skeleton = kt ? null : javaSkeleton({ c, g, s, st, methods, deps, ctx, calls, ddl, db });
+      const pkgOf = (x) => x.id.slice(0, x.id.length - x.name.length - 1);
+      if (skeleton && testData && /\bTestData\./.test(skeleton) && testData.pkg !== pkgOf(c)) skeleton = skeleton.replace(/^(package [^\n]+\n\n)/, `$1import ${testData.pkg ? testData.pkg + "." : ""}TestData;
+`);
+      const example = exampleTest(root, mod.dir, c.file);
+      const focus = member ? methods[0] : null;
+      const from = focus ? Math.max(1, focus.startLine - 2) : 1;
+      const to = focus ? focus.endLine + 1 : srcLines.length;
+      return {
+        workspace: id,
+        class: c.id,
+        file: c.file,
+        role: c.role,
+        kind: c.kind,
+        style: st,
+        testScope: "Isolated class test; dependencies may be mocked. This does not establish entry-to-exit integration.",
+        integrationPlan: require_integration_plan().plan({ workspace: id, meta: m, skeleton: "isolated-class" }),
+        source: (focus ? srcLines.slice(0, Math.min(srcLines.length, c.line + 1)).join("\n") + "\n    ...\n" : "") + srcLines.slice(from - 1, to).map((l, i) => `${String(from + i).padStart(4)}  ${l}`).join("\n"),
+        methods: methods.map((x) => ({ name: x.name, signature: `${x.ret ? x.ret + " " : ""}${x.name}(${x.params.map((p) => `${p.type} ${p.name}`).join(", ")})`, lines: `${x.startLine}-${x.endLine}`, calls: calls.get(x.name) || [], endpoint: g.endpointsOf.get(x.name)?.[0] })),
+        dependencies: depApi,
+        callees: callees(g, root, c, methods),
+        tables: [...tables],
+        functions: [...fnCalls],
+        setup: { ...s, module: mod.dir, buildFile: mod.buildFile },
+        ddl,
+        inserts: db?.inserts,
+        test: { path: testPath, exists: existing, class: `${c.id}Test` },
+        skeleton: skeleton || void 0,
+        example,
+        testData: testData ? { path: testData.path, factories: Object.fromEntries(testData.byType), ids: [...testData.ids], note: 'valid objects and ids for the arguments and stubs (used in the skeleton); TestData.with(x, "field", value) for variants' } : { note: "no TestData in this module: test_data generates valid objects for the service's bodies, events and rows (with env: from the database)" },
+        rules: rules(st, s, kt),
+        next: `Write the test with workspace_write path="${testPath}"${existing ? " (it exists: read it first and add to it, or use another name)" : ""}, then test_run tests=["${c.name}Test"]${ddl?.db ? ` env="${env}"` : ""}.`
+      };
+    }
+    function stubOf(call, td) {
+      const { mock, method, params, arity, entity, body } = call;
+      const any = (pt) => ({ long: "anyLong()", int: "anyInt()", boolean: "anyBoolean()", double: "anyDouble()", short: "anyShort()" })[pt] || "any()";
+      const args = params ? params.map(any).join(", ") : Array(arity ?? 1).fill("any()").join(", ");
+      const ret = call.ret || (entity ? { findById: `Optional<${entity}>`, getReferenceById: entity, getById: entity, findAll: `List<${entity}>`, save: "arg", saveAndFlush: "arg" }[method] : null);
+      if (!ret || ret === "void") return null;
+      const on = `${mock}.${method}(${args})`;
+      if (ret === "arg" || /^(save|saveAndFlush|merge)$/.test(method) && (params ? params.length : arity) === 1) return `when(${on}).thenAnswer(returnsFirstArg());`;
+      const inner = baseName(ret.replace(/^(Optional|List|Set|Collection)<\s*([\s\S]+)>$/, "$2"));
+      const tableIs = (a, b) => a === b || a.endsWith(`.${b}`) || b.endsWith(`.${a}`);
+      const dicts = (td.dicts || []).filter((d) => d.type === inner && (call.tables || []).some((t) => tableIs(d.table, t)));
+      if (dicts.length) {
+        const pick = (k) => dicts.find((d) => d.kind === k)?.factory;
+        const many = /^(List|Collection|Iterable|Set)</.test(ret);
+        const f2 = many ? call.active && pick("active") || pick("all") : pick("one");
+        if (f2) return `when(${on}).thenReturn(${many ? /^Set</.test(ret) ? `java.util.Set.copyOf(TestData.${f2}())` : `TestData.${f2}()` : /^Optional</.test(ret) ? `Optional.of(TestData.${f2}())` : `TestData.${f2}()`});`;
+      }
+      const f = td.byType.get(inner);
+      if (!f) return null;
+      const guard = body && new RegExp(`${mock}\\.${method}\\([^;]*?\\)\\s*\\.(isPresent|isEmpty)\\(`).test(body);
+      const v = /^Optional</.test(ret) ? guard ? "Optional.empty()" : `Optional.of(TestData.${f}())` : /^(List|Collection|Iterable)</.test(ret) ? `List.of(TestData.${f}())` : /^Set</.test(ret) ? `java.util.Set.of(TestData.${f}())` : `TestData.${f}()`;
+      return `when(${on}).thenReturn(${v});`;
+    }
+    function readsOf(g, root, typeId, method, entityId) {
+      const tables = g.edges.filter((e) => e[0] === `${typeId}#${method}` && String(e[1]).startsWith("table:")).map((e) => e[1].slice(6));
+      const ent = entityId && g.classes.find((k) => k.id === entityId);
+      if (ent?.table) tables.push(ent.table);
+      const dc = g.classes.find((k) => k.id === typeId);
+      const dm = dc?.methods.find((k) => k.name === method);
+      let body = "";
+      try {
+        if (dm) body = fs3.readFileSync(path3.join(root, dc.file), "utf8").split("\n").slice(Math.max(0, dm.startLine - 1), dm.endLine).join("\n");
+      } catch {
+      }
+      return { tables, active: /\bwhere\b[^"]*\b(is_)?(active|enabled)\b/i.test(body) || /Active(True)?\b/.test(method) };
+    }
+    function readTestData(root, g, preview) {
+      const tdc = preview ? { file: preview.path, id: preview.class, name: "TestData" } : g.classes.find((x) => x.test && x.name === "TestData");
+      if (!tdc) return null;
+      let text = "";
+      try {
+        text = preview?.source ?? fs3.readFileSync(path3.join(root, tdc.file), "utf8");
+      } catch {
+        return null;
+      }
+      const byType = /* @__PURE__ */ new Map();
+      for (const m of text.matchAll(/^\s{4}public static ([\w.]+) (\w+)\(\) \{/gm)) if (!byType.has(m[1].split(".").pop()) && !/^(String|void)$/.test(m[1])) byType.set(m[1].split(".").pop(), m[2]);
+      const ids = new Set([...text.matchAll(/public static final \w+ (\w+_ID) =/g)].map((m) => m[1]));
+      const dicts = [];
+      for (const m of text.matchAll(/^\s{4}\/\/ dictionary (\S+): (an active row|all rows|the active rows)[^\n]*\n\s{4}public static ([\w.<>]+) (\w+)\(\)/gm)) {
+        const type = m[3].replace(/^List<(.+)>$/, "$1").split(".").pop();
+        dicts.push({ table: m[1], kind: { "an active row": "one", "all rows": "all", "the active rows": "active" }[m[2]], type, factory: m[4] });
+      }
+      const messages = new Map([...text.matchAll(/^\s{4}\/\/ Kafka message (\S+) [^\n]*\n\s{4}public static String (\w+)\(\)/gm)].map((m) => [m[1], m[2]]));
+      return { path: tdc.file, pkg: tdc.id.slice(0, tdc.id.length - tdc.name.length - 1), byType, ids, dicts, messages, parsed: require_testdata().parsedNames(g.classes.filter((x) => !x.test).map((x) => {
+        try {
+          return fs3.readFileSync(path3.join(root, x.file), "utf8");
+        } catch {
+          return "";
+        }
+      })) };
+    }
+    function callees(g, root, c, methods, max = 6) {
+      const out2 = [], seen = /* @__PURE__ */ new Set();
+      const files = /* @__PURE__ */ new Map();
+      const lines = (file) => {
+        if (!files.has(file)) {
+          try {
+            files.set(file, fs3.readFileSync(path3.join(root, file), "utf8").split("\n"));
+          } catch {
+            files.set(file, []);
+          }
+        }
+        return files.get(file);
+      };
+      for (const m of methods) for (const [from, to, kind] of g.edges) {
+        if (from !== `${c.id}#${m.name}` || kind !== "calls" || seen.has(to) || out2.length >= max) continue;
+        seen.add(to);
+        const [cid, name] = to.split("#");
+        const k = g.classes.find((x) => x.id === cid);
+        const mm = k?.methods.find((x) => x.name === name && !x.abstract);
+        if (!mm || mm.endLine - mm.startLine > 40) continue;
+        out2.push({ method: `${k.name}#${name}`, file: `${k.file}:${mm.startLine}`, code: lines(k.file).slice(mm.startLine - 1, mm.endLine).join("\n") });
+      }
+      return out2;
+    }
+    function exampleTest(root, modDir, file) {
+      const testRoot = path3.join(root, modDir === "." ? "" : modDir, "src", "test");
+      const near = path3.join(root, path3.dirname(file).replace(/src\/main\//, "src/test/"));
+      const pick = (dir) => {
+        try {
+          return fs3.readdirSync(dir).filter((f2) => /Test\.(java|kt)$/.test(f2)).map((f2) => path3.join(dir, f2))[0];
+        } catch {
+          return null;
+        }
+      };
+      let f = pick(near);
+      if (!f) {
+        (function rec(d, depth) {
+          if (f || depth > 8) return;
+          let es;
+          try {
+            es = fs3.readdirSync(d, { withFileTypes: true });
+          } catch {
+            return;
+          }
+          for (const e of es) {
+            if (f) return;
+            if (e.isDirectory()) rec(path3.join(d, e.name), depth + 1);
+            else if (/Test\.(java|kt)$/.test(e.name)) f = path3.join(d, e.name);
+          }
+        })(testRoot, 0);
+      }
+      if (!f) return null;
+      const text = fs3.readFileSync(f, "utf8").split("\n").slice(0, 60).join("\n");
+      return { path: path3.relative(root, f).split(path3.sep).join("/"), head: text };
+    }
+    function rules(st, s, kt) {
+      const r = [
+        s.junit === 4 ? "JUnit 4 project: use org.junit.Test, @RunWith(MockitoJUnitRunner.class) / @RunWith(SpringRunner.class)." : "JUnit 5 (org.junit.jupiter.api.Test); test classes and methods package-private.",
+        "One behaviour per test; name it after the behaviour (createChargesTheFee, settleRejectsSettled).",
+        s.assertj ? "Assert with AssertJ assertThat(...); exceptions with assertThatThrownBy(...).isInstanceOf(...).hasMessageContaining(...)." : "Assert with org.junit.jupiter.api.Assertions."
+      ];
+      if (st === "mockito") r.push("MockitoExtension uses strict stubs: an unused when(...) fails the test; stub only what the method calls. Use any()/eq() matchers consistently in one call.", "Verify interactions that are the behaviour (verify(events).created(saved)); use ArgumentCaptor to check what was passed.", "Do not start Spring (@SpringBootTest) for unit tests.");
+      if (st === "webmvc") r.push(`@WebMvcTest starts only the web layer: every bean the controller needs must be a @${s.mockBean}.`, 'Check status, JSON (jsonPath("$.id").value(1)) and that the service got the right arguments.', s.mockBean === "MockitoBean" ? "Boot 3.4+: @MockBean is deprecated, use @MockitoBean." : "Boot < 3.4: @MockBean (org.springframework.boot.test.mock.mockito).");
+      if (st === "jpa" || st === "jdbc") r.push("Runs against the real schema (the DDL snapshot), not H2: native SQL, functions and constraints behave as in production.", "Insert the rows the test needs (parents first, see inserts); @DataJpaTest/@JdbcTest roll back after each test.", "With JPA, flush (entityManager.flush() / repo.saveAndFlush) before asserting on SQL results.");
+      if (kt) r.push("Kotlin: no skeleton is generated; follow the example test. With Mockito use `whenever` from mockito-kotlin if present, or MockK if the project uses it.");
+      return r;
+    }
+    function mapRequest(draft, bodyOf) {
+      const body = draft.handlerParams.find((x) => x.annos.RequestBody);
+      if (!body || !/^Map\s*</.test(body.type.replace(/^java\.util\./, ""))) return;
+      const fields = {}, choices = /* @__PURE__ */ new Set();
+      for (const node of draft.flow.chain) {
+        const text = bodyOf(node.method) || "";
+        if (node.method.endsWith("#supports")) {
+          const literal = text.match(/return\s+"([\w.-]+)"\.equals\(\w+\)\s*;/);
+          if (literal) choices.add(literal[1]);
+        }
+        for (const [, name, key] of text.matchAll(/\b(\w+)\.get\("([\w.-]+)"\)/g)) {
+          if (name !== body.name || key === "__proto__") continue;
+          fields[key] = /amount|quantity|count|price|id$/i.test(key) ? 1 : "sample";
+        }
+      }
+      const route = draft.handlerParams.filter((p) => p.annos.PathVariable);
+      if (route.length === 1 && choices.size === 1) {
+        const input = draft.inputs.find((x) => x.name === route[0].name);
+        if (input) input.expr = JSON.stringify([...choices][0]);
+      }
+      if (Object.keys(fields).length) {
+        const expr = JSON.stringify(JSON.stringify(fields));
+        draft.inputs.push({ name: body.name, type: body.type, expr });
+        draft.call = draft.call.replace('.content("{}")', ".content(__dtArg" + draft.inputs.length + "__)");
+        draft.inferredBody = fields;
+      }
+    }
+    function flowContext(id, target, draft) {
+      const m = W.checkId(id);
+      const keys = W.keys(id);
+      const F = require_flows();
+      const config = F.serviceConfig(m.path);
+      const G = require_impact().loadLegacy({ repos: keys });
+      const t = String(target).trim();
+      const normPath = (p) => p.replace(/\{[^}]*\}/g, "{}").replace(/\/+$/, "");
+      const all = F.flows(keys, { config, selected: draft?.entry });
+      let f = null;
+      const ep = t.match(/^(GET|POST|PUT|DELETE|PATCH|ANY)\s+(\S+)/i);
+      if (ep) {
+        const want = normPath(ep[2]).split("/");
+        f = all.find((x) => {
+          if (x.kind !== "http") return false;
+          const [v, p] = x.entry.split(" ");
+          const have = p.split("/");
+          return v === ep[1].toUpperCase() && have.length === want.length && have.every((seg, i) => seg === "{}" || want[i] === "{}" || seg === want[i]);
+        });
+      }
+      if (!f) f = all.find((x) => x.entry === t);
+      const [cls, meth] = t.split(/#|::/);
+      const classes = [...G.classes.values()].filter((c) => !c.test && (c.id === cls || c.name === cls || c.id.endsWith(`.${cls}`)));
+      if (!f && classes.length) {
+        const ids = classes.flatMap((c) => meth ? [`${c.id}#${meth}`] : c.methods.filter((x) => !x.ctor && !x.mods.includes("private")).map((x) => `${c.id}#${x.name}`));
+        f = all.find((x) => ids.includes(x.method)) || (ids[0] ? F.from(keys, ids[0], { config }) : null);
+      }
+      if (!f) return null;
+      const entryCls = G.classes.get(f.method.split("#")[0]);
+      const entryMethods = entryCls.methods.filter((x) => x.name === f.method.split("#")[1]);
+      if (entryMethods.length > 1) throw new Error(`Overloaded flow entry ${f.method} requires a signature-aware flow adapter`);
+      const entryMethod = entryMethods[0];
+      const g = W.index(id).graph_();
+      const app = g.classes.find((c) => c.role === "application") || g.classes.find((c) => !c.test);
+      const pkg = app ? app.id.slice(0, app.id.length - app.name.length - 1) : "";
+      const testFile = app ? app.file.replace(/(^|\/)src\/main\/(java|kotlin)\//, "$1src/test/$2/").replace(/[^/]+\.(java|kt)$/, `${entryCls.name}${cap(entryMethod.name)}FlowTest.java`) : `src/test/java/${entryCls.name}FlowTest.java`;
+      const s = setup(m.path, moduleOf(m.path, app ? app.file : entryCls.file), g.app);
+      const web = f.kind === "http";
+      const imports = /* @__PURE__ */ new Set(["org.junit.jupiter.api.Test", "org.springframework.beans.factory.annotation.Autowired", "org.springframework.context.annotation.Import"]);
+      const useType = (typeId) => {
+        if (typeId && !typeId.startsWith("ext:") && typeId.slice(0, typeId.lastIndexOf(".")) !== pkg && !/^java\.lang\.[A-Z]/.test(typeId)) imports.add(typeId);
+        if (typeId && typeId.startsWith("ext:") && !/^ext:java\.lang\./.test(typeId)) imports.add(typeId.slice(4).replace(/#.*$/, ""));
+      };
+      const beans = f.beans.map((b) => G.classes.get(b.id)).filter(Boolean);
+      for (const b of beans) useType(b.id);
+      for (const k of f.mocks) useType(k.typeId);
+      for (const a of [...entryMethod.params || []]) useType(a.typeId);
+      const mockAnno = s.mockBean === "MockitoBean" ? "org.springframework.test.context.bean.override.mockito.MockitoBean" : "org.springframework.boot.test.mock.mockito.MockBean";
+      imports.add(mockAnno);
+      const ann = [];
+      if (web) {
+        imports.add("org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest");
+        imports.add("org.springframework.test.web.servlet.MockMvc");
+        imports.add("org.springframework.http.MediaType");
+        ann.push(`@WebMvcTest(controllers = ${entryCls.name}.class)`);
+      } else {
+        imports.add("org.springframework.test.context.junit.jupiter.SpringJUnitConfig");
+        ann.push(`@SpringJUnitConfig`);
+      }
+      if (!web && (f.infra || []).includes("jackson")) {
+        imports.add("org.springframework.boot.autoconfigure.ImportAutoConfiguration");
+        imports.add("org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration");
+        ann.push("@ImportAutoConfiguration(JacksonAutoConfiguration.class)");
+      }
+      ann.push(`@Import({${beans.map((b) => `${b.name}.class`).join(", ")}})`);
+      const props = [...f.properties].sort((a, b) => a.key.localeCompare(b.key)).map((p) => `"${p.key}=${p.value ?? (p.hasDefault ? "" : "TODO")}"`).filter((x) => !x.endsWith('="'));
+      if (props.length) {
+        imports.add("org.springframework.test.context.TestPropertySource");
+        ann.push(`@TestPropertySource(properties = {${props.join(", ")}})`);
+      }
+      const chainIds = new Set(f.chain.map((c) => c.method));
+      const callsOn = (mock) => {
+        const ids = [mock.typeId].filter(Boolean);
+        const out2 = [];
+        for (const cm of chainIds) for (const e of G.fwd.get(cm) || []) if (e.kind === "calls" && ids.some((i) => e.to === `${i}#${e.to.split("#")[1]}` && e.to.startsWith(`${i}#`))) out2.push({ method: e.to.split("#")[1], arity: e.arity, from: cm.split(".").pop(), fromId: cm });
+        return out2.filter((x, i) => out2.findIndex((y) => y.method === x.method && y.arity === x.arity) === i);
+      };
+      const fields = [web ? "@Autowired\nMockMvc mvc;" : `@Autowired
+${entryCls.name} entry;`];
+      const given = [], then = [];
+      const td = readTestData(m.path, g, draft?.preview);
+      const sourceOf = (cid) => {
+        const c = G.classes.get(cid);
+        if (!c) return null;
+        try {
+          return fs3.readFileSync(path3.join(c.repo && c.repo !== "work/" + id ? require_codeindex().load(c.repo).root : m.path, c.file), "utf8");
+        } catch {
+          return null;
+        }
+      };
+      const bodyOf = (mid) => {
+        const [cid, mn] = mid.split("#");
+        const c = G.classes.get(cid), text = sourceOf(cid), mt = c?.methods.find((x) => x.name === mn);
+        return text && mt ? text.split("\n").slice(Math.max(0, mt.startLine - 1), mt.endLine).join("\n") : null;
+      };
+      const handlerParams = (() => {
+        const body = bodyOf(f.method);
+        if (!body) return [];
+        const TD = require_testdata();
+        const text = TD.noComments(body);
+        const at = text.search(new RegExp(`\\b${entryMethod.name}\\s*\\(`));
+        if (at < 0) return [];
+        const open = text.indexOf("(", at);
+        let d = 0, e = open;
+        for (; e < text.length; e++) {
+          if (text[e] === "(") d++;
+          else if (text[e] === ")" && --d === 0) break;
+        }
+        return TD.splitTop(text.slice(open + 1, e)).map(TD.declaration).filter(Boolean);
+      })();
+      const tdCtx = td && { imports: /* @__PURE__ */ new Set(), samePkg: /* @__PURE__ */ new Set(), byName: /* @__PURE__ */ new Map(), fileImports: [], testData: td, concept: entryCls.name.replace(/(Controller|Resource|Listener|Handler|Consumer|Job)$/, ""), topic: f.kind === "kafka" ? f.entry.replace(/^kafka\s+/, "") : null };
+      const topics = f.out.produces.map((p) => p.topic);
+      for (const k of f.mocks) {
+        fields.push(`@${s.mockBean}
+${k.type} ${k.name};`);
+        for (const c of callsOn(k)) {
+          const args = Array.from({ length: c.arity ?? 1 }, () => "any()");
+          if (/KafkaTemplate|StreamBridge/.test(k.type) && topics.length === 1 && args.length) args[0] = `eq("${topics[0]}")`;
+          const dc = G.classes.get(k.typeId);
+          const ret = dc?.methods.find((x) => x.name === c.method)?.ret;
+          const entityId = (G.fwd.get(k.typeId) || []).find((e) => e.kind === "repository")?.to;
+          const stub = td && stubOf({ mock: k.name, method: c.method, params: dc?.methods.find((x) => x.name === c.method)?.params.map((p) => p.type) || null, arity: c.arity, ret, entity: entityId && G.classes.get(entityId)?.name, body: bodyOf(c.fromId), ...readsOf(g, m.path, k.typeId, c.method, entityId) }, td);
+          if (stub) given.push(`${stub}  // used by ${c.from}`);
+          else if (ret && ret !== "void") given.push(`// when(${k.name}.${c.method}(${args.join(", ")})).thenReturn(...);  // ${ret}, used by ${c.from}`);
+          else if (!dc && /^(find|get|load|query|exchange|retrieve|postFor|getFor|select)/.test(c.method)) given.push(`// when(${k.name}.${c.method}(${args.join(", ")})).thenReturn(...);  // used by ${c.from}`);
+          then.push(`// verify(${k.name}).${c.method}(${args.join(", ")});  // ${k.why}, from ${c.from}`);
+        }
+      }
+      const inputs = [];
+      const input = (param, expr) => {
+        if (param && draft) {
+          inputs.push({ name: param.name, type: param.type, expr });
+          return "__dtArg" + inputs.length + "__";
+        }
+        return expr;
+      };
+      const call = web ? (() => {
+        const [verb, p] = f.entry.split(" ");
+        let i = 0;
+        const path4 = p.replace(/\{\}/g, () => `{p${++i}}`);
+        const pathParams = handlerParams.filter((x) => x.annos.PathVariable);
+        const vars = Array.from({ length: i }, (_, n) => input(pathParams[n], td && pathParams[n] ? argFor(pathParams[n].type, tdCtx, pathParams[n].name) : '"1"'));
+        const bodyParam = handlerParams.find((x) => x.annos.RequestBody);
+        const bodyFactory = td && bodyParam && td.byType.get(baseName(bodyParam.type));
+        const query = draft ? handlerParams.filter((x) => x.annos.RequestParam || x.annos.RequestHeader).map((x) => {
+          const header = x.annos.RequestHeader, a = header || x.annos.RequestParam;
+          const v = input(x, argFor(x.type, tdCtx || { imports: /* @__PURE__ */ new Set(), samePkg: /* @__PURE__ */ new Set(), byName: /* @__PURE__ */ new Map(), fileImports: [] }, x.name));
+          return "\n            ." + (header ? "header" : "param") + "(" + JSON.stringify(a.name || a.value || x.name) + ", String.valueOf(" + v + "))";
+        }).join("") : "";
+        const body = /POST|PUT|PATCH/.test(verb) ? `
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(${bodyFactory ? `TestData.json(${input(bodyParam, "TestData." + bodyFactory + "()")})` : '"{}"'})` : "";
+        return `mvc.perform(${{ GET: "get", POST: "post", PUT: "put", DELETE: "delete", PATCH: "patch" }[verb] || "get"}("${path4}"${vars.length ? ", " + vars.join(", ") : ""})${query}${body})
+        .andExpect(status().is2xxSuccessful());`;
+      })() : `entry.${entryMethod.name}(${entryMethod.params.map((p) => input(p, argFor(p.type, tdCtx || { imports: /* @__PURE__ */ new Set(), samePkg: /* @__PURE__ */ new Set(), byName: new Map([...G.classes.values()].map((c) => [c.name, c])), fileImports: [] }, p.name))).join(", ")});`;
+      if (draft) {
+        Object.assign(draft, { call, inputs, handlerParams, flow: f, entryMethod, web, then, given, td });
+        if (web) mapRequest(draft, bodyOf);
+      }
+      if (given.some((x) => x.includes("Optional."))) imports.add("java.util.Optional");
+      if (given.some((x) => /\bList\.of\(/.test(x))) imports.add("java.util.List");
+      if (td && td.pkg !== pkg && /TestData\./.test(`${given.join("\n")}${call}${inputs.map((x) => x.expr).join(" ")}`)) imports.add(`${td.pkg ? td.pkg + "." : ""}TestData`);
+      const statics = [...given.some((x) => x.includes("returnsFirstArg")) ? ["import static org.mockito.AdditionalAnswers.returnsFirstArg;"] : [], "import static org.mockito.ArgumentMatchers.any;", "import static org.mockito.ArgumentMatchers.eq;", "import static org.mockito.Mockito.*;", ...s.assertj ? ["import static org.assertj.core.api.Assertions.assertThat;"] : [], ...web ? ["import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;", "import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;"] : []];
+      const outLines = [
+        ...f.out.produces.map((p) => `topic ${p.topic}${p.raw ? ` (${p.raw})` : ""} from ${p.from}`),
+        ...f.out.http.map((h) => `HTTP ${h.call} via ${h.via}`),
+        ...f.out.external.filter((x) => x.kind !== "kafka").map((x) => `${x.kind} ${x.type}.${x.call} from ${x.from}`),
+        ...f.out.tables.map((x) => `table ${x.table} (${x.access}${x.via.length ? ` via ${x.via.join(", ")}` : ""})`),
+        ...f.out.functions.map((x) => `db function ${x.function}`)
+      ];
+      const skeleton = [
+        pkg ? `package ${pkg};
+` : "",
+        [...imports].sort().map((i) => `import ${i};`).join("\n"),
+        "",
+        statics.sort().join("\n"),
+        "",
+        `// Flow test of ${f.entry}: ${[...new Set(f.chain.map((c) => c.method.split("#")[0].split(".").pop()))].join(" -> ")}.`,
+        `// Real beans: ${beans.map((b) => b.name).join(", ")}. Mocked at the edge: ${f.mocks.map((k) => k.name).join(", ") || "nothing"}.`,
+        ...outLines.length ? [`// What leaves the service: ${outLines.join("; ")}.`] : [],
+        ...ann,
+        `class ${path3.basename(testFile, ".java")} {`,
+        indent(fields.join("\n\n"), 4),
+        "",
+        draft ? "    __DT_CASES__" : indent(["@Test", `void ${entryMethod.name}Flow() throws Exception {`, ...given.length ? ["    // given", ...given.map((x) => "    " + x)] : [], `    ${call}`, "    // then: what leaves the service", ...then.map((x) => "    " + x), "}"].join("\n"), 4),
+        "}",
+        ""
+      ].join("\n").replace(/\n{3,}/g, "\n\n");
+      return {
+        workspace: id,
+        style: "flow",
+        entry: f.entry,
+        kind: f.kind,
+        handler: f.method,
+        integrationPlan: require_integration_plan().plan({ workspace: id, entry: f.entry, flow: f, meta: m }),
+        flow: { chain: f.chain.map((c) => `${c.method.split(".").slice(-1)[0]}${c.repo ? ` [${c.repo}]` : ""}${c.at ? ` ${c.at}` : ""}`), out: f.out, beans: f.beans, mocks: f.mocks, properties: f.properties },
+        libraries: (m.libs || []).map((l) => ({ artifactId: l.artifactId, repo: l.repo, module: l.module, error: l.error })),
+        setup: s,
+        test: { path: testFile, exists: fs3.existsSync(path3.join(m.path, testFile)), class: `${pkg ? pkg + "." : ""}${path3.basename(testFile, ".java")}` },
+        sources: [...new Set(f.chain.map((c) => c.method.split("#")[0]))].slice(0, 8).map((cid) => {
+          const c = G.classes.get(cid);
+          return { class: cid, repo: c.repo, file: c.file };
+        }),
+        skeleton,
+        rules: [
+          ...f.out.possibleAdvice?.length ? ["Possible Spring advice found. The generated slice does not establish proxy activation. Trace the target with change_investigate, then exercise the configured proxy, exception path and self-invocation. Assert each external effect independently."] : [],
+          "Outside-in flow test: the beans on the chain are real (also the library ones), everything at its edge is a mock. Keep @Import to the chain; a missing bean fails the context with the bean it lacks: mock it or import it.",
+          "Stub what the flow reads from its mocks (when ... thenReturn), then check what leaves the service: verify the topic sends, HTTP calls and writes (ArgumentCaptor for the payload).",
+          'The verify/when hints use any() for every argument: where the method is overloaded (JdbcTemplate.update, RestTemplate.postForObject with String or URI) use typed matchers (anyString(), any(Map.class), eq("...")) so the right overload is checked.',
+          "Mocks of framework beans (KafkaTemplate, RestTemplate) may see calls while the context starts (lifecycle, metrics): verify the calls that matter (never().send(...)) rather than verifyNoInteractions on them.",
+          "Give the request what the handler needs to be chosen (path variables, body fields): read the entry and the handler before writing it.",
+          web ? `@WebMvcTest(controllers = X) only scans controllers of the application; a library controller must also be in @Import. Its other controllers are not loaded.` : "Call the entry method directly (listener, job), as the framework would.",
+          `@${s.mockBean} for every mock (${s.mockBean === "MockitoBean" ? "Boot 3.4+" : "Boot < 3.4"}); generic types (KafkaTemplate<String, String>) as the bean declares them.`,
+          "This skeleton doubles database/client/broker boundaries. For actual SQL, wire or delivery claims follow integrationPlan and run the appropriate isolated integration fixture; never label mocked interactions as that proof.",
+          "Read the chain's sources (code_read / workspace_read; library files are in the libraries' indexes) before writing assertions."
+        ],
+        next: `Write it with workspace_write path="${testFile}", then test_run tests=["${path3.basename(testFile, ".java")}"]. The libraries must be resolvable by the build (your Maven/Gradle repository).`
+      };
+    }
+    var cap = (x) => x[0].toUpperCase() + x.slice(1);
+    module2.exports = { context: context2, flowContext, setup, moduleOf, argFor, inserts };
   }
 });
 
@@ -81599,812 +82460,385 @@ ${rowsJava(model.activeRows(d))});`, "    }"].join("\n"));
   }
 });
 
-// lib/testgen.js
-var require_testgen = __commonJS({
-  "lib/testgen.js"(exports2, module2) {
-    var fs3 = require("fs");
-    var path3 = require("path");
+// lib/test-suggestions.js
+var require_test_suggestions = __commonJS({
+  "lib/test-suggestions.js"(exports2, module2) {
+    var fs3 = require("node:fs");
+    var path3 = require("node:path");
     var W = require_workspace();
-    var findClass = (g, t) => {
-      const [cls] = String(t).split(/#|::/);
-      const all = g.classes.filter((c) => c.id === cls || c.id.endsWith(`.${cls}`) || c.name === cls || c.file === cls || c.file.endsWith(`/${cls}`));
-      return all.filter((c) => !c.test).concat(all.filter((c) => c.test));
-    };
-    function style(c, g, deps) {
-      if (c.role === "controller") return "webmvc";
-      if (c.role === "repository" && c.kind === "interface") return "jpa";
-      if (deps.some((d) => /^(JdbcTemplate|NamedParameterJdbcTemplate|JdbcClient|DataSource|EntityManager)$/.test(baseName(d.type)))) return "jdbc";
-      if (deps.length) return "mockito";
-      return "unit";
-    }
-    var baseName = (t) => String(t || "").replace(/<[\s\S]*$/, "").split(".").pop().trim();
-    function moduleOf(root, file) {
-      let dir = path3.dirname(path3.join(root, file));
-      while (dir.startsWith(root)) {
-        for (const f of ["pom.xml", "build.gradle.kts", "build.gradle"]) if (fs3.existsSync(path3.join(dir, f))) return { dir: path3.relative(root, dir).split(path3.sep).join("/") || ".", buildFile: f, text: fs3.readFileSync(path3.join(dir, f), "utf8") };
-        if (dir === root) break;
-        dir = path3.dirname(dir);
-      }
-      return { dir: ".", buildFile: null, text: "" };
-    }
-    function setup(root, mod, app) {
-      const all = [mod.text, fs3.existsSync(path3.join(root, "pom.xml")) ? fs3.readFileSync(path3.join(root, "pom.xml"), "utf8") : "", ...["build.gradle", "build.gradle.kts"].filter((f) => fs3.existsSync(path3.join(root, f))).map((f) => fs3.readFileSync(path3.join(root, f), "utf8"))].join("\n");
-      const boot = app?.springBoot || (all.match(/spring-boot-starter-parent<\/artifactId>\s*<version>([^<]+)/) || all.match(/org\.springframework\.boot['"]?\s*\)?\s*version\s*['"]([^'"]+)/) || [])[1] || null;
-      const [maj, min] = String(boot || "0.0").split(".").map(Number);
-      const has = (re2) => re2.test(all);
-      return {
-        springBoot: boot,
-        starterTest: has(/spring-boot-starter-test/),
-        junit: has(/junit:junit|junit<\/artifactId>\s*<version>4/) && !has(/junit-jupiter|spring-boot-starter-test/) ? 4 : 5,
-        mockito: has(/mockito|spring-boot-starter-test/),
-        assertj: has(/assertj|spring-boot-starter-test/),
-        testcontainers: has(/testcontainers/),
-        mockk: has(/mockk/),
-        mockBean: maj > 3 || maj === 3 && min >= 4 ? "MockitoBean" : "MockBean",
-        buildTool: mod.buildFile ? mod.buildFile === "pom.xml" ? "maven" : "gradle" : null
-      };
-    }
-    function argFor(type, ctx, name) {
-      const t = String(type).trim();
-      const b = baseName(t);
-      const td = ctx.testData;
-      if (td) {
-        const concept = name && (/^id$/i.test(name) ? ctx.concept : (String(name).match(/^(\w+?)Id$/) || [])[1]);
-        const id = concept && `${concept.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toUpperCase()}_ID`;
-        if (id && td.ids.has(id) && /^(long|Long)$/.test(b)) return `TestData.${id}`;
-        if (id && td.ids.has(id) && b === "String" && td.parsed.has(name)) return `String.valueOf(TestData.${id})`;
-        if (td.byType.has(b)) return `TestData.${td.byType.get(b)}()`;
-        if (b === "String" && ctx.topic && td.messages?.has(ctx.topic)) return `TestData.${td.messages.get(ctx.topic)}()`;
-      }
-      const imported = (n) => ctx.imports.has(n) || ctx.samePkg.has(n);
-      const fq = (pkg, n) => imported(n) ? n : `${pkg}.${n}`;
-      const P = { long: "1L", Long: "1L", int: "1", Integer: "1", short: "(short) 1", Short: "(short) 1", byte: "(byte) 1", double: "1.0", Double: "1.0", float: "1.0f", Float: "1.0f", boolean: "false", Boolean: "false", char: "'a'", String: '"test"', Object: "new Object()", CharSequence: '"test"' };
-      if (/\[\]$/.test(t)) return `new ${t.replace(/\[\]$/, "[0]")}`;
-      if (P[b] && !t.includes("<")) return P[b];
-      const J = {
-        BigDecimal: () => `new ${fq("java.math", "BigDecimal")}("10.00")`,
-        BigInteger: () => `${fq("java.math", "BigInteger")}.ONE`,
-        UUID: () => `${fq("java.util", "UUID")}.randomUUID()`,
-        List: () => `${fq("java.util", "List")}.of()`,
-        Set: () => `${fq("java.util", "Set")}.of()`,
-        Collection: () => `${fq("java.util", "List")}.of()`,
-        Map: () => `${fq("java.util", "Map")}.of()`,
-        Optional: () => `${fq("java.util", "Optional")}.empty()`,
-        LocalDate: () => `${fq("java.time", "LocalDate")}.of(2026, 1, 15)`,
-        LocalDateTime: () => `${fq("java.time", "LocalDateTime")}.of(2026, 1, 15, 10, 0)`,
-        Instant: () => `${fq("java.time", "Instant")}.parse("2026-01-15T10:00:00Z")`,
-        OffsetDateTime: () => `${fq("java.time", "OffsetDateTime")}.parse("2026-01-15T10:00:00Z")`,
-        ZonedDateTime: () => `${fq("java.time", "ZonedDateTime")}.parse("2026-01-15T10:00:00Z")`,
-        Duration: () => `${fq("java.time", "Duration")}.ofSeconds(1)`
-      };
-      if (J[b]) return J[b]();
-      const c = ctx.byName.get(b);
-      if (c) {
-        if (c.kind === "enum") return `${b}.values()[0]`;
-        if (c.kind === "interface") return `mock(${b}.class)`;
-        if (c.kind === "record" && c.ctor.length) return `new ${b}(${c.ctor.map((p) => argFor(p.type, ctx)).join(", ")})`;
-        const ctors = c.methods.filter((m) => m.ctor && !m.mods.includes("private") && !m.mods.includes("protected"));
-        const easiest = ctors.sort((x, y) => x.params.length - y.params.length)[0];
-        if (easiest) return `new ${b}(${easiest.params.map((p) => argFor(p.type, ctx)).join(", ")})`;
-        if (!c.methods.some((m) => m.ctor)) return `new ${b}()`;
-      }
-      return "null";
-    }
-    var BOUNDS = { BigDecimal: ["0.00", "0.01", "1.00", "12.345", "-1.00"], int: ["0", "1", "-1", "2147483647"], Integer: ["0", "1", "-1"], long: ["0", "1", "-1"], Long: ["0", "1", "-1"], String: ["''", "' '", "x"], boolean: ["true", "false"], Boolean: ["true", "false"], double: ["0.0", "0.1", "-1.0"] };
-    var indent = (s, n) => s.split("\n").map((l) => l ? " ".repeat(n) + l : l).join("\n");
-    var STATIC = /* @__PURE__ */ new Set(["get", "post", "put", "delete", "patch", "status", "content", "jsonPath", "when", "verify", "mock", "spy", "reset", "times", "never", "any", "eq", "assertThat", "request", "header"]);
-    var testName = (m, i, all, suffix = "") => {
-      let n = m.name + suffix;
-      if (STATIC.has(n)) n += "Test";
-      return all.filter((x) => x.name === m.name).length > 1 ? `${n}${i}` : n;
-    };
-    function javaSkeleton({ c, g, s, st, methods, deps, ctx, calls, ddl, db }) {
-      const imports = new Set(ctx.fileImports.filter((i) => !/^static /.test(i)).map((i) => `import ${i};`));
-      const add = (...xs) => xs.forEach((x) => imports.add(`import ${x};`));
-      const statics = /* @__PURE__ */ new Set();
-      const lines = [];
-      const name = `${c.name}Test`;
-      const fields = [];
-      const ann = [];
-      const mockBean = s.mockBean === "MockitoBean" ? "org.springframework.test.context.bean.override.mockito.MockitoBean" : "org.springframework.boot.test.mock.mockito.MockBean";
-      add("org.junit.jupiter.api.Test");
-      if (s.assertj) statics.add("import static org.assertj.core.api.Assertions.assertThat;");
-      statics.add("import static org.mockito.ArgumentMatchers.any;");
-      statics.add("import static org.mockito.Mockito.*;");
-      if (st === "mockito") {
-        if ([...ctx.stubs?.values() || []].flat().some((x) => x.includes("returnsFirstArg"))) statics.add("import static org.mockito.AdditionalAnswers.returnsFirstArg;");
-        if ([...ctx.stubs?.values() || []].flat().some((x) => x.includes("Optional."))) add("java.util.Optional");
-        if ([...ctx.stubs?.values() || []].flat().some((x) => x.includes("List.of("))) add("java.util.List");
-        add("org.junit.jupiter.api.extension.ExtendWith", "org.mockito.InjectMocks", "org.mockito.Mock", "org.mockito.junit.jupiter.MockitoExtension");
-        ann.push("@ExtendWith(MockitoExtension.class)");
-        for (const d of deps) {
-          if (/^(String|int|long|Integer|Long|boolean|Boolean)$/.test(baseName(d.type))) continue;
-          fields.push(`@Mock
-${d.type} ${d.name};`);
-        }
-        fields.push(`@InjectMocks
-${c.name} subject;`);
-      } else if (st === "webmvc") {
-        add("org.springframework.beans.factory.annotation.Autowired", "org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest", "org.springframework.test.web.servlet.MockMvc", "org.springframework.http.MediaType", mockBean);
-        statics.add("import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;");
-        statics.add("import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;");
-        ann.push(`@WebMvcTest(${c.name}.class)`);
-        fields.push("@Autowired\nMockMvc mvc;");
-        for (const d of deps) fields.push(`@${s.mockBean}
-${d.type} ${d.name};`);
-      } else if (st === "jpa" || st === "jdbc") {
-        add("org.springframework.beans.factory.annotation.Autowired", "org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase", "org.springframework.jdbc.core.JdbcTemplate");
-        if (st === "jpa") {
-          add("org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest");
-          ann.push("@DataJpaTest");
-        } else {
-          add("org.springframework.boot.test.autoconfigure.jdbc.JdbcTest", "org.springframework.context.annotation.Import");
-          ann.push("@JdbcTest", `@Import(${c.name}.class)`);
-        }
-        ann.push("@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)");
-        if (s.testcontainers && ddl) {
-          add("org.testcontainers.containers.PostgreSQLContainer", "org.testcontainers.junit.jupiter.Container", "org.testcontainers.junit.jupiter.Testcontainers", "org.springframework.test.context.DynamicPropertyRegistry", "org.springframework.test.context.DynamicPropertySource");
-          ann.push("@Testcontainers");
-          fields.push(`@Container
-static PostgreSQLContainer<?> pg = new PostgreSQLContainer<>("postgres:16-alpine").withInitScript("${ddl.resource}");`);
-          fields.push('@DynamicPropertySource\nstatic void db(DynamicPropertyRegistry r) {\n    r.add("spring.datasource.url", pg::getJdbcUrl);\n    r.add("spring.datasource.username", pg::getUsername);\n    r.add("spring.datasource.password", pg::getPassword);\n}');
-        }
-        fields.push(`@Autowired
-${c.name} subject;`, "@Autowired\nJdbcTemplate jdbc;");
-      } else {
-        fields.push(`${c.name} subject = ${argFor(c.name, ctx).replace(/^null$/, `new ${c.name}()`)};`);
-      }
-      const body = [];
-      methods.forEach((m, i) => {
-        const topic = (g.edges.find((e) => e[0] === `${c.id}#${m.name}` && e[2] === "consumes") || [])[1]?.replace(/^topic:/, "");
-        const call = `subject.${m.name}(${m.params.map((p) => argFor(p.type, { ...ctx, topic }, p.name)).join(", ")})`;
-        const ret = m.ret && m.ret !== "void";
-        const hint = (calls.get(m.name) || []).map((x) => `//   ${x}`).join("\n");
-        const throwsChecked = /throws\s/.test(m.throws || "");
-        const t = [];
-        t.push("@Test");
-        if (st === "webmvc") {
-          const ep = (g.endpointsOf.get(m.name) || [])[0];
-          if (!ep) return;
-          const [verb, p] = ep.split(" ");
-          const args = (p.match(/\{[^}]*\}/g) || []).map(() => "1");
-          const builder = { GET: "get", POST: "post", PUT: "put", DELETE: "delete", PATCH: "patch" }[verb] || "get";
-          const bodyParam = m.params.find((x) => x.annos?.includes("RequestBody")) || (/(POST|PUT|PATCH)/.test(verb) ? m.params.find((x) => !/^(Long|long|String|Integer|int|UUID)$/.test(baseName(x.type))) : null);
-          const expect = m.annos.includes("ResponseStatus") ? m.status || "isCreated" : "isOk";
-          t.push(`void ${testName(m, i, methods, `Returns${expect.replace(/^is/, "")}`)}() throws Exception {`);
-          t.push(`    // given${hint ? ": the controller calls\n" + indent(hint, 4) : ""}`);
-          t.push(`    mvc.perform(${builder}("${p.replace(/\{[^}]*\}/g, "{id}")}"${args.length ? ", " + args.join(", ") : ""})${bodyParam ? '\n            .contentType(MediaType.APPLICATION_JSON)\n            .content("{}")' : ""})`);
-          t.push(`        .andExpect(status().${expect}());`);
-          t.push("    // then: verify(...) the service call, check the JSON with jsonPath(...)");
-          t.push("}");
-        } else {
-          t.push(`void ${testName(m, i, methods)}()${throwsChecked ? " throws Exception" : ""} {`);
-          if (st === "jpa" || st === "jdbc") {
-            t.push(`    // given: rows the query needs (the test runs in a transaction that is rolled back)`);
-            for (const ins of (db?.inserts || []).slice(0, 4)) t.push(`    // jdbc.update(${JSON.stringify(ins.sql)}${ins.args.length ? ", " + ins.args.join(", ") : ""});`);
-          } else t.push(`    // given${hint ? `: ${m.name} calls
-${indent(hint, 4)}` : ""}`);
-          for (const stub of st === "mockito" && ctx.stubs?.get(m.name) || []) t.push(`    ${stub}`);
-          t.push(`    ${ret ? `var result = ${call};` : `${call};`}`);
-          if (st === "mockito") t.push("    // then: assertThat(result)... and verify(...) the calls that matter");
-          else if (ret && s.assertj) t.push("    // then", "    assertThat(result).isNotNull();");
-          else t.push("    // then");
-          t.push("}");
-        }
-        body.push(indent(t.join("\n"), 4));
-        const simple = m.params.length && m.params.every((p) => BOUNDS[baseName(p.type)]);
-        if ((st === "unit" || st === "mockito" && !(calls.get(m.name) || []).length) && simple && m.ret && m.ret !== "void") {
-          const rows = BOUNDS[baseName(m.params[0].type)].map((v) => `"${[v, ...m.params.slice(1).map((p) => BOUNDS[baseName(p.type)][1])].join(", ")}, ?"`);
-          const conv = (p) => baseName(p.type) === "BigDecimal" ? `new BigDecimal(${p.name})` : p.name;
-          const typ = (p) => baseName(p.type) === "BigDecimal" ? "String" : p.type;
-          body.push(indent([
-            `// Boundaries of ${m.name} in one test (needs junit-jupiter-params, in spring-boot-starter-test): fill in the expected values`,
-            "// @ParameterizedTest",
-            `// @CsvSource({ ${rows.join(", ")} })`,
-            `// void ${m.name}Cases(${[...m.params.map((p) => `${typ(p)} ${p.name}`), `String expected`].join(", ")}) {`,
-            `//     assertThat(subject.${m.name}(${m.params.map(conv).join(", ")})${baseName(m.ret) === "BigDecimal" ? ".toPlainString()" : ""}).isEqualTo(${/^(int|long|Integer|Long)$/.test(baseName(m.ret)) ? "Long.parseLong(expected)" : baseName(m.ret) === "boolean" || baseName(m.ret) === "Boolean" ? "Boolean.parseBoolean(expected)" : "expected"});`,
-            "// }"
-          ].join("\n"), 4));
-        }
-      });
-      const note = {
-        mockito: `Unit test of ${c.name}: its dependencies are mocks (Mockito strict stubs: stub only what the method uses).`,
-        webmvc: `Web layer test of ${c.name}: MockMvc against the controller only; its dependencies are ${s.mockBean}s.`,
-        jpa: `Repository test of ${c.name} against the real schema${s.testcontainers ? ` (Testcontainers + ${ddl?.resource})` : ` from SPRING_DATASOURCE_URL (dt test_run loads ${ddl?.resource || "the DDL snapshot"} into a throwaway database)`}.`,
-        jdbc: `JDBC test of ${c.name} against the real schema${s.testcontainers ? ` (Testcontainers + ${ddl?.resource})` : ` from SPRING_DATASOURCE_URL (dt test_run loads ${ddl?.resource || "the DDL snapshot"} into a throwaway database)`}.`,
-        unit: `Unit test of ${c.name}.`
-      }[st];
-      const pkg = c.id.slice(0, c.id.length - c.name.length - 1);
-      return [
-        pkg ? `package ${pkg};
-` : "",
-        [...imports].sort().join("\n"),
-        "",
-        [...statics].sort().join("\n"),
-        "",
-        `// ${note}`,
-        ...ann,
-        `class ${name} {`,
-        indent(fields.join("\n\n"), 4),
-        "",
-        body.join("\n\n"),
-        "}",
-        ""
-      ].join("\n").replace(/\n{3,}/g, "\n\n");
-    }
-    function inserts(cat, tables) {
-      const by = new Map(cat.tables.map((t) => [`${t.schema}.${t.name}`.toLowerCase(), t]));
-      const order = [], seen = /* @__PURE__ */ new Set();
-      const visit = (k) => {
-        if (seen.has(k) || !by.has(k)) return;
-        seen.add(k);
-        for (const c of by.get(k).constraints || []) if (c.type === "f" && c.ref) visit(c.ref.toLowerCase());
-        order.push(k);
-      };
-      tables.forEach(visit);
-      const val = (type) => /int|serial/.test(type) ? "1L" : /numeric|decimal|double|real/.test(type) ? 'new java.math.BigDecimal("10.00")' : /bool/.test(type) ? "true" : /timestamp|date/.test(type) ? "java.sql.Timestamp.from(java.time.Instant.now())" : /uuid/.test(type) ? "java.util.UUID.randomUUID()" : /json/.test(type) ? '"{}"' : '"test"';
-      return order.map((k) => {
-        const t = by.get(k);
-        const cols = t.columns.filter((c) => !c.nullable && !c.default && !c.identity);
-        const checks = (t.constraints || []).filter((c) => c.type === "c").map((c) => c.def);
-        return { table: k, sql: `insert into ${k} (${cols.map((c) => c.name).join(", ")}) values (${cols.map(() => "?").join(", ")})`, args: cols.map((c) => val(c.type)), checks };
-      });
-    }
-    function context2(id, target, { env, db: dbName, writeDdl = true, flow, strategy = "outside-in", allFunctions } = {}) {
-      const m = W.checkId(id);
-      const canonical = require_semantic_identity().parseCode(target);
-      if (canonical) {
-        if (!W.keys(id).includes(canonical.repo)) throw new Error(`Canonical target belongs to ${canonical.repo}; it is not in workspace ${id} or its bound libraries`);
-        const actual = require_codeindex().load(canonical.repo);
-        if (require_semantic_identity().revision(actual) !== canonical.revision) throw new Error("Canonical target revision does not match the indexed workspace; refresh code_symbols");
-        target = canonical.symbol;
-      }
-      if (!["outside-in", "unit"].includes(strategy)) throw Error("strategy must be outside-in or unit");
-      if (strategy === "unit") flow = false;
-      const wg = W.index(id).graph_();
-      const targetClasses = findClass(wg, target), memberName = String(target).split(/#|::/)[1];
-      if (flow !== false && targetClasses.length) {
-        const F = require_flows(), all = F.flows(W.keys(id), { config: F.serviceConfig(m.path) });
-        const ids = new Set(targetClasses.map((c2) => c2.id));
-        const matches = all.filter((f) => (f.chain || []).some((c2) => ids.has(c2.method.split("#")[0]) && (!memberName || c2.method.split("#")[1] === memberName.split("(")[0])));
-        const choices = [...new Map(matches.map((f) => [f.entry, f])).values()];
-        if (choices.length === 1) {
-          const result = flowContext(id, choices[0].entry);
-          if (result) return result;
-        }
-        if (choices.length > 1 && !flow) return { workspace: id, style: "integration-plan", candidates: choices.slice(0, 20).map((f) => ({ entry: f.entry, kind: f.kind, outputs: f.out })), truncated: choices.length > 20, integrationPlan: require_integration_plan().plan({ workspace: id, meta: m, skeleton: "none", candidates: choices.slice(0, 20).map((f) => f.entry) }), next: "Select the entry matching the requested behavior and call test_context with that target. Use flow=false or strategy=unit only for an intentional isolated unit test." };
-      }
-      const [tc, tm] = String(target).split(/#|::/);
-      const entryMethod = tm && findClass(wg, tc)[0]?.methods.find((x) => x.name === tm && x.annos.some((a) => /^(Scheduled|KafkaListener|EventListener|TransactionalEventListener|RabbitListener|JmsListener|SqsListener)$/.test(a)));
-      if (flow !== false && (flow || entryMethod || /^(GET|POST|PUT|DELETE|PATCH|ANY)\s+\//i.test(String(target)) || /^(kafka|scheduled|event|queue)\s/.test(String(target)) || !findClass(wg, target).length)) {
-        const fc = flowContext(id, target);
-        if (fc) return fc;
-      }
-      const idx = W.index(id);
-      const g = idx.graph_();
-      const found = findClass(g, target);
-      if (!found.length) {
-        const words = String(target).toLowerCase().split(/[#.\s/]+/).filter(Boolean);
-        const cands = g.classes.filter((c2) => words.some((w) => c2.id.toLowerCase().includes(w))).slice(0, 15).map((c2) => c2.id);
-        throw new Error(`no class "${target}" in workspace ${id}${cands.length ? `; similar: ${cands.join(", ")}` : ""}${(m.libs || []).length ? "" : ". If it is library code: build the service's passport (it indexes its libraries), or workspace_open libraries=true"}`);
-      }
-      const c = found[0];
-      const member = String(target).split(/#|::/)[1];
-      const root = m.path;
-      const src = fs3.readFileSync(path3.join(root, c.file), "utf8");
-      const srcLines = src.split("\n");
-      if (c.test && strategy !== "unit") {
-        const mod2 = moduleOf(root, c.file);
-        let source = src;
-        if (member) {
-          const identity = require_semantic_identity(), matches = c.methods.filter((x) => member.includes("(") ? identity.signature(x) === member : x.name === member);
-          if (matches.length > 1) throw new Error(`Ambiguous method ${member}; select a signature: ${matches.map(identity.signature).join(", ")}`);
-          if (!matches.length) throw new Error(`no method ${member} in ${c.id}`);
-          const method = matches[0];
-          source = srcLines.slice(0, c.line + 1).join("\n") + "\n    ...\n" + srcLines.slice(Math.max(0, method.startLine - 2), method.endLine + 1).join("\n");
-        }
-        return {
-          workspace: id,
-          class: c.id,
-          file: c.file,
-          style: "existing-test",
-          source,
-          setup: { ...setup(root, mod2, g.app), module: mod2.dir, buildFile: mod2.buildFile },
-          test: { path: c.file, exists: true, class: c.id },
-          skeleton: null,
-          testScope: "Existing test/test-support code. Preserve its assertions and inspect its dependency provider; generating another TestTest class is unnecessary.",
-          integrationPlan: require_integration_plan().plan({ workspace: id, meta: m, skeleton: "none" }),
-          next: { tool: "workflow_plan", arguments: { id: "test-dependency-leases" } }
-        };
-      }
-      const byName = new Map(g.classes.filter((x) => !x.test).map((x) => [x.name, x]));
-      const deps = [];
-      const seenDep = /* @__PURE__ */ new Set();
-      for (const p of c.bean ? c.ctor : []) if (!seenDep.has(p.name)) {
-        seenDep.add(p.name);
-        deps.push({ name: p.name, type: p.type, typeId: p.typeId });
-      }
-      for (const f of c.fields) if (f.inject && !seenDep.has(f.name)) {
-        seenDep.add(f.name);
-        deps.push({ name: f.name, type: f.type, typeId: f.typeId });
-      }
-      const st = style(c, g, deps);
-      const pub = (x) => !x.ctor && !x.mods.includes("private") && x.name !== "main";
-      let methods = c.methods.filter((x) => pub(x) && !x.abstract || c.kind === "interface" && !x.ctor);
-      if (member) {
-        const identity = require_semantic_identity();
-        methods = c.methods.filter((x) => member.includes("(") ? identity.signature(x) === member : x.name === member);
-        if (methods.length > 1) throw new Error(`Ambiguous method ${member}; select a signature: ${methods.map(identity.signature).join(", ")}`);
-      }
-      if (member && !methods.length) throw new Error(`no method ${member} in ${c.id}; it has ${c.methods.filter((x) => !x.ctor).map((x) => x.name).join(", ")}`);
-      const calls = /* @__PURE__ */ new Map();
-      const depByType = new Map(deps.map((d) => [d.typeId, d]));
-      for (const x of methods) {
-        const out2 = [];
-        for (const [from2, to2, kind, where, arity, types, fromSymbol] of g.preciseEdges || g.edges) {
-          if ((fromSymbol ? fromSymbol !== `${c.id}#${require_semantic_identity().signature(x)}` : from2 !== `${c.id}#${x.name}`) || kind !== "calls") continue;
-          const [tid, mname] = to2.split("#");
-          const d = depByType.get(tid) || deps.find((dd) => `ext:${dd.type.replace(/<.*$/, "")}` === tid || dd.typeId === tid);
-          if (!d) continue;
-          const dc = g.classes.find((k) => k.id === tid);
-          const dm = dc?.methods.find((k) => k.name === mname);
-          out2.push(`${d.name}.${mname}(${dm ? dm.params.map((p) => `${p.type} ${p.name}`).join(", ") : "..."})${dm?.ret ? ` -> ${dm.ret}` : ""}`);
-        }
-        calls.set(x.name, [...new Set(out2)]);
-      }
-      const depApi = deps.map((d) => {
-        const dc = g.classes.find((k) => k.id === d.typeId);
-        return { name: d.name, type: d.type, internal: !!dc, file: dc?.file, kind: dc?.kind, methods: dc ? dc.methods.filter(pub).map((k) => `${k.ret ? k.ret + " " : ""}${k.name}(${k.params.map((p) => `${p.type} ${p.name}`).join(", ")})`) : void 0 };
-      });
-      g.endpointsOf = /* @__PURE__ */ new Map();
-      for (const [from2, to2, kind] of g.edges) if (kind === "handler" && to2.startsWith(`${c.id}#`)) {
-        const mn = to2.split("#")[1];
-        (g.endpointsOf.get(mn) || g.endpointsOf.set(mn, []).get(mn)).push(from2.replace(/^endpoint:/, ""));
-      }
-      for (const x of methods) {
-        const raw = srcLines.slice(Math.max(0, x.startLine - 1), x.line).join("\n");
-        const mm = raw.match(/@(Get|Post|Put|Delete|Patch)Mapping\s*(?:\(\s*(?:value\s*=\s*|path\s*=\s*)?"([^"]*)")?/);
-        const base = (src.match(/@RequestMapping\s*\(\s*(?:value\s*=\s*|path\s*=\s*)?"([^"]*)"/) || [])[1] || "";
-        if (mm && g.endpointsOf.has(x.name)) g.endpointsOf.set(x.name, [`${mm[1].toUpperCase()} ${(base + "/" + (mm[2] || "")).replace(/\/+/g, "/").replace(/(.)\/$/, "$1")}`]);
-        const rs = raw.match(/@ResponseStatus\s*\(\s*(?:value\s*=\s*|code\s*=\s*)?HttpStatus\.(\w+)/);
-        if (rs) x.status = { CREATED: "isCreated", NO_CONTENT: "isNoContent", ACCEPTED: "isAccepted", OK: "isOk" }[rs[1]] || "is2xxSuccessful";
-        const ps = raw.match(/\(([\s\S]*)\)\s*(throws[^{]*)?\{?\s*$/);
-        if (ps) {
-          x.throws = ps[2] || "";
-          for (const p of x.params) p.annos = (ps[1].match(new RegExp(`((?:@\\w+(?:\\([^)]*\\))?\\s+)*)(?:final\\s+)?[\\w.<>,\\s\\[\\]?]+\\s+${p.name}\\b`)) || ["", ""])[1].match(/@(\w+)/g)?.map((a) => a.slice(1)) || [];
-        }
-      }
-      const tables = /* @__PURE__ */ new Set();
-      const own = (from2) => from2 === c.id || from2.startsWith(`${c.id}#`) || from2.startsWith(`${c.id}.`);
-      for (const [from2, to2] of g.edges) if (own(from2) && to2.startsWith("table:")) tables.add(to2.slice(6));
-      if (c.role === "repository") {
-        for (const [from2, to2, kind] of g.edges) if (from2 === c.id && kind === "repository") {
-          const ent = g.classes.find((k) => k.id === to2);
-          if (ent?.table) tables.add(ent.table);
-        }
-      }
-      const fnCalls = /* @__PURE__ */ new Set();
-      for (const [from2, to2] of g.edges) if (own(from2) && to2.startsWith("pgfn:")) fnCalls.add(to2.slice(5));
-      const mod = moduleOf(root, c.file);
-      const s = setup(root, mod, g.app);
-      let ddl = null, db = null;
-      if ((st === "jpa" || st === "jdbc" || tables.size) && env) {
-        const pg = require_pg();
-        const cats = pg.loadAll(env);
-        const { namesOf, resolve: resolve2 } = require_pgindex();
-        const has = (cat2) => [...tables].some((t) => resolve2(namesOf(cat2).rel, namesOf(cat2).relBy, t).keys.length) || [...fnCalls].some((f) => resolve2(namesOf(cat2).fn, namesOf(cat2).fnBy, f).keys.length);
-        const cat = dbName ? cats.find((x) => x.db === dbName) : cats.find(has);
-        if (cat) {
-          const resource = `dt-schema/${cat.db}.sql`;
-          const rel = `${mod.dir === "." ? "" : mod.dir + "/"}src/test/resources/${resource}`;
-          const D = require_ddl();
-          const prev = fs3.existsSync(path3.join(root, rel)) ? D.requested(fs3.readFileSync(path3.join(root, rel), "utf8")) : null;
-          const want = { tables: [...tables].filter((t) => resolve2(namesOf(cat).rel, namesOf(cat).relBy, t).keys.length), functions: [...fnCalls].filter((f) => resolve2(namesOf(cat).fn, namesOf(cat).fnBy, f).keys.length), views: [] };
-          if (allFunctions !== false) {
-            const schemas = new Set([...want.tables.flatMap((t) => resolve2(namesOf(cat).rel, namesOf(cat).relBy, t).keys), ...want.functions.flatMap((f) => resolve2(namesOf(cat).fn, namesOf(cat).fnBy, f).keys)].map((k) => k.split(".")[0].toLowerCase()));
-            want.functions = [.../* @__PURE__ */ new Set([...want.functions, ...(cat.functions || []).filter((f) => schemas.has(f.schema.toLowerCase()) && f.kind !== "aggregate" && f.kind !== "window").map((f) => `${f.schema}.${f.name}`)])];
+    var F = require_flows();
+    var CI = require_codeindex();
+    var TD = require_testdata();
+    var simple = (t) => t?.split(".").pop();
+    var compact = (s) => String(s).replace(/[\r\n\u2028\u2029]+/g, " ").replace(/\\u/g, "/u");
+    var key = (m) => m.name.split(":")[0].replace(/\.([^.]+)$/, "#$1");
+    var ref = (m) => ({ repo: m.repo, file: m.file, line: m.line });
+    var unique = (items) => [...new Set(items)];
+    async function projection(revisionSet, entries, warnings, selected) {
+      const [a, ...others] = require_semantic_code().resolve({ revisionSet });
+      if (!a || others.length) throw Error("Expected one composite Java graph");
+      const methods = /* @__PURE__ */ new Map();
+      let offset = 0;
+      do {
+        const page = await require_semantic_query().query({ operation: "snapshot", testSuggestions: true, offset }, [{ ...a, ports: [] }]);
+        const listing = page.listings[0];
+        if (listing.limited || page.truncated) warnings.push("Joern projection or method traversal limited");
+        for (const m of listing.methods) {
+          const sites = m.ports.map((i) => {
+            const { frames, ...site } = page.rows[i].after;
+            return site;
+          });
+          for (const s of sites) {
+            const kind = { "http-ingress": "http", "kafka-consume": "kafka", scheduled: "scheduled" }[s.type];
+            if (!kind) continue;
+            const b = s.boundary || {}, method = key(m);
+            const entry = kind === "http" ? [b.method, b.path].filter(Boolean).join(" ") : kind + " " + (b.topic || b.pattern || method);
+            const found = entries.filter((e) => e.method === method && e.file === m.file);
+            if (found.length) for (const e of found) e.joern = true;
+            else entries.push({ ...ref(m), entry, kind, method, joern: true, projectionOnly: true });
           }
-          if (prev) for (const k of ["tables", "functions", "views"]) want[k] = [.../* @__PURE__ */ new Set([...prev[k], ...want[k]])];
-          const snap = D.snapshot(env, cat.db, want);
-          if (writeDdl) W.write(id, rel, { content: snap.sql });
-          ddl = { db: cat.db, env, resource, path: rel, written: writeDdl, counts: snap.counts, tables: snap.tables, functions: snap.functions };
-          db = { inserts: inserts(cat, snap.tables.filter((t) => [...tables].some((x) => t === x || t.endsWith(`.${x}`)))) };
-        } else ddl = { note: `no synced database in ${env} has ${[...tables].join(", ")}: catalog_sync what=pg, then pass db=` };
-      } else if (st === "jpa" || st === "jdbc") ddl = { note: "pass env (and db) to get the DDL snapshot for this test" };
-      const testData = readTestData(root, g);
-      const stubs = /* @__PURE__ */ new Map();
-      if (testData) for (const x of methods) {
-        const out2 = [];
-        for (const e of g.edges) {
-          const [from2, to2, kind] = e;
-          if (from2 !== `${c.id}#${x.name}` || kind !== "calls") continue;
-          const [tid, mname] = to2.split("#");
-          const d = depByType.get(tid);
-          if (!d) continue;
-          const dc = g.classes.find((k) => k.id === tid);
-          const dm = dc?.methods.find((k) => k.name === mname);
-          const entityId = g.edges.find((r) => r[0] === tid && r[2] === "repository")?.[1];
-          const entity = entityId && g.classes.find((k) => k.id === entityId)?.name;
-          const body = srcLines.slice(Math.max(0, x.startLine - 1), x.endLine).join("\n");
-          const reads = readsOf(g, root, tid, mname, entityId);
-          const line = stubOf({ mock: d.name, method: mname, params: dm ? dm.params.map((p) => p.type) : null, arity: e[4] ?? (/^(findAll|count|flush)$/.test(mname) ? 0 : 1), ret: dm?.ret, entity, body, ...reads }, testData);
-          if (line) out2.push(line);
-        }
-        if (out2.length) stubs.set(x.name, [...new Set(out2)]);
-      }
-      const kt = /\.kt$/.test(c.file);
-      const fileImports = [...src.matchAll(/^\s*import\s+(static\s+)?([\w.*]+)\s*;?\s*$/gm)].map((x) => (x[1] ? "static " : "") + x[2]);
-      const ctx = { imports: new Set(fileImports.map((i) => i.split(".").pop())), samePkg: new Set(g.classes.filter((x) => x.id === `${c.id.slice(0, c.id.length - c.name.length)}${x.name}`).map((x) => x.name)), byName, fileImports, testData, stubs, concept: c.name.replace(/(Service|Controller|Resource|Listener|Handler|Dao|Repository|Impl)$/, "") };
-      const testDir = c.file.replace(/(^|\/)src\/main\/(java|kotlin)\//, `$1src/test/$2/`);
-      const testPath = testDir.replace(/\.(java|kt)$/, `Test.$1`);
-      const existing = fs3.existsSync(path3.join(root, testPath));
-      let skeleton = kt ? null : javaSkeleton({ c, g, s, st, methods, deps, ctx, calls, ddl, db });
-      const pkgOf = (x) => x.id.slice(0, x.id.length - x.name.length - 1);
-      if (skeleton && testData && /\bTestData\./.test(skeleton) && testData.pkg !== pkgOf(c)) skeleton = skeleton.replace(/^(package [^\n]+\n\n)/, `$1import ${testData.pkg ? testData.pkg + "." : ""}TestData;
-`);
-      const example = exampleTest(root, mod.dir, c.file);
-      const focus = member ? methods[0] : null;
-      const from = focus ? Math.max(1, focus.startLine - 2) : 1;
-      const to = focus ? focus.endLine + 1 : srcLines.length;
-      return {
-        workspace: id,
-        class: c.id,
-        file: c.file,
-        role: c.role,
-        kind: c.kind,
-        style: st,
-        testScope: "Isolated class test; dependencies may be mocked. This does not establish entry-to-exit integration.",
-        integrationPlan: require_integration_plan().plan({ workspace: id, meta: m, skeleton: "isolated-class" }),
-        source: (focus ? srcLines.slice(0, Math.min(srcLines.length, c.line + 1)).join("\n") + "\n    ...\n" : "") + srcLines.slice(from - 1, to).map((l, i) => `${String(from + i).padStart(4)}  ${l}`).join("\n"),
-        methods: methods.map((x) => ({ name: x.name, signature: `${x.ret ? x.ret + " " : ""}${x.name}(${x.params.map((p) => `${p.type} ${p.name}`).join(", ")})`, lines: `${x.startLine}-${x.endLine}`, calls: calls.get(x.name) || [], endpoint: g.endpointsOf.get(x.name)?.[0] })),
-        dependencies: depApi,
-        callees: callees(g, root, c, methods),
-        tables: [...tables],
-        functions: [...fnCalls],
-        setup: { ...s, module: mod.dir, buildFile: mod.buildFile },
-        ddl,
-        inserts: db?.inserts,
-        test: { path: testPath, exists: existing, class: `${c.id}Test` },
-        skeleton: skeleton || void 0,
-        example,
-        testData: testData ? { path: testData.path, factories: Object.fromEntries(testData.byType), ids: [...testData.ids], note: 'valid objects and ids for the arguments and stubs (used in the skeleton); TestData.with(x, "field", value) for variants' } : { note: "no TestData in this module: test_data generates valid objects for the service's bodies, events and rows (with env: from the database)" },
-        rules: rules(st, s, kt),
-        next: `Write the test with workspace_write path="${testPath}"${existing ? " (it exists: read it first and add to it, or use another name)" : ""}, then test_run tests=["${c.name}Test"]${ddl?.db ? ` env="${env}"` : ""}.`
-      };
-    }
-    function stubOf(call, td) {
-      const { mock, method, params, arity, entity, body } = call;
-      const any = (pt) => ({ long: "anyLong()", int: "anyInt()", boolean: "anyBoolean()", double: "anyDouble()", short: "anyShort()" })[pt] || "any()";
-      const args = params ? params.map(any).join(", ") : Array(arity ?? 1).fill("any()").join(", ");
-      const ret = call.ret || (entity ? { findById: `Optional<${entity}>`, getReferenceById: entity, getById: entity, findAll: `List<${entity}>`, save: "arg", saveAndFlush: "arg" }[method] : null);
-      if (!ret || ret === "void") return null;
-      const on = `${mock}.${method}(${args})`;
-      if (ret === "arg" || /^(save|saveAndFlush|merge)$/.test(method) && (params ? params.length : arity) === 1) return `when(${on}).thenAnswer(returnsFirstArg());`;
-      const inner = baseName(ret.replace(/^(Optional|List|Set|Collection)<\s*([\s\S]+)>$/, "$2"));
-      const tableIs = (a, b) => a === b || a.endsWith(`.${b}`) || b.endsWith(`.${a}`);
-      const dicts = (td.dicts || []).filter((d) => d.type === inner && (call.tables || []).some((t) => tableIs(d.table, t)));
-      if (dicts.length) {
-        const pick = (k) => dicts.find((d) => d.kind === k)?.factory;
-        const many = /^(List|Collection|Iterable|Set)</.test(ret);
-        const f2 = many ? call.active && pick("active") || pick("all") : pick("one");
-        if (f2) return `when(${on}).thenReturn(${many ? /^Set</.test(ret) ? `java.util.Set.copyOf(TestData.${f2}())` : `TestData.${f2}()` : /^Optional</.test(ret) ? `Optional.of(TestData.${f2}())` : `TestData.${f2}()`});`;
-      }
-      const f = td.byType.get(inner);
-      if (!f) return null;
-      const guard = body && new RegExp(`${mock}\\.${method}\\([^;]*?\\)\\s*\\.(isPresent|isEmpty)\\(`).test(body);
-      const v = /^Optional</.test(ret) ? guard ? "Optional.empty()" : `Optional.of(TestData.${f}())` : /^(List|Collection|Iterable)</.test(ret) ? `List.of(TestData.${f}())` : /^Set</.test(ret) ? `java.util.Set.of(TestData.${f}())` : `TestData.${f}()`;
-      return `when(${on}).thenReturn(${v});`;
-    }
-    function readsOf(g, root, typeId, method, entityId) {
-      const tables = g.edges.filter((e) => e[0] === `${typeId}#${method}` && String(e[1]).startsWith("table:")).map((e) => e[1].slice(6));
-      const ent = entityId && g.classes.find((k) => k.id === entityId);
-      if (ent?.table) tables.push(ent.table);
-      const dc = g.classes.find((k) => k.id === typeId);
-      const dm = dc?.methods.find((k) => k.name === method);
-      let body = "";
-      try {
-        if (dm) body = fs3.readFileSync(path3.join(root, dc.file), "utf8").split("\n").slice(Math.max(0, dm.startLine - 1), dm.endLine).join("\n");
-      } catch {
-      }
-      return { tables, active: /\bwhere\b[^"]*\b(is_)?(active|enabled)\b/i.test(body) || /Active(True)?\b/.test(method) };
-    }
-    function readTestData(root, g) {
-      const tdc = g.classes.find((x) => x.test && x.name === "TestData");
-      if (!tdc) return null;
-      let text = "";
-      try {
-        text = fs3.readFileSync(path3.join(root, tdc.file), "utf8");
-      } catch {
-        return null;
-      }
-      const byType = /* @__PURE__ */ new Map();
-      for (const m of text.matchAll(/^\s{4}public static ([\w.]+) (\w+)\(\) \{/gm)) if (!byType.has(m[1].split(".").pop()) && !/^(String|void)$/.test(m[1])) byType.set(m[1].split(".").pop(), m[2]);
-      const ids = new Set([...text.matchAll(/public static final \w+ (\w+_ID) =/g)].map((m) => m[1]));
-      const dicts = [];
-      for (const m of text.matchAll(/^\s{4}\/\/ dictionary (\S+): (an active row|all rows|the active rows)[^\n]*\n\s{4}public static ([\w.<>]+) (\w+)\(\)/gm)) {
-        const type = m[3].replace(/^List<(.+)>$/, "$1").split(".").pop();
-        dicts.push({ table: m[1], kind: { "an active row": "one", "all rows": "all", "the active rows": "active" }[m[2]], type, factory: m[4] });
-      }
-      const messages = new Map([...text.matchAll(/^\s{4}\/\/ Kafka message (\S+) [^\n]*\n\s{4}public static String (\w+)\(\)/gm)].map((m) => [m[1], m[2]]));
-      return { path: tdc.file, pkg: tdc.id.slice(0, tdc.id.length - tdc.name.length - 1), byType, ids, dicts, messages, parsed: require_testdata().parsedNames(g.classes.filter((x) => !x.test).map((x) => {
-        try {
-          return fs3.readFileSync(path3.join(root, x.file), "utf8");
-        } catch {
-          return "";
-        }
-      })) };
-    }
-    function callees(g, root, c, methods, max = 6) {
-      const out2 = [], seen = /* @__PURE__ */ new Set();
-      const files = /* @__PURE__ */ new Map();
-      const lines = (file) => {
-        if (!files.has(file)) {
-          try {
-            files.set(file, fs3.readFileSync(path3.join(root, file), "utf8").split("\n"));
-          } catch {
-            files.set(file, []);
+          if (selected) {
+            const old = methods.get(m.id);
+            methods.set(m.id, { ...m, sites: [...old?.sites || [], ...sites] });
           }
         }
-        return files.get(file);
-      };
-      for (const m of methods) for (const [from, to, kind] of g.edges) {
-        if (from !== `${c.id}#${m.name}` || kind !== "calls" || seen.has(to) || out2.length >= max) continue;
-        seen.add(to);
-        const [cid, name] = to.split("#");
-        const k = g.classes.find((x) => x.id === cid);
-        const mm = k?.methods.find((x) => x.name === name && !x.abstract);
-        if (!mm || mm.endLine - mm.startLine > 40) continue;
-        out2.push({ method: `${k.name}#${name}`, file: `${k.file}:${mm.startLine}`, code: lines(k.file).slice(mm.startLine - 1, mm.endLine).join("\n") });
-      }
-      return out2;
+        offset = page.nextOffset;
+      } while (offset != null);
+      return methods;
     }
-    function exampleTest(root, modDir, file) {
-      const testRoot = path3.join(root, modDir === "." ? "" : modDir, "src", "test");
-      const near = path3.join(root, path3.dirname(file).replace(/src\/main\//, "src/test/"));
-      const pick = (dir) => {
-        try {
-          return fs3.readdirSync(dir).filter((f2) => /Test\.(java|kt)$/.test(f2)).map((f2) => path3.join(dir, f2))[0];
-        } catch {
-          return null;
+    function trace2(methods, entry) {
+      const roots = [...methods.values()].filter((m) => key(m) === entry.method && m.file === entry.file);
+      if (roots.length !== 1) return null;
+      const root = roots[0], queue = [{ m: root, bindings: Object.fromEntries((root.params || []).map((p) => [p.name, p.name])) }];
+      const seen = /* @__PURE__ */ new Set(), guards = [], effects = [], chain = [];
+      let limited = false;
+      for (const { m, bindings } of queue) {
+        if (seen.has(m.id)) continue;
+        seen.add(m.id);
+        chain.push({ ...ref(m), method: key(m) });
+        for (const f of m.fragments) if (f.kind === "guard") guards.push({ ...ref(m), line: f.line, method: key(m), condition: f.code, control: f.control, bindings, source: "joern" });
+        for (const site of m.sites) if (["kafka-produce", "db-write", "http-egress", "db-read"].includes(site.type)) {
+          const [group] = require_semantic_effects().summarize({ rows: [{ category: "port", after: site, change: "detected", handler: key(m) }] });
+          effects.push({ ...ref(site), type: site.type, destination: group?.target, sql: site.sql, values: group?.flows.map((f) => ({ field: f.field, steps: f.after?.map((s) => s.value) })) });
         }
-      };
-      let f = pick(near);
-      if (!f) {
-        (function rec(d, depth) {
-          if (f || depth > 8) return;
-          let es;
-          try {
-            es = fs3.readdirSync(d, { withFileTypes: true });
-          } catch {
-            return;
+        for (const c of m.calls) {
+          const child = methods.get(c.target);
+          if (!child) {
+            limited = true;
+            continue;
           }
-          for (const e of es) {
-            if (f) return;
-            if (e.isDirectory()) rec(path3.join(d, e.name), depth + 1);
-            else if (/Test\.(java|kt)$/.test(e.name)) f = path3.join(d, e.name);
+          const next = {};
+          for (const p of child.params || []) {
+            const arg = c.args?.find((a) => a.index === p.index)?.code;
+            if (!c.callback && Object.hasOwn(bindings, arg)) next[p.name] = bindings[arg];
           }
-        })(testRoot, 0);
+          queue.push({ m: child, bindings: next });
+        }
       }
-      if (!f) return null;
-      const text = fs3.readFileSync(f, "utf8").split("\n").slice(0, 60).join("\n");
-      return { path: path3.relative(root, f).split(path3.sep).join("/"), head: text };
+      return { chain, guards, effects, limited };
     }
-    function rules(st, s, kt) {
-      const r = [
-        s.junit === 4 ? "JUnit 4 project: use org.junit.Test, @RunWith(MockitoJUnitRunner.class) / @RunWith(SpringRunner.class)." : "JUnit 5 (org.junit.jupiter.api.Test); test classes and methods package-private.",
-        "One behaviour per test; name it after the behaviour (createChargesTheFee, settleRejectsSettled).",
-        s.assertj ? "Assert with AssertJ assertThat(...); exceptions with assertThatThrownBy(...).isInstanceOf(...).hasMessageContaining(...)." : "Assert with org.junit.jupiter.api.Assertions."
-      ];
-      if (st === "mockito") r.push("MockitoExtension uses strict stubs: an unused when(...) fails the test; stub only what the method calls. Use any()/eq() matchers consistently in one call.", "Verify interactions that are the behaviour (verify(events).created(saved)); use ArgumentCaptor to check what was passed.", "Do not start Spring (@SpringBootTest) for unit tests.");
-      if (st === "webmvc") r.push(`@WebMvcTest starts only the web layer: every bean the controller needs must be a @${s.mockBean}.`, 'Check status, JSON (jsonPath("$.id").value(1)) and that the service got the right arguments.', s.mockBean === "MockitoBean" ? "Boot 3.4+: @MockBean is deprecated, use @MockitoBean." : "Boot < 3.4: @MockBean (org.springframework.boot.test.mock.mockito).");
-      if (st === "jpa" || st === "jdbc") r.push("Runs against the real schema (the DDL snapshot), not H2: native SQL, functions and constraints behave as in production.", "Insert the rows the test needs (parents first, see inserts); @DataJpaTest/@JdbcTest roll back after each test.", "With JPA, flush (entityManager.flush() / repo.saveAndFlush) before asserting on SQL results.");
-      if (kt) r.push("Kotlin: no skeleton is generated; follow the example test. With Mockito use `whenever` from mockito-kotlin if present, or MockK if the project uses it.");
-      return r;
+    function sourceGuards(workspace, flow) {
+      const guards = [], classes = require_impact().loadLegacy({ repos: W.keys(workspace) }).classes;
+      for (const node of flow.chain) {
+        const [owner, name] = node.method.split("#"), cls = classes.get(owner), method = cls?.methods.find((m) => m.name === name);
+        if (!method || !cls.repo) continue;
+        const source = fs3.readFileSync(path3.join(CI.load(cls.repo).root, cls.file), "utf8");
+        const body = TD.noComments(source.split("\n").slice(method.startLine - 1, method.endLine).join("\n"));
+        for (const match of body.matchAll(/\b(if|while|switch)\s*\(/g)) {
+          let d = 1, i = match.index + match[0].length, end = i;
+          while (end < body.length && d) {
+            if (body[end] === "(") d++;
+            if (body[end] === ")") d--;
+            end++;
+          }
+          if (d) continue;
+          guards.push({
+            method: node.method,
+            repo: cls.repo,
+            file: cls.file,
+            line: method.startLine + body.slice(0, i).split("\n").length - 1,
+            condition: body.slice(i, end - 1),
+            control: match[1],
+            source: "source heuristic",
+            bindings: node.method === flow.method ? Object.fromEntries(method.params.map((p) => [p.name, p.name])) : {}
+          });
+        }
+      }
+      return guards;
     }
-    function flowContext(id, target) {
-      const m = W.checkId(id);
-      const keys = W.keys(id);
-      const F = require_flows();
-      const config = F.serviceConfig(m.path);
-      const G = require_impact().loadLegacy({ repos: keys });
-      const t = String(target).trim();
-      const normPath = (p) => p.replace(/\{[^}]*\}/g, "{}").replace(/\/+$/, "");
-      const all = F.flows(keys, { config });
-      let f = null;
-      const ep = t.match(/^(GET|POST|PUT|DELETE|PATCH|ANY)\s+(\S+)/i);
-      if (ep) {
-        const want = normPath(ep[2]).split("/");
-        f = all.find((x) => {
-          if (x.kind !== "http") return false;
-          const [v, p] = x.entry.split(" ");
-          const have = p.split("/");
-          return v === ep[1].toUpperCase() && have.length === want.length && have.every((seg, i) => seg === "{}" || want[i] === "{}" || seg === want[i]);
+    function fieldType(workspace, type, field) {
+      const matches = [];
+      for (const k of W.keys(workspace)) {
+        const ix = CI.load(k);
+        for (const c of ix.graph_().classes) if (!c.test && c.name === simple(type)) {
+          const shape = TD.shape(fs3.readFileSync(path3.join(ix.root, c.file), "utf8"), c);
+          const f = [...shape?.components || [], ...shape?.fields || []].find((f2) => f2.name === field);
+          if (f) matches.push(f.type);
+        }
+      }
+      return matches.length === 1 ? matches[0] : null;
+    }
+    function candidates(type, op, rhs) {
+      type = simple(type);
+      if (!op && /^(boolean|Boolean)$/.test(type)) return ["true", "false"];
+      if (["==", "!="].includes(op) && rhs === "null" && !/^(byte|int|long|double|short|char|boolean|float)$/.test(type || "") && type) return ["null", null];
+      if (type === "String" && op === "equals" && /^"[^"\\]*"$/.test(rhs)) return [rhs, rhs === '"other"' ? '"different"' : '"other"'];
+      if (!/^(Integer|int|Long|long)$/.test(type) || !/^[-+]?\d+[Ll]?$/.test(rhs)) return;
+      const n = BigInt(rhs.replace(/[Ll]$/, "")), long = /long/i.test(type);
+      const values = { "<": [n - 1n, n], "<=": [n, n + 1n], ">": [n + 1n, n], ">=": [n, n - 1n], "==": [n, n + 1n], "!=": [n + 1n, n] }[op];
+      if (values?.every((v) => BigInt.asIntN(long ? 64 : 32, v) === v)) return values.map((x) => String(x) + (long ? "L" : ""));
+    }
+    function solve(guard, inputs, lookup) {
+      let s = guard.condition.trim().replace(/^if\s*\((.*)\)$/s, "$1");
+      const equals = s.match(/^("[^"]*")\.equals\((.+)\)$/);
+      if (equals) s = equals[2] + " equals " + equals[1];
+      const match = s.match(/^(!?)(\w+)(?:\.(\w+)(?:\(\))?)?(?:\s*(==|!=|<=|>=|<|>|equals)\s*(.+))?$/);
+      if (!match) return;
+      const [, neg, name, prop, op, rhs] = match;
+      const index = inputs.findIndex((i) => i.name === guard.bindings[name]);
+      if (index < 0 || neg && op) return;
+      const input = inputs[index], field = prop?.replace(/^(?:get|is)([A-Z])/, (_, c) => c.toLowerCase());
+      if (field && !/^TestData\.\w+\(\)$/.test(input.expr)) return;
+      const values = candidates(field ? lookup(input.type, field) : input.type, op, rhs);
+      if (!values) return;
+      if (neg) values.reverse();
+      return values.map((value, i) => ({ outcome: i === 0, index, field, value, expression: value === null ? input.expr : field ? "TestData.with(" + input.expr + ', "' + field + '", ' + value + ")" : value }));
+    }
+    function interactions(draft) {
+      const checks = [];
+      for (const comment of draft.then) {
+        const hit = comment.match(/^\/\/ verify\((\w+)\)\.(\w+)\(/);
+        if (!hit) continue;
+        const [, mock, method] = hit;
+        if (!/^(?:save|insert|delete|update|execute|persist|send|publish|post|put|patch|exchange|request|emit|remove)/.test(method)) continue;
+        const topic = comment.match(/\.send\(eq\("([\w.-]+)"\)/)?.[1];
+        const invoked = 'i.getMethod().getName().equals("' + method + '")';
+        const predicate = invoked + (topic ? ' && "' + topic + '".equals(i.getArgument(0))' : "");
+        const condition = (p) => "mockingDetails(" + mock + ").getInvocations().stream().anyMatch(i -> " + p + ")";
+        checks.push({
+          mock,
+          method,
+          topic,
+          positive: "org.junit.jupiter.api.Assertions.assertTrue(" + condition(predicate) + ', "' + mock + "." + method + '");',
+          negative: "org.junit.jupiter.api.Assertions.assertFalse(" + condition(invoked) + ', "Unexpected ' + mock + "." + method + '");'
         });
       }
-      if (!f) f = all.find((x) => x.entry === t);
-      const [cls, meth] = t.split(/#|::/);
-      const classes = [...G.classes.values()].filter((c) => !c.test && (c.id === cls || c.name === cls || c.id.endsWith(`.${cls}`)));
-      if (!f && classes.length) {
-        const ids = classes.flatMap((c) => meth ? [`${c.id}#${meth}`] : c.methods.filter((x) => !x.ctor && !x.mods.includes("private")).map((x) => `${c.id}#${x.name}`));
-        f = all.find((x) => ids.includes(x.method)) || (ids[0] ? F.from(keys, ids[0], { config }) : null);
-      }
-      if (!f) return null;
-      const entryCls = G.classes.get(f.method.split("#")[0]);
-      const entryMethods = entryCls.methods.filter((x) => x.name === f.method.split("#")[1]);
-      if (entryMethods.length > 1) throw new Error(`Overloaded flow entry ${f.method} requires a signature-aware flow adapter`);
-      const entryMethod = entryMethods[0];
-      const g = W.index(id).graph_();
-      const app = g.classes.find((c) => c.role === "application") || g.classes.find((c) => !c.test);
-      const pkg = app ? app.id.slice(0, app.id.length - app.name.length - 1) : "";
-      const testFile = app ? app.file.replace(/(^|\/)src\/main\/(java|kotlin)\//, "$1src/test/$2/").replace(/[^/]+\.(java|kt)$/, `${entryCls.name}${cap(entryMethod.name)}FlowTest.java`) : `src/test/java/${entryCls.name}FlowTest.java`;
-      const s = setup(m.path, moduleOf(m.path, app ? app.file : entryCls.file), g.app);
-      const web = f.kind === "http";
-      const imports = /* @__PURE__ */ new Set(["org.junit.jupiter.api.Test", "org.springframework.beans.factory.annotation.Autowired", "org.springframework.context.annotation.Import"]);
-      const useType = (typeId) => {
-        if (typeId && !typeId.startsWith("ext:") && typeId.slice(0, typeId.lastIndexOf(".")) !== pkg && !/^java\.lang\.[A-Z]/.test(typeId)) imports.add(typeId);
-        if (typeId && typeId.startsWith("ext:") && !/^ext:java\.lang\./.test(typeId)) imports.add(typeId.slice(4).replace(/#.*$/, ""));
-      };
-      const beans = f.beans.map((b) => G.classes.get(b.id)).filter(Boolean);
-      for (const b of beans) useType(b.id);
-      for (const k of f.mocks) useType(k.typeId);
-      for (const a of [...entryMethod.params || []]) useType(a.typeId);
-      const mockAnno = s.mockBean === "MockitoBean" ? "org.springframework.test.context.bean.override.mockito.MockitoBean" : "org.springframework.boot.test.mock.mockito.MockBean";
-      imports.add(mockAnno);
-      const ann = [];
-      if (web) {
-        imports.add("org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest");
-        imports.add("org.springframework.test.web.servlet.MockMvc");
-        imports.add("org.springframework.http.MediaType");
-        ann.push(`@WebMvcTest(controllers = ${entryCls.name}.class)`);
-      } else {
-        imports.add("org.springframework.test.context.junit.jupiter.SpringJUnitConfig");
-        ann.push(`@SpringJUnitConfig`);
-      }
-      if (!web && (f.infra || []).includes("jackson")) {
-        imports.add("org.springframework.boot.autoconfigure.ImportAutoConfiguration");
-        imports.add("org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration");
-        ann.push("@ImportAutoConfiguration(JacksonAutoConfiguration.class)");
-      }
-      ann.push(`@Import({${beans.map((b) => `${b.name}.class`).join(", ")}})`);
-      const props = [...f.properties].sort((a, b) => a.key.localeCompare(b.key)).map((p) => `"${p.key}=${p.value ?? (p.hasDefault ? "" : "TODO")}"`).filter((x) => !x.endsWith('="'));
-      if (props.length) {
-        imports.add("org.springframework.test.context.TestPropertySource");
-        ann.push(`@TestPropertySource(properties = {${props.join(", ")}})`);
-      }
-      const chainIds = new Set(f.chain.map((c) => c.method));
-      const callsOn = (mock) => {
-        const ids = [mock.typeId].filter(Boolean);
-        const out2 = [];
-        for (const cm of chainIds) for (const e of G.fwd.get(cm) || []) if (e.kind === "calls" && ids.some((i) => e.to === `${i}#${e.to.split("#")[1]}` && e.to.startsWith(`${i}#`))) out2.push({ method: e.to.split("#")[1], arity: e.arity, from: cm.split(".").pop(), fromId: cm });
-        return out2.filter((x, i) => out2.findIndex((y) => y.method === x.method && y.arity === x.arity) === i);
-      };
-      const fields = [web ? "@Autowired\nMockMvc mvc;" : `@Autowired
-${entryCls.name} entry;`];
-      const given = [], then = [];
-      const td = readTestData(m.path, g);
-      const sourceOf = (cid) => {
-        const c = G.classes.get(cid);
-        if (!c) return null;
-        try {
-          return fs3.readFileSync(path3.join(m.path, c.file), "utf8");
-        } catch {
-          return null;
-        }
-      };
-      const bodyOf = (mid) => {
-        const [cid, mn] = mid.split("#");
-        const c = G.classes.get(cid), text = sourceOf(cid), mt = c?.methods.find((x) => x.name === mn);
-        return text && mt ? text.split("\n").slice(Math.max(0, mt.startLine - 1), mt.endLine).join("\n") : null;
-      };
-      const handlerParams = (() => {
-        const body = bodyOf(f.method);
-        if (!body) return [];
-        const TD = require_testdata();
-        const text = TD.noComments(body);
-        const at = text.search(new RegExp(`\\b${entryMethod.name}\\s*\\(`));
-        if (at < 0) return [];
-        const open = text.indexOf("(", at);
-        let d = 0, e = open;
-        for (; e < text.length; e++) {
-          if (text[e] === "(") d++;
-          else if (text[e] === ")" && --d === 0) break;
-        }
-        return TD.splitTop(text.slice(open + 1, e)).map(TD.declaration).filter(Boolean);
-      })();
-      const tdCtx = td && { imports: /* @__PURE__ */ new Set(), samePkg: /* @__PURE__ */ new Set(), byName: /* @__PURE__ */ new Map(), fileImports: [], testData: td, concept: entryCls.name.replace(/(Controller|Resource|Listener|Handler|Consumer|Job)$/, ""), topic: f.kind === "kafka" ? f.entry.replace(/^kafka\s+/, "") : null };
-      const topics = f.out.produces.map((p) => p.topic);
-      for (const k of f.mocks) {
-        fields.push(`@${s.mockBean}
-${k.type} ${k.name};`);
-        for (const c of callsOn(k)) {
-          const args = Array.from({ length: c.arity ?? 1 }, () => "any()");
-          if (/KafkaTemplate|StreamBridge/.test(k.type) && topics.length === 1 && args.length) args[0] = `eq("${topics[0]}")`;
-          const dc = G.classes.get(k.typeId);
-          const ret = dc?.methods.find((x) => x.name === c.method)?.ret;
-          const entityId = (G.fwd.get(k.typeId) || []).find((e) => e.kind === "repository")?.to;
-          const stub = td && stubOf({ mock: k.name, method: c.method, params: dc?.methods.find((x) => x.name === c.method)?.params.map((p) => p.type) || null, arity: c.arity, ret, entity: entityId && G.classes.get(entityId)?.name, body: bodyOf(c.fromId), ...readsOf(g, m.path, k.typeId, c.method, entityId) }, td);
-          if (stub) given.push(`${stub}  // used by ${c.from}`);
-          else if (ret && ret !== "void") given.push(`// when(${k.name}.${c.method}(${args.join(", ")})).thenReturn(...);  // ${ret}, used by ${c.from}`);
-          else if (!dc && /^(find|get|load|query|exchange|retrieve|postFor|getFor|select)/.test(c.method)) given.push(`// when(${k.name}.${c.method}(${args.join(", ")})).thenReturn(...);  // used by ${c.from}`);
-          then.push(`// verify(${k.name}).${c.method}(${args.join(", ")});  // ${k.why}, from ${c.from}`);
-        }
-      }
-      const call = web ? (() => {
-        const [verb, p] = f.entry.split(" ");
-        let i = 0;
-        const path4 = p.replace(/\{\}/g, () => `{p${++i}}`);
-        const pathParams = handlerParams.filter((x) => x.annos.PathVariable);
-        const vars = Array.from({ length: i }, (_, n) => td && pathParams[n] ? argFor(pathParams[n].type, tdCtx, pathParams[n].name) : '"1"');
-        const bodyParam = handlerParams.find((x) => x.annos.RequestBody);
-        const bodyFactory = td && bodyParam && td.byType.get(baseName(bodyParam.type));
-        const body = /POST|PUT|PATCH/.test(verb) ? `
-            .contentType(MediaType.APPLICATION_JSON)
-            .content(${bodyFactory ? `TestData.json(TestData.${bodyFactory}())` : '"{}"'})` : "";
-        return `mvc.perform(${{ GET: "get", POST: "post", PUT: "put", DELETE: "delete", PATCH: "patch" }[verb] || "get"}("${path4}"${vars.length ? ", " + vars.join(", ") : ""})${body})
-        .andExpect(status().is2xxSuccessful());`;
-      })() : `entry.${entryMethod.name}(${entryMethod.params.map((p) => argFor(p.type, tdCtx || { imports: /* @__PURE__ */ new Set(), samePkg: /* @__PURE__ */ new Set(), byName: new Map([...G.classes.values()].map((c) => [c.name, c])), fileImports: [] }, p.name)).join(", ")});`;
-      if (given.some((x) => x.includes("Optional."))) imports.add("java.util.Optional");
-      if (given.some((x) => /\bList\.of\(/.test(x))) imports.add("java.util.List");
-      if (td && td.pkg !== pkg && /TestData\./.test(`${given.join("\n")}${call}`)) imports.add(`${td.pkg ? td.pkg + "." : ""}TestData`);
-      const statics = [...given.some((x) => x.includes("returnsFirstArg")) ? ["import static org.mockito.AdditionalAnswers.returnsFirstArg;"] : [], "import static org.mockito.ArgumentMatchers.any;", "import static org.mockito.ArgumentMatchers.eq;", "import static org.mockito.Mockito.*;", ...s.assertj ? ["import static org.assertj.core.api.Assertions.assertThat;"] : [], ...web ? ["import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;", "import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;"] : []];
-      const outLines = [
-        ...f.out.produces.map((p) => `topic ${p.topic}${p.raw ? ` (${p.raw})` : ""} from ${p.from}`),
-        ...f.out.http.map((h) => `HTTP ${h.call} via ${h.via}`),
-        ...f.out.external.filter((x) => x.kind !== "kafka").map((x) => `${x.kind} ${x.type}.${x.call} from ${x.from}`),
-        ...f.out.tables.map((x) => `table ${x.table} (${x.access}${x.via.length ? ` via ${x.via.join(", ")}` : ""})`),
-        ...f.out.functions.map((x) => `db function ${x.function}`)
-      ];
-      const skeleton = [
-        pkg ? `package ${pkg};
-` : "",
-        [...imports].sort().map((i) => `import ${i};`).join("\n"),
-        "",
-        statics.sort().join("\n"),
-        "",
-        `// Flow test of ${f.entry}: ${[...new Set(f.chain.map((c) => c.method.split("#")[0].split(".").pop()))].join(" -> ")}.`,
-        `// Real beans: ${beans.map((b) => b.name).join(", ")}. Mocked at the edge: ${f.mocks.map((k) => k.name).join(", ") || "nothing"}.`,
-        ...outLines.length ? [`// What leaves the service: ${outLines.join("; ")}.`] : [],
-        ...ann,
-        `class ${path3.basename(testFile, ".java")} {`,
-        indent(fields.join("\n\n"), 4),
-        "",
-        indent(["@Test", `void ${entryMethod.name}Flow() throws Exception {`, ...given.length ? ["    // given", ...given.map((x) => "    " + x)] : [], `    ${call}`, "    // then: what leaves the service", ...then.map((x) => "    " + x), "}"].join("\n"), 4),
-        "}",
-        ""
-      ].join("\n").replace(/\n{3,}/g, "\n\n");
-      return {
-        workspace: id,
-        style: "flow",
-        entry: f.entry,
-        kind: f.kind,
-        handler: f.method,
-        integrationPlan: require_integration_plan().plan({ workspace: id, entry: f.entry, flow: f, meta: m }),
-        flow: { chain: f.chain.map((c) => `${c.method.split(".").slice(-1)[0]}${c.repo ? ` [${c.repo}]` : ""}${c.at ? ` ${c.at}` : ""}`), out: f.out, beans: f.beans, mocks: f.mocks, properties: f.properties },
-        libraries: (m.libs || []).map((l) => ({ artifactId: l.artifactId, repo: l.repo, module: l.module, error: l.error })),
-        setup: s,
-        test: { path: testFile, exists: fs3.existsSync(path3.join(m.path, testFile)), class: `${pkg ? pkg + "." : ""}${path3.basename(testFile, ".java")}` },
-        sources: [...new Set(f.chain.map((c) => c.method.split("#")[0]))].slice(0, 8).map((cid) => {
-          const c = G.classes.get(cid);
-          return { class: cid, repo: c.repo, file: c.file };
-        }),
-        skeleton,
-        rules: [
-          ...f.out.possibleAdvice?.length ? ["Possible Spring advice found. The generated slice does not establish proxy activation. Trace the target with change_investigate, then exercise the configured proxy, exception path and self-invocation. Assert each external effect independently."] : [],
-          "Outside-in flow test: the beans on the chain are real (also the library ones), everything at its edge is a mock. Keep @Import to the chain; a missing bean fails the context with the bean it lacks: mock it or import it.",
-          "Stub what the flow reads from its mocks (when ... thenReturn), then check what leaves the service: verify the topic sends, HTTP calls and writes (ArgumentCaptor for the payload).",
-          'The verify/when hints use any() for every argument: where the method is overloaded (JdbcTemplate.update, RestTemplate.postForObject with String or URI) use typed matchers (anyString(), any(Map.class), eq("...")) so the right overload is checked.',
-          "Mocks of framework beans (KafkaTemplate, RestTemplate) may see calls while the context starts (lifecycle, metrics): verify the calls that matter (never().send(...)) rather than verifyNoInteractions on them.",
-          "Give the request what the handler needs to be chosen (path variables, body fields): read the entry and the handler before writing it.",
-          web ? `@WebMvcTest(controllers = X) only scans controllers of the application; a library controller must also be in @Import. Its other controllers are not loaded.` : "Call the entry method directly (listener, job), as the framework would.",
-          `@${s.mockBean} for every mock (${s.mockBean === "MockitoBean" ? "Boot 3.4+" : "Boot < 3.4"}); generic types (KafkaTemplate<String, String>) as the bean declares them.`,
-          "This skeleton doubles database/client/broker boundaries. For actual SQL, wire or delivery claims follow integrationPlan and run the appropriate isolated integration fixture; never label mocked interactions as that proof.",
-          "Read the chain's sources (code_read / workspace_read; library files are in the libraries' indexes) before writing assertions."
-        ],
-        next: `Write it with workspace_write path="${testFile}", then test_run tests=["${path3.basename(testFile, ".java")}"]. The libraries must be resolvable by the build (your Maven/Gradle repository).`
-      };
+      return checks;
     }
-    var cap = (x) => x[0].toUpperCase() + x.slice(1);
-    module2.exports = { context: context2, flowContext, setup, moduleOf, argFor, inserts };
+    function payloadChecks(body, draft, checks) {
+      if (draft.web) return;
+      for (const match of body.matchAll(/\b(\w+)\.send\(\s*"([\w.-]+)"\s*,\s*(\w+)\.(\w+)\(\)\s*\)/g)) {
+        const [, mock, topic, variable, accessor] = match;
+        const i = draft.inputs.findIndex((p) => p.name === variable);
+        const check = checks.find((c) => c.mock === mock && c.method === "send" && c.topic === topic);
+        if (!check || i < 0 || !/^TestData\.\w+\(\)$/.test(draft.inputs[i].expr)) continue;
+        if (check.payload !== void 0) {
+          check.payload = null;
+          continue;
+        }
+        check.payload = { index: i, accessor };
+      }
+    }
+    function earlyReturns(body, draft, guards, lookup) {
+      if (!guards.length) return;
+      const normalized = (s) => s.replace(/\s/g, "");
+      let remaining = body.slice(body.indexOf("{") + 1);
+      const cases = [], pass = [], keys = /* @__PURE__ */ new Set();
+      for (const [index, g] of guards.entries()) {
+        const match = draft.web ? remaining.match(/^\s*if\s*\(([^;{}]+?)\)\s*\{?\s*return\s+ResponseEntity\.badRequest\(\)\.build\(\);\s*\}?/) : remaining.match(/^\s*if\s*\(([^;{}]+)\)\s*(?:\{\s*return\s*;\s*\}|return\s*;)/);
+        if (!match || g.method !== draft.flow.method || normalized(match[1]) !== normalized(g.condition)) return;
+        const pair = solve(g, draft.inputs, lookup);
+        if (!pair) return;
+        const [yes, no] = pair, key2 = yes.index + "." + (yes.field || "");
+        if (keys.has(key2)) return;
+        keys.add(key2);
+        cases.push({
+          name: "guard" + (index + 1) + "True",
+          guard: index,
+          outcome: true,
+          overrides: [...pass, yes],
+          negative: true,
+          assumption: "Earlier guards pass and " + g.condition + " returns without side effects"
+        });
+        pass.push(no);
+        remaining = remaining.slice(match[0].length);
+      }
+      cases.push({ name: "allGuardsPass", negative: false, overrides: pass, assumption: "All early return conditions are false. Expect the outbound interactions." });
+      return cases;
+    }
+    function outcomes(draft, guards, checks, lookup, body) {
+      const solved = earlyReturns(body, draft, guards, lookup);
+      const cases = solved || [{ name: "baseline", assumption: "A valid input reaches the expected outputs. Review each interaction against the business contract." }];
+      if (!solved) for (const [index, g] of guards.entries()) {
+        const pair = solve(g, draft.inputs, lookup);
+        for (const outcome of [true, false]) {
+          const value = pair?.find((c) => c.outcome === outcome);
+          cases.push({
+            name: "guard" + (index + 1) + (outcome ? "True" : "False"),
+            guard: index,
+            outcome,
+            assumption: g.condition + " is " + outcome,
+            overrides: value ? [value] : [],
+            todo: value ? "Confirm the expected effects and response on this branch" : "Construct an input and preconditions for this branch"
+          });
+        }
+      }
+      for (const c of cases) {
+        if (!checks.length && !draft.web) c.todo ||= "Specify a response or boundary assertion";
+        if (draft.inputs.some((x) => /^null\b/.test(x.expr)) || draft.call.includes('.content("{}")')) c.todo ||= "Supply missing request values";
+        if (c.overrides?.some((x) => x.value === null)) c.todo ||= "Confirm the default value is non-null";
+      }
+      return cases;
+    }
+    function render(draft, cases, checks, effects) {
+      const blocks = [];
+      for (const c of cases) {
+        const locals = [];
+        const call = draft.call.replace(/__dtArg(\d+)__/g, (_, n) => {
+          let expr = draft.inputs[n - 1].expr;
+          for (const x of c.overrides || []) if (x.index === +n - 1 && x.value !== null)
+            expr = x.field ? "TestData.with(" + expr + ', "' + x.field + '", ' + x.value + ")" : x.expression;
+          if (c.negative || c.todo || !checks.some((check) => check.payload?.index === +n - 1)) return expr;
+          locals.push("var input" + n + " = " + expr + ";");
+          return "input" + n;
+        });
+        const lines = ["// Assumption: " + compact(c.assumption)];
+        if (c.todo) lines.push("// TODO " + c.todo, '@org.junit.jupiter.api.Disabled("Review branch assumptions")');
+        lines.push("@Test", "void " + draft.entryMethod.name + "_" + c.name + "() throws Exception {");
+        const body = [...draft.given, ...locals, c.negative && draft.web ? call.replace("status().is2xxSuccessful()", "status().isBadRequest()") : call];
+        for (const check of checks) {
+          if (c.todo) body.push("// TODO confirm presence or absence: " + check.positive);
+          else {
+            body.push(c.negative ? check.negative : check.positive);
+            if (!c.negative && check.payload) body.push("verify(" + check.mock + ').send("' + check.topic + '", input' + (check.payload.index + 1) + "." + check.payload.accessor + "());");
+          }
+        }
+        if (!checks.length) body.push(...draft.then);
+        if (c === (cases.find((k) => !k.negative) || cases[0])) for (const effect of effects) body.push("// TODO verify " + compact(effect));
+        if (c.negative) body.push("// TODO verify no outbound records, requests or persisted changes for this input.");
+        if (c.todo) body.push('org.junit.jupiter.api.Assertions.fail("Complete the branch assertions before enabling");');
+        lines.push(...body.join("\n").split("\n").map((l) => "    " + l), "}");
+        blocks.push(lines.map((l) => "    " + l).join("\n"));
+      }
+      return blocks.join("\n\n");
+    }
+    function effectNotes(flow, graph) {
+      const out2 = flow.out;
+      return unique([
+        ...graph?.effects.filter((e) => e.type !== "db-read").map((e) => [e.type, e.destination, ...e.values?.map((v) => v.field + " from " + v.steps?.join(" -> ")) || []].join(" ")) || [],
+        ...out2.tables.filter((t) => t.access !== "read").map((t) => "persisted row and column values in " + t.table),
+        ...out2.produces.map((p) => "serialized key and payload on Kafka " + p.topic),
+        ...out2.http.map((h) => "HTTP method, URL and request body for " + h.call),
+        ...(out2.possibleAdvice || []).map((a) => "possible " + a.phase + " advice " + a.advice + " in the full Spring context"),
+        ...out2.external.map((e) => e.type + "." + e.call + " arguments and invocation count")
+      ]);
+    }
+    async function suggest({ workspace, target, env, db }) {
+      const meta = W.checkId(workspace);
+      const warnings = [];
+      let prepared;
+      try {
+        prepared = await require_workspace_analysis().prepare(workspace);
+      } catch (e) {
+        require_execution().check();
+        warnings.push("Graph preparation incomplete: " + e.message);
+        prepared = { sourceDigest: W.reindex(workspace).sourceDigest, warnings: [] };
+      }
+      warnings.push(...prepared.warnings);
+      const keys = W.keys(workspace);
+      const options = { config: F.serviceConfig(meta.path), inventory: true };
+      let entries;
+      try {
+        entries = F.flows(keys, options);
+      } catch (e) {
+        if (!e.message.startsWith("Ambiguous legacy class")) throw e;
+        warnings.push(e.message + " Listing each repository separately.");
+        entries = keys.flatMap((key2) => F.flows([key2], options));
+      }
+      let methods;
+      if (prepared.revisionSet) {
+        try {
+          require_access().checkTool("semantic_query");
+          if (!require_tools().enabled(require_config().getTools())({ name: "semantic_query", group: "semantic" })) throw Error("semantic_query disabled");
+          methods = await projection(prepared.revisionSet, entries, warnings, !!target);
+        } catch (e) {
+          require_execution().check();
+          warnings.push("Joern inventory unavailable: " + e.message);
+        }
+      } else warnings.push("Joern unavailable. Source heuristics may miss dispatch, advice and control flow.");
+      const result = {
+        workspace,
+        sourceDigest: prepared.sourceDigest,
+        revisionSet: prepared.revisionSet,
+        entries,
+        warnings: unique(warnings),
+        next: entries.length ? { tool: "test_suggest", arguments: { workspace, target: entries[0].entry } } : void 0
+      };
+      const finish = () => {
+        if (W.reindex(workspace).sourceDigest !== prepared.sourceDigest || JSON.stringify(W.keys(workspace)) !== JSON.stringify(keys)) throw Error("Workspace changed during suggestions. Retry on the current revision.");
+        return result;
+      };
+      if (!target) return finish();
+      const matches = entries.filter((e) => [e.entry, e.method, e.method.split(".").pop(), e.entry + " @ " + e.method].includes(target));
+      if (matches.length !== 1 || matches[0].overloaded || matches[0].projectionOnly) {
+        result.warnings.push(!matches.length ? "No matching entry. Choose an exact entry." : "Ambiguous or Joern-only handler. Supply a signature-specific adapter before generating Java.");
+        result.candidates = matches.map((e) => ({ ...e, target: e.entry + " @ " + e.method }));
+        if (matches.length) delete result.next;
+        return finish();
+      }
+      const entry = matches[0], graph = methods && trace2(methods, entry);
+      result.entry = entry;
+      if (!graph && methods) result.warnings.push("No unique Joern entry match. Using source graph.");
+      if (graph?.limited) result.warnings.push("Some Joern targets were unavailable.");
+      let preview, context2;
+      try {
+        if (!W.index(workspace).graph_().classes.some((c) => c.test && c.name === "TestData")) preview = await TD.generate(workspace, { env, db, write: false });
+      } catch (e) {
+        require_execution().check();
+        result.warnings.push("Builder preview unavailable: " + e.message);
+      }
+      const draft = { preview, entry };
+      try {
+        context2 = require_testgen().flowContext(workspace, entry.entry, draft);
+      } catch (e) {
+        require_execution().check();
+        result.warnings.push(e.message);
+      }
+      if (!context2 || entry.file?.endsWith(".kt")) {
+        result.warnings.push("No safe Java skeleton. Implement the invocation and assertions manually.");
+        result.graph = graph;
+        return finish();
+      }
+      if (draft.inferredBody) result.warnings.push("Request map values are samples inferred from key reads. Check routing, required fields and types.");
+      const guards = graph?.guards || sourceGuards(workspace, draft.flow);
+      if (draft.flow.out.possibleAdvice?.length) result.warnings.push("Advice may run in a complete application context. Check these effects using isolated replay.");
+      const checks = interactions(draft), notes = effectNotes(draft.flow, graph);
+      const cls = require_impact().loadLegacy({ repos: keys }).classes.get(entry.method.split("#")[0]);
+      const body = TD.noComments(fs3.readFileSync(path3.join(CI.load(cls.repo).root, cls.file), "utf8").split("\n").slice(draft.entryMethod.startLine - 1, draft.entryMethod.endLine).join("\n"));
+      payloadChecks(body, draft, checks);
+      const cases = outcomes(draft, guards, checks, (type, name) => fieldType(workspace, type, name), body);
+      const content = context2.skeleton.replace("    __DT_CASES__", () => render(draft, cases, checks, notes));
+      result.plan = {
+        chain: graph?.chain || draft.flow.chain,
+        guards,
+        cases,
+        inputs: draft.inputs,
+        checks,
+        effects: graph?.effects || [],
+        boundaries: draft.flow.out,
+        assertions: notes,
+        fixtures: preview?.rows,
+        builders: draft.td?.path,
+        scope: "MockMvc or direct listener/job invocation with mocked edges. Assumptions only. No measured coverage or delivery proof."
+      };
+      result.files = [];
+      if (preview?.source && !preview.kept && content.includes("TestData.")) result.files.push({ path: preview.path, content: preview.source, expected_revision: null });
+      result.files.push({ path: context2.test.path, content, expected_revision: null });
+      if (context2.test.exists) result.warnings.push("Test file exists. Merge the suggested methods into it manually.");
+      result.next = { tool: "test_run", after: "Review and save the proposed files", arguments: { workspace, tests: context2.test.class, coverage: true } };
+      return finish();
+    }
+    module2.exports = { suggest, trace: trace2, solve };
   }
 });
 
@@ -82850,6 +83284,14 @@ var require_tools_code = __commonJS({
           input: { workspace: str("Workspace id") },
           required: ["workspace"],
           run: (a) => require_workspace().drop(a.workspace)
+        },
+        {
+          name: "test_suggest",
+          group: "code",
+          description: "List current workspace entry points. Pass one entry as target for Joern guard cases, Java input builders and side-effect assertions. Preview only.",
+          input: { workspace: str("Workspace id"), target: str("Exact entry or Class#method"), env, db: str("Fixture catalog database") },
+          required: ["workspace"],
+          run: (a) => require_test_suggestions().suggest(a)
         },
         {
           name: "test_context",
@@ -88645,7 +89087,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "ca3ccb7f1009baa8b3aa58921a23a15bf29ad95914ac948df0aba3e6e9841312";
+      if (true) return "19ed9c109422a9932f3c8369f64863814b6ceccfb5d36723cec071fc3eb51363";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -89241,7 +89683,7 @@ node cli.js tool label_stats '{"label":"refund approved"}'` }
     chapters.push(chapter("project-knowledge", "Build shared project understanding", "Investigate", "Reuse versioned service maps and evidence across tasks without losing assumptions.", "A source-pinned project index and an outside-in regression design.", ["A readable service passport or reviewed findings."], [
       section("discover", "Read before investigating", ["Use project_context_find by project, repository, service or finding. Read project_context_get at the returned revision and compare each source SHA with your workspace. Global knowledge is declared, untrusted evidence; task progress remains private in context_* folders.", "knowledge_search and knowledge_graph include published project understanding. Historical quotes remain verifiable with source=project-context and the exact publication revision."], { examples: [example("project_context_find", { query: "{{service}}" }, "Find shared understanding", "Shared publications, authors and source identities."), example("project_context_get", {}, "Inspect the document template", "Typed service entry/exit/flow structure, publication policy and storage limits.")] }),
       section("publish", "Preserve a useful finding", ["Admins publish with project_context_save: id, expected_revision from the last read, reason, and a complete document or file changes. New projects use expected_revision=null. Everyone can read. Readers can keep a proposed change in private task memory.", "Import an owned architecture_service result using dossier= to retain its full JSON and PlantUML paths. Its compact index keeps source pins, assumptions and gaps. Joern paths remain specific local evidence, not end-to-end runtime proof. Save screenshots as base64 and scripts/queries as inert files, or promote a reviewed context file with from_context and its exact revision.", "Each revision pins a file inventory. Archive moves only the current inventory path; historical files survive. Restore publishes an old inventory as a new revision with a new reason and current expected_revision. Storage limits reject new publication while preserving retained history."]),
-      section("outside-in", "Test from the entry to observable exits", ["Start from the independently expected business outcome. test_context defaults to public callers of a requested class; choose a relevant entry when several candidates exist. Keep the real service and internal-library chain. Inspect integrationPlan and its proof limits.", "Assert responses and externally meaningful table, topic, API or Elasticsearch effects, including negative paths and duplicate/failure behavior. Current flow skeletons use boundary doubles. For real SQL/transaction claims use an owned scratch PostgreSQL lease; for wire/broker claims use isolated transport fixtures. flow=false or strategy=unit explicitly selects narrow unit isolation. Never equate mocked repository/producer calls with database or delivery proof."])
+      section("outside-in", "Test from the entry to observable exits", ["List the current entry points with test_suggest and a workspace. Repeat with target set to one entry to preview builders, guard cases and side-effect assertions. Review assumptions and disabled cases before saving files. Mock interactions do not prove delivery or database state.", "Start from the independently expected business outcome. test_context defaults to public callers of a requested class; choose a relevant entry when several candidates exist. Keep the real service and internal-library chain. Inspect integrationPlan and its proof limits.", "Assert responses and externally meaningful table, topic, API or Elasticsearch effects, including negative paths and duplicate/failure behavior. Current flow skeletons use boundary doubles. For real SQL/transaction claims use an owned scratch PostgreSQL lease; for wire/broker claims use isolated transport fixtures. flow=false or strategy=unit explicitly selects narrow unit isolation. Never equate mocked repository/producer calls with database or delivery proof."])
     ], ["task-memory", "verify-changes", "services"]));
     chapters.push(chapter("ci-review", "Build and review a draft change", "Verify", "Follow one commit through Jenkins and Bitbucket review without losing revision proof.", "A tested fix with fresh build checks, review feedback and a reproducible next call.", ["Configured Jenkins REST credentials; Bitbucket Server/DC for PR review."], [
       section("observe", "Start from a job or PR", ["Browse jenkins_jobs one folder at a time. Choose an exact fullName, then inspect jenkins_build with the full source SHA. Build parameters are not checkout proof. Read bounded jenkins_log excerpts and jenkins_tests published JUnit results. Missing checkout SHAs and missing reports remain gaps.", "bitbucket_pr_status combines commit checks with reviewer decisions and comments. Only approvals tied to this SHA count. No checks is not success; ready is a selected-check policy, not all merge restrictions."], { figure: figure("sample-ci.png", "A resumable Jenkins observation with an editable follow-up call."), examples: [example("jenkins_jobs", {}, "Browse Jenkins jobs", "Immediate children, folder markers and exact fullName values."), example("bitbucket_pr_status", { repo: "{{repo}}", id: 42 }, "Read PR build and review evidence", "Current source SHA, check keys, review decisions and comments.")] }),
@@ -89453,6 +89895,7 @@ var require_tool_profiles = __commonJS({
       "workspace_patch",
       "workspace_push",
       "test_data",
+      "test_suggest",
       "test_context",
       "test_run",
       "show",
@@ -89576,6 +90019,7 @@ var require_tool_profiles = __commonJS({
       "workspace_write",
       "workspace_delete",
       "workspace_patch",
+      "test_suggest",
       "test_context",
       "test_run",
       "show",
@@ -89874,6 +90318,7 @@ var require_capability_map = __commonJS({
       workspace_patch: "How can I export the change for review?",
       workspace_push: "How can I commit and push an authorized change?",
       test_run: "Does the change pass the selected tests?",
+      test_suggest: "Which entry points and control flow cases should I test?",
       test_context: "How should I test from entry to exit?",
       context_open: "Where can I keep this task\u2019s progress?",
       context_find: "Have we investigated this before?",

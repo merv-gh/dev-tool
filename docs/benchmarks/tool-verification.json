@@ -1,6 +1,6 @@
 {
   "protocol": "dt.release-inventory/v1",
-  "sourceDigest": "ca3ccb7f1009baa8b3aa58921a23a15bf29ad95914ac948df0aba3e6e9841312",
+  "sourceDigest": "19ed9c109422a9932f3c8369f64863814b6ceccfb5d36723cec071fc3eb51363",
   "tools": [
     {
       "name": "find",
@@ -1331,6 +1331,18 @@
       "resultContract": false,
       "referenceTests": [
         "test/workbench-model-eval.test.js"
+      ],
+      "integrationReferences": []
+    },
+    {
+      "name": "test_suggest",
+      "group": "code",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/flows.test.js",
+        "test/test-suggestions.test.js"
       ],
       "integrationReferences": []
     },
@@ -3623,6 +3635,7 @@
         "test/model-discovery-eval.test.js",
         "test/result-operations.test.js",
         "test/server.test.js",
+        "test/test-suggestions.test.js",
         "test/tool-contracts.test.js",
         "test/tool-output.test.js",
         "test/trace-discovery.test.js",

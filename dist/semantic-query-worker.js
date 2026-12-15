@@ -2423,7 +2423,7 @@ var require_semantic_listing = __commonJS({
       fs.mkdirSync(path.dirname(target), { recursive: true, mode: 448 });
       fs.writeFileSync(target, zlib.gzipSync(bytes, { level: 1 }), { mode: 384 });
     }
-    function listing(a, db, ports, locate, allowSource) {
+    function listing(a, db, ports, locate, allowSource, testing) {
       const get = db.prepare("select raw from records where type='symbol' and id=?");
       const body = db.prepare("select raw from records where method=? and type in ('call','guard','fact') order by line, id limit 501");
       const parents = db.prepare("select c.method from targets t join records c on c.type='call' and c.id=t.call_id where t.target_id=? limit 65");
@@ -2495,13 +2495,13 @@ var require_semantic_listing = __commonJS({
                 continue;
               }
               pending.add(String(target));
-              calls.push({ target: String(target), line: r.line, callback: r.callbackTargets?.includes(target) || void 0 });
+              calls.push({ target: String(target), line: r.line, args: testing ? r.arguments?.filter((a2) => a2.index > 0).map((a2) => ({ index: a2.index, code: a2.code })) : void 0, callback: r.callbackTargets?.includes(target) || void 0 });
             }
           }
           const code = r.expression || r.code;
-          if (!lines && code) fragments.push({ line: r.line, code: code.slice(0, 1200), kind: r.type === "guard" ? "guard" : r.kind });
+          if ((!lines || testing) && code) fragments.push({ line: r.line, code: code.slice(0, 1200), kind: r.type === "guard" ? "guard" : r.kind, control: testing && r.type === "guard" ? r.kind : void 0 });
         }
-        const method = { ...loc, id, name: m.fullName || m.name, lines, fragments, calls, ports: attached.get(id) || [], entry: entries.has(id) };
+        const method = { ...loc, id, params: testing ? m.parameters?.map((p) => ({ name: p.name, index: p.index })) : void 0, name: m.fullName || m.name, lines, fragments, calls, ports: attached.get(id) || [], entry: entries.has(id) };
         size += Buffer.byteLength(JSON.stringify(method));
         methods.push(method);
       }
@@ -2903,7 +2903,8 @@ var require_semantic_snapshot = __commonJS({
         databases[i],
         pair ? inventories[i].slice(0, versions[i].rows.length) : selected,
         (r) => locate(a, r, origin),
-        args.listingSource === true
+        args.listingSource === true,
+        args.testSuggestions === true
       ));
       return {
         listings,

@@ -134,6 +134,14 @@ test('flow test context: the chain\'s beans imported, the edge mocked, propertie
   assert.ok(ws.libs.every(l => /the passport of orders-service/.test(l.found)), 'library code from the passport: nothing fetched for running tests');
   const investigation=await require('../lib/tools').call('change_investigate',{workspace:ws.id,target:'OrderService#place'});
   assert.ok(investigation.effects.some(e=>e.target==='orders.placed'),JSON.stringify(investigation.effects));
+  const suggestions=await require('../lib/tools').call('test_suggest',{workspace:ws.id,target:'POST /process/{}'});
+  assert.deepEqual(suggestions.entries.map(e=>e.kind).sort(),['http','kafka','scheduled']);
+  assert.ok(suggestions.entry.repo.startsWith('LIB/commons/acme-web-starter'));
+  assert.deepEqual(suggestions.plan.checks.map(c=>c.method).sort(),['postForObject','save','send','update']);
+  assert.match(suggestions.files.at(-1).content,/orders.placed/);
+  assert.match(suggestions.files.at(-1).content,/customer.*amount/);
+  assert.match(suggestions.files.at(-1).content,/"order"\)/);
+
   const c = require('../lib/testgen').context(ws.id, 'POST /process/order');
   assert.equal(c.style, 'flow');
   assert.equal(c.test.path, 'src/test/java/com/acme/orders/ProcessControllerProcessFlowTest.java');
