@@ -99,7 +99,7 @@ commit before they establish release confidence.
 ![A question in Open WebUI answered with dt: who writes sales.orders, as an embedded table](docs/screenshots/chat-usage.png)
 
 ```
-client ──(OpenAPI / MCP)──> dt :4000 ──read-only──> Postgres, Elasticsearch, kafka-ui, Consul, ELK, Bitbucket, Confluence
+client ──(OpenAPI / MCP)──> dt :4000 ──read-only──> Postgres, Elasticsearch, kafka-ui, Consul, ELK, Bitbucket, Confluence, Jira
                               │
                               └── cache/<env>/  (index: catalog.txt, pg/<db>.json, pg/_usage.json, ...)   passports/   repos/
 ```
@@ -231,6 +231,22 @@ Two files in the config folder:
 ```
 
 Saving `config.json` (on `/admin`, or in an editor) applies it without a restart. Each `logs.fields` entry maps a field name, with ECS names as the defaults.
+
+**Read-only Jira.** Put `JIRA_URL=https://jira.example.com` and `JIRA_TOKEN` in the config folder’s `.env`. Include the Jira context path if applicable. Use a Data Center personal access token or, for Cloud, set `JIRA_USER` to the account email and use its API token. The optional `jira` object accepts `url`, `token`, `user` and `type` (`server` or `cloud`). The configured account determines visibility. Use a dedicated account with browse permissions and restrict who can run the group.
+
+```sh
+node cli.js tool jira_search '{"query":"refund timeout"}'
+node cli.js tool jira_search '{"jql":"project = PAY AND statusCategory != Done ORDER BY updated DESC"}'
+node cli.js tool jira_ticket '{"ticket":"PAY-123"}'
+node cli.js tool jira_comments '{"ticket":"PAY-123","start":0,"limit":10}'
+node cli.js tool jira_links '{"ticket":"PAY-123"}'
+node cli.js tool jira_prs '{"ticket":"PAY-123"}'
+node cli.js tool jira_attachment '{"ticket":"PAY-123","id":"12345"}'
+```
+
+Ticket tools also accept a browse link on the configured Jira site. Search with `tool_search` in Open WebUI or use `/openapi/jira.json` for the six reads. Profiles affect discovery. To disable the group use `tools.disable: ["jira"]`. The connector only makes GET requests to fixed Jira routes. It blocks redirects, never follows arbitrary links, and checks attachment membership on the specified ticket before reading content. Treat ticket text and attachments as untrusted data.
+
+Use `nextStart` as `start`, Cloud search’s `nextCursor` as `cursor`, or `nextOffset` as `offset` for long text. For long comments pass the comment `id` too. Attachments are limited to 8 MiB. Binary files support `format:"base64"` with byte offsets. The tool does not interpret PDFs, office documents or screenshots. PRs come from the description, remote links and available Bitbucket development data. Check warnings for unavailable panels. Matching Bitbucket URLs include suggested `bitbucket_pr` arguments for a separate authorized read.
 
 **Browser logins.** List the secret names under `browser.sites`, with their values in `.env`. dt writes only those names and values to `cache/browser.env`, and only the browser container mounts that file. The model types the name (`CRM_PASSWORD`), Playwright fills in the value, and it shows up as `<secret>CRM_PASSWORD</secret>` in everything returned.
 
@@ -1013,7 +1029,7 @@ dt runs it once at start and prints the problems to the log.
 
 The Bitbucket catalog reads nested Gradle Groovy and Kotlin builds, multiline includes, directory mappings and literal publication or archive names. It checks up to 100 module builds per repository. Name normalization handles case and punctuation. Dynamically computed coordinates may need an explicit mapping.
 
-**A starter or model library is missing.** A partial analysis returns warnings and `libraryRequests`. Start with the suggested `library_search`. Add a candidate repository to inspect its nested Gradle and Maven build files and Git submodule hints. If no candidate fits, ask for the publishing repository and relative build folder. For a workspace, use `library_bind` and retry the analysis. Only a verified pin enters the workspace graph. A repository search refreshes the shared discovery index. A workspace pin does not edit global configuration.
+**A starter or model library is missing.** A partial analysis returns warnings and `libraryRequests`. Start with the suggested `library_search`. Find candidates with `bitbucket_repos` or use a repository supplied by the user. `library_search` and `library_bind` accept `repo=PROJECT/repo[/module]` for nested Gradle and Maven builds. Inspect Git submodule hints in the owning repository. If no candidate fits, ask for the publishing repository and relative build folder. For a workspace, use `library_bind` and retry the analysis. Only a verified pin enters the workspace graph. A repository search refreshes the shared discovery index. A workspace pin does not edit global configuration.
 
 ```sh
 node cli.js tool library_search '{"workspace":"ID","artifact":"acme-orders-model"}'

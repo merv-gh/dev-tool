@@ -6,7 +6,12 @@ class StockProbe {
                 long expected = packs > 0 && available / 6 >= packs ? packs * 6 : 0;
                 boolean accepted = Stock.reserve(packs, available);
                 if (accepted != (expected != 0) || Stock.total != expected)
-                    throw new AssertionError("incorrect reservation");
+                    throw new AssertionError("incorrect reservation for " +
+                        "packs=" + packs
+                        + ", available=" + available
+                        + ", expected debit=" + expected
+                        + ", observed debit=" + Stock.total
+                        + ", accepted=" + accepted);
             }
         }
     }

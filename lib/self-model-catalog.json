@@ -1,7 +1,7 @@
 {
   "protocol": "dt.repo-source/v1",
   "repo": "dev-tool",
-  "sourceDigest": "5929b416ad0021e1e51692987d847c5f4ae1a43a25ce9a070d28a175f0aaa738",
+  "sourceDigest": "cb93b9daf8a0f59ea82ae8007f862a7b8ce8bb09c14edcd22c6af974701c9605",
   "machines": [
     {
       "id": "IO.atomic-file",
@@ -1475,7 +1475,7 @@
       "consumers": [
         {
           "file": "lib/tools.js",
-          "line": 1059,
+          "line": 1060,
           "snippet": "const activation=require('./state-machine').create(require('./lifecycles').registry,prior?'active':'missing');"
         }
       ],
@@ -2766,7 +2766,7 @@
       "consumers": [
         {
           "file": "lib/testrun.js",
-          "line": 548,
+          "line": 572,
           "snippet": "const lifecycle = require('./state-machine').create(require('./lifecycles').testInvocation);"
         }
       ],
@@ -2806,7 +2806,7 @@
       "consumers": [
         {
           "file": "lib/testrun.js",
-          "line": 513,
+          "line": 533,
           "snippet": "const evidence = require('./state-machine').create(require('./lifecycles').testProof);"
         }
       ],
@@ -4477,7 +4477,7 @@
       "consumers": [
         {
           "file": "lib/migrate.js",
-          "line": 93,
+          "line": 94,
           "snippet": "const lifecycle = create(require('./lifecycles').configMigration);"
         }
       ],

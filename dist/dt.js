@@ -908,6 +908,7 @@ var require_config = __commonJS({
         };
       }
       out2.bitbucket = { url: "${BITBUCKET_URL}", token: "${BITBUCKET_HTTP_TOKEN}" };
+      out2.jira = { url: "${JIRA_URL}", token: "${JIRA_TOKEN}", user: "${JIRA_USER}" };
       out2.confluence = { url: "${CONFLUENCE_URL}", user: "${CONFLUENCE_USERNAME}", token: "${CONFLUENCE_API_TOKEN}" };
       out2.passports = { internalGroups: "${INTERNAL_GROUPS}" };
       out2.graph = { url: "${GRAPH_URL}" };
@@ -982,11 +983,12 @@ var require_config = __commonJS({
     };
     function getPersonal() {
       const s = load();
-      const bb = resolved("bitbucket"), cf = resolved("confluence"), pp = resolved("passports"), g = resolved("graph"), llm = resolved("llm");
+      const bb = resolved("bitbucket"), jira = resolved("jira"), cf = resolved("confluence"), pp = resolved("passports"), g = resolved("graph"), llm = resolved("llm");
       const v = s.lookup();
       return {
         found: s.format === "config.json" ? fs3.existsSync(SECRETS_FILE) : fs3.existsSync(path3.join(HOME, ".env.personal")),
         bitbucket: { url: trimUrl(bb.url), token: bb.token || void 0 },
+        jira: { url: trimUrl(jira.url || v("JIRA_URL")), token: jira.token || v("JIRA_TOKEN"), user: jira.user || v("JIRA_USER"), type: jira.type },
         confluence: { ...cf, url: trimUrl(cf.url) || "", user: cf.user || void 0, token: cf.token || void 0 },
         llm: { ...llm, baseUrl: trimUrl(llm.baseUrl || v("LLM_BASE_URL")) || "", key: llm.key || v("LLM_API_KEY"), model: llm.model || v("LLM_MODEL"), contextWindow: llm.contextWindow ?? v("LLM_CONTEXT_WINDOW"), compactAt: llm.compactAt ?? v("LLM_COMPACT_AT"), contextReserve: llm.contextReserve ?? v("LLM_CONTEXT_RESERVE"), compaction: llm.compaction ?? v("ENABLE_CONTEXT_COMPACTION"), compactionMode: llm.compactionMode ?? v("LLM_COMPACTION_MODE"), compactionModel: llm.compactionModel ?? v("LLM_COMPACTION_MODEL") },
         // Maven/Gradle group prefixes of your own libraries, for passports
@@ -18314,7 +18316,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "5929b416ad0021e1e51692987d847c5f4ae1a43a25ce9a070d28a175f0aaa738",
+      sourceDigest: "cb93b9daf8a0f59ea82ae8007f862a7b8ce8bb09c14edcd22c6af974701c9605",
       machines: [
         {
           id: "IO.atomic-file",
@@ -19788,7 +19790,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/tools.js",
-              line: 1059,
+              line: 1060,
               snippet: "const activation=require('./state-machine').create(require('./lifecycles').registry,prior?'active':'missing');"
             }
           ],
@@ -21079,7 +21081,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/testrun.js",
-              line: 548,
+              line: 572,
               snippet: "const lifecycle = require('./state-machine').create(require('./lifecycles').testInvocation);"
             }
           ],
@@ -21119,7 +21121,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/testrun.js",
-              line: 513,
+              line: 533,
               snippet: "const evidence = require('./state-machine').create(require('./lifecycles').testProof);"
             }
           ],
@@ -22790,7 +22792,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/migrate.js",
-              line: 93,
+              line: 94,
               snippet: "const lifecycle = create(require('./lifecycles').configMigration);"
             }
           ],
@@ -51829,6 +51831,7 @@ var require_tool_search = __commonJS({
     var STOP = new Set("a an and are as at be before but by can do does every for from get how i if in into is it its me my of on or our show that the their then these this through to use was we what when where which who why with without you your".split(" "));
     var cache = /* @__PURE__ */ new Map();
     var INTENTS = [
+      [/\b(jira|tickets?)\b/, ["jira_ticket", "jira_search", "jira_comments", "jira_links", "jira_prs", "jira_attachment"]],
       [/\b(missing library|internal librar(?:y|ies)|library_search|find artifact|submodules?|unresolved dependency|spring starters?)\b/, ["library_search", "library_bind", "bitbucket_repos", "bitbucket_files"]],
       [/\b(test suggestions?|suggest (?:entrypoint |integration )?tests?|test_suggest|entry ?point tests?|generate tests?|branch test cases)\b/, ["test_suggest", "test_context", "test_data"]],
       [/\b(scripts?|saved workflows?|saved queries|saved requests)\b/, ["script_search", "script_list", "script_get", "script_run"]],
@@ -51892,7 +51895,12 @@ var require_tool_search = __commonJS({
       return [];
     }
     function intents(query, names) {
-      const q = String(query || "").toLowerCase(), out2 = [...studioIntent(q), ...sourceIntent(q), ...workbenchIntent(q)].filter((name, i, all) => names.has(name) && all.indexOf(name) === i);
+      const q = String(query || "").toLowerCase();
+      const ticket = /\b(jira|jql|tickets?)\b/.test(q) || /\b[A-Z][A-Z0-9_]*-\d+\b/.test(query);
+      const jira = ticket ? [/\b(attachment|attachments|screenshots?)\b/.test(q) ? "jira_attachment" : /\bcomments?\b/.test(q) ? "jira_comments" : /\b(prs?|pull requests?)\b/.test(q) ? "jira_prs" : /\blinks?\b/.test(q) ? "jira_links" : /\b(find|search|jql|tickets)\b/.test(q) ? "jira_search" : "jira_ticket"] : [];
+      const explicit = /\b(jira|jql)\b/.test(q) || ticket && !/\b(notes?|folder|checkouts?|branch|memory|workspace|context)\b/.test(q) && /\b(read|show|open|description|comments?|attachments?|screenshots?|prs?|pull requests?|links?|search|find|tickets)\b/.test(q);
+      const local = [...studioIntent(q), ...sourceIntent(q), ...workbenchIntent(q)];
+      const out2 = (explicit ? [...jira, ...local] : [...local, ...jira]).filter((name, i, all) => names.has(name) && all.indexOf(name) === i);
       for (const [re2, tools] of INTENTS) if (re2.test(q)) {
         for (const name of tools) if (names.has(name) && !out2.includes(name)) out2.push(name);
       }
@@ -67224,7 +67232,7 @@ ${e.message}`, ms: Date.now() - started });
       const effects = observation && require_behavior_proof().finish(id, observation, cases);
       const ok = !cleanupErrors.length && r.code === 0 && counts.failed === 0 && counts.errors === 0 && !compile.length && counts.passed > 0;
       const outcome = effects && !effects.ok && r.code === 0 ? "failed" : ok ? "passed" : cleanupErrors.length ? "cleanup-failed" : r.killed ? "timeout" : compile.length ? "compile-error" : counts.tests === 0 ? "no-tests-ran" : counts.passed === 0 && counts.skipped === counts.tests ? "all-tests-skipped" : "failed";
-      record(id, root, cases, why ? "build" : "fast");
+      record(id, root, cases, why ? "build" : "fast", idx.list);
       if (coverageSession) {
         coverageSession.testOutcome = outcome;
         coverageSession.tests = tests;
@@ -67309,11 +67317,29 @@ ${e.message}`, ms: Date.now() - started });
       })(root);
       return require("crypto").createHash("sha1").update(parts.sort().join("\n")).digest("hex").slice(0, 12);
     }
-    function record(id, root, cases, mode) {
+    function testSources(root, files, classes) {
+      const sources = /* @__PURE__ */ new Map();
+      for (const { path: file } of files) {
+        const m = file.match(/(?:^|\/)src\/test\/(?:java|kotlin)\/(.+)\.(?:java|kt)$/);
+        if (!m) continue;
+        const cls = m[1].replaceAll("/", ".");
+        if (!classes.has(cls)) continue;
+        if (sources.has(cls)) {
+          sources.set(cls, null);
+          continue;
+        }
+        const full = path3.join(root, file);
+        if (!fs3.lstatSync(full, { throwIfNoEntry: false })?.isFile()) continue;
+        sources.set(cls, require("crypto").createHash("sha256").update(file + "\0").update(fs3.readFileSync(full)).digest("hex"));
+      }
+      return sources;
+    }
+    function record(id, root, cases, mode, files) {
       const { readJson, writeJson } = require_util2();
       const runs = readJson(runsFile(id), []);
       const fp = fingerprint(root), at = (/* @__PURE__ */ new Date()).toISOString();
-      for (const k of cases) runs.push({ test: `${k.class}#${k.name}`, status: k.status, fp, at, mode });
+      const sources = testSources(root, files, new Set(cases.map((k) => k.class)));
+      for (const k of cases) runs.push({ testFp: sources.get(k.class), test: `${k.class}#${k.name}`, status: k.status, fp, at, mode });
       writeJson(runsFile(id), runs.slice(-2e3));
     }
     function history(id, cases) {
@@ -67324,22 +67350,29 @@ ${e.message}`, ms: Date.now() - started });
       for (const k of Object.keys(out2)) out2[k] = out2[k].slice(-12);
       return out2;
     }
-    function proof(id) {
+    function proof(id, { patchFiles } = {}) {
       const runs = require_util2().readJson(runsFile(id), []);
       const by = /* @__PURE__ */ new Map();
       for (const r of runs) (by.get(r.test) || by.set(r.test, []).get(r.test)).push(r);
       const out2 = [];
+      const root = patchFiles && W.checkId(id).path;
+      const current = root && by.size ? fingerprint(root) : null;
+      const sources = root && testSources(root, patchFiles, new Set([...by.keys()].map((t) => t.split("#")[0])));
       for (const [test, rs] of by) {
         const last = rs[rs.length - 1];
         const evidence = require_state_machine2().create(require_lifecycles().testProof);
-        const red = rs.find((run2) => ["failed", "error"].includes(run2.status));
-        if (red) evidence.to("red-seen");
-        for (const run2 of rs) {
-          if (red && run2.status === "passed" && run2.at > red.at && run2.fp !== red.fp) evidence.to("changed-green-seen");
+        const expected = sources?.get(test.split("#")[0]);
+        if (root && (!expected || expected !== last.testFp || last.fp !== current)) {
+          out2.push({ test, verdict: "stale", runs: rs.length, last: last.status, fullBuild: false });
+          continue;
         }
+        const red = rs.findLast((run2) => ["failed", "error"].includes(run2.status));
+        if (red) evidence.to("red-seen");
+        if (red && last.status === "passed" && last.at > red.at && last.fp !== red.fp && last.testFp === red.testFp)
+          evidence.to("changed-green-seen");
         const greenAfter = evidence.is("changed-green-seen");
         const verdict = last.status !== "passed" ? "failing" : greenAfter ? "red-green" : red ? "green (failed only while the test itself changed)" : "green-only";
-        out2.push({ test, verdict, runs: rs.length, last: last.status, fullBuild: rs.some((r) => r.mode === "build" && r.status === "passed" && r.at >= (rs.filter((x) => x.status !== "passed").pop()?.at || "")) });
+        out2.push({ test, verdict, runs: rs.length, last: last.status, fullBuild: rs.some((r) => r.mode === "build" && r.status === "passed" && r.fp === last.fp && r.testFp === last.testFp && r.at >= (rs.filter((x) => x.status !== "passed").pop()?.at || "")) });
       }
       return out2;
     }
@@ -69473,9 +69506,9 @@ var require_library_search = __commonJS({
     var P = require_passport();
     function repository(value) {
       const [project, repo, ...rest] = String(value).split("/");
-      if (rest.length) throw Error("Use PROJECT/repo and supply the module separately");
+      if (rest.length && !B.safeDir(rest.join("/"))) throw Error("Invalid module path");
       G.validateRepo(project, repo);
-      return { project: project.toUpperCase(), repo };
+      return { project: project.toUpperCase(), repo, module: rest.join("/") || void 0 };
     }
     function allowed(name, group) {
       require_access().checkTool(name);
@@ -69497,9 +69530,11 @@ var require_library_search = __commonJS({
     async function search({ artifact, group, workspace, repo }) {
       const meta = workspace && require_workspace().checkId(workspace);
       const dependency = { artifactId: artifact, groupId: group };
-      let index = B.load(), warnings = [];
+      let index = B.load(), warnings = [], requestedModule;
       if (repo) {
-        const target = repository(repo);
+        const { module: module3, ...target } = repository(repo);
+        requestedModule = module3;
+        repo = target.project + "/" + target.repo;
         allowed("bitbucket_files", "bitbucket");
         allowed("bitbucket_file", "bitbucket");
         const { libraryResolutionTimeoutMs } = require_config().getPersonal();
@@ -69532,22 +69567,27 @@ var require_library_search = __commonJS({
         if (r.error) continue;
         const name = r.project + "/" + r.repo;
         if (r.limited) warnings.push(name + " build file preview limited");
-        for (const s of r.submodules || []) submodules.push({ repo: name, ...s });
+        for (const s of r.submodules || []) {
+          if (repo || tokens([s.dir, s.repositoryHint].join(" ")).some((t) => wanted.has(t))) submodules.push({ repo: name, ...s });
+        }
         for (const m of [{ ...r.self, dir: null }, ...r.modules || []]) {
-          const matches = exact.find((h) => h.project === r.project && h.repo === r.repo && h.module === m.dir);
+          if (requestedModule && m.dir !== requestedModule) continue;
+          const matches2 = exact.find((h) => h.project === r.project && h.repo === r.repo && h.module === m.dir);
           const words = new Set(tokens([r.repo, m.dir, m.artifactId].join(" ")));
           const overlap = [...wanted].filter((t) => words.has(t));
-          const score = matches?.score ?? Math.round(70 * overlap.length / Math.max(1, wanted.size));
+          const score = matches2?.score ?? Math.round(70 * overlap.length / Math.max(1, wanted.size));
           if (!score && !repo) continue;
+          const declared = m.groupId || r.self?.groupId;
+          const compatible = !group || !declared || declared === group;
           candidates.push({
             repo: name,
             module: m.dir,
             artifact: m.artifactId,
-            group: m.groupId || r.self?.groupId,
+            group: declared,
             build: m.build,
             score,
-            why: matches?.why || "matching terms: " + overlap.join(", "),
-            ...workspace && m.artifactId === artifact ? { next: { tool: "library_bind", arguments: { workspace, artifact, group, repo: name, module: m.dir || void 0 } } } : {}
+            why: matches2?.why || "matching terms: " + overlap.join(", "),
+            ...workspace && compatible && m.artifactId === artifact ? { next: { tool: "library_bind", arguments: { workspace, artifact, group, repo: name, module: m.dir || void 0 } } } : {}
           });
         }
       }
@@ -69555,6 +69595,9 @@ var require_library_search = __commonJS({
       const filter = tokens(artifact).filter((t) => !["starter", "spring", "boot", "models", "model", "core"].includes(t)).sort((a, b) => b.length - a.length)[0] || artifact;
       const hint = submodules.find((s) => s.repositoryHint && s.repositoryHint !== repo);
       const inspect = hint && { tool: "library_search", arguments: { workspace, artifact, group, repo: hint.repositoryHint } };
+      const matches = candidates.filter((c) => c.next);
+      const search2 = { tool: "bitbucket_repos", arguments: { filter } };
+      const ask = request({ artifactId: artifact, groupId: group }).ask;
       return {
         artifact,
         group,
@@ -69563,13 +69606,16 @@ var require_library_search = __commonJS({
         candidates: candidates.slice(0, 30),
         submodules: submodules.slice(0, 30),
         warnings: warnings.slice(0, 10),
-        next: candidates[0]?.next || inspect || { tool: "bitbucket_repos", arguments: { filter } },
+        next: matches.length === 1 ? matches[0].next : matches.length ? void 0 : inspect || search2,
+        ...matches.length === 1 ? {} : { ask, search: search2 },
         guidance: "Inspect a candidate with library_search using repo=PROJECT/repo. For a Git submodule inspect its owning repository. Use library_bind only for a matching workspace dependency. Otherwise retry the original analysis after refreshing the correct repository. If still unclear ask for the publishing repository and module."
       };
     }
     async function bind({ workspace, artifact, group, repo, module: module3 }, git) {
       allowed("code_index", "code");
       const target = repository(repo);
+      if (target.module && module3 && target.module !== module3) throw Error("Conflicting module paths");
+      module3 = module3 || target.module;
       if (module3 && !B.safeDir(module3)) throw Error("Invalid module path");
       const W = require_workspace(), A = require_workspace_analysis();
       return W.exclusive(workspace, async () => {
@@ -77420,6 +77466,362 @@ var require_doctor = __commonJS({
   }
 });
 
+// lib/jira.js
+var require_jira = __commonJS({
+  "lib/jira.js"(exports2, module2) {
+    var config = require_config();
+    var E = require_execution();
+    var MAX = 8 * 1024 * 1024;
+    var issuePattern = /^[A-Z][A-Z0-9_]{0,99}-[1-9]\d{0,18}$/;
+    var decimal = (value) => {
+      if (!/^\d{1,20}$/.test(String(value))) throw Error("Expected a numeric Jira ID");
+      return String(value);
+    };
+    function web(value) {
+      try {
+        const u = new URL(value);
+        if (["http:", "https:"].includes(u.protocol) && !u.username && !u.password) return u;
+      } catch {
+      }
+    }
+    function keyOf(value, base) {
+      const url = web(value);
+      let key = String(value).trim().toUpperCase();
+      if (url) {
+        if (url.origin !== new URL(base).origin || !url.pathname.startsWith(new URL(base + "/browse/").pathname))
+          throw Error("Use a ticket key or a browse link on the configured Jira server");
+        key = url.pathname.split("/").pop().toUpperCase();
+      }
+      if (!issuePattern.test(key)) throw Error("Expected a Jira ticket such as SHOP-123");
+      return key;
+    }
+    function client(ticket2) {
+      const { url, token, user, type } = config.getPersonal().jira;
+      if (!url || !token) throw Error("Set JIRA_URL and JIRA_TOKEN in .env");
+      const base = web(url);
+      if (!base || base.search || base.hash) throw Error("Invalid Jira base URL");
+      const cloud = type === "cloud" || !type && (!!user || base.hostname.endsWith(".atlassian.net"));
+      if (cloud && !user) throw Error("Set JIRA_USER to the Jira Cloud account email");
+      const authorization = cloud ? "Basic " + Buffer.from(user + ":" + token).toString("base64") : "Bearer " + token;
+      const key = ticket2 === void 0 ? void 0 : keyOf(ticket2, url);
+      const api = "/rest/api/" + (cloud ? "3" : "2");
+      const issue2 = api + "/issue/" + key;
+      let calls = 0;
+      async function get(route, params = {}, item) {
+        let path3;
+        switch (route) {
+          case "issue":
+            path3 = issue2;
+            break;
+          case "comments":
+            path3 = issue2 + "/comment";
+            break;
+          case "comment":
+            path3 = issue2 + "/comment/" + decimal(item);
+            break;
+          case "links":
+            path3 = issue2 + "/remotelink";
+            break;
+          case "search":
+            path3 = api + (cloud ? "/search/jql" : "/search");
+            break;
+          case "development":
+            path3 = "/rest/dev-status/1.0/issue/detail";
+            break;
+          case "attachment": {
+            const id2 = decimal(item.id);
+            if (!cloud && (!item.filename || /[\\/\x00-\x1f]/.test(item.filename) || /^\.{1,2}$/.test(item.filename)))
+              throw Error("Invalid Jira attachment filename");
+            path3 = cloud ? api + "/attachment/content/" + id2 : "/secure/attachment/" + id2 + "/" + encodeURIComponent(item.filename);
+            break;
+          }
+          default:
+            throw Error("Unsupported Jira read");
+        }
+        const target = new URL(url + path3);
+        if (target.origin !== base.origin || target.pathname !== new URL(url + "/").pathname + path3.slice(1))
+          throw Error("Invalid Jira path");
+        target.search = new URLSearchParams(params);
+        if (calls++) await require_limit().take("jira");
+        E.check();
+        const binary = route === "attachment";
+        const signal = AbortSignal.any([E.signal(), AbortSignal.timeout(3e4)].filter(Boolean));
+        let res;
+        try {
+          res = await fetch(target, {
+            method: "GET",
+            redirect: "manual",
+            signal,
+            headers: { authorization, accept: binary ? "*/*" : "application/json" }
+          });
+          if (!res.ok) {
+            await res.body?.cancel();
+            const why = res.status >= 300 && res.status < 400 ? " (redirect blocked)" : "";
+            throw Error("Jira " + route + " returned HTTP " + res.status + why);
+          }
+          const chunks = [];
+          let size = 0;
+          for await (const chunk of res.body || []) {
+            size += chunk.length;
+            if (size > MAX) throw Error("Jira response exceeds 8 MiB");
+            chunks.push(chunk);
+          }
+          const bytes = Buffer.concat(chunks);
+          if (binary) return bytes;
+          try {
+            return JSON.parse(bytes.toString("utf8"));
+          } catch {
+            throw Error("Jira returned invalid JSON");
+          }
+        } catch (e) {
+          E.check();
+          if (e.message.startsWith("Jira ")) throw e;
+          throw Error("Jira " + route + (signal.aborted ? " timed out" : " request failed"));
+        }
+      }
+      return { get, key, cloud, browse: (k) => url + "/browse/" + k };
+    }
+    function body(value) {
+      const links2 = /* @__PURE__ */ new Set(), media = /* @__PURE__ */ new Set();
+      function link(href) {
+        const u = web(href);
+        if (u) links2.add(u.href);
+      }
+      function render(n, depth = 0) {
+        if (!n || depth > 64) return "";
+        if (typeof n === "string") return n;
+        const a = n.attrs || {};
+        for (const mark of n.marks || []) if (mark.type === "link") link(mark.attrs?.href);
+        if (n.type === "text") return n.text || "";
+        if (n.type === "hardBreak") return "\n";
+        if (n.type === "mention") return a.text || "";
+        if (n.type === "emoji") return a.text || a.shortName || "";
+        if (n.type === "inlineCard" || n.type === "blockCard") {
+          link(a.url);
+          return a.url || "";
+        }
+        if (n.type === "media") {
+          media.add(a.alt || a.id);
+          return "[attachment " + (a.alt || a.id || "") + "]";
+        }
+        const text2 = (n.content || []).map((x) => render(x, depth + 1)).join(n.type === "tableRow" ? "	" : "");
+        return text2 + (["paragraph", "heading", "codeBlock", "tableRow", "listItem"].includes(n.type) ? "\n" : "");
+      }
+      const text = render(value).trim();
+      for (const match of text.matchAll(/https?:\/\/[^\s<>"\]|!]+/gi)) link(match[0].replace(/[.,;)]*$/, ""));
+      for (const match of text.matchAll(/\[\^([^\]\n]+)\]|!([^!|\n]+)(?:\|[^!\n]*)?!/g)) media.add(match[1] || match[2]);
+      return { text, links: [...links2], media: [...media].filter(Boolean) };
+    }
+    var display = (person) => person?.displayName || person?.name;
+    function summary(issue2, c) {
+      const f = issue2.fields || {};
+      return {
+        key: issue2.key,
+        url: c.browse(issue2.key),
+        summary: f.summary,
+        status: f.status?.name,
+        type: f.issuetype?.name,
+        priority: f.priority?.name,
+        assignee: display(f.assignee),
+        updated: f.updated
+      };
+    }
+    function linked(f, c) {
+      return (f.issuelinks || []).map((l) => ({
+        relation: l.outwardIssue ? l.type?.outward : l.type?.inward,
+        ...summary(l.outwardIssue || l.inwardIssue, c)
+      }));
+    }
+    function attachments(f, refs) {
+      return (f.attachment || []).map((a) => ({
+        id: String(a.id),
+        filename: a.filename,
+        mimeType: a.mimeType,
+        bytes: a.size,
+        author: display(a.author),
+        created: a.created,
+        inDescription: refs.includes(a.filename)
+      }));
+    }
+    var fields = "summary,status,issuetype,priority,assignee,updated";
+    function excerpt(text, offset2 = 0, size = 12e3) {
+      return {
+        text: text.slice(offset2, offset2 + size),
+        length: text.length,
+        ...offset2 + size < text.length ? { nextOffset: offset2 + size } : {}
+      };
+    }
+    async function ticket({ ticket: ticket2, offset: offset2 }) {
+      const c = client(ticket2);
+      const issue2 = await c.get("issue", { fields: fields + ",description,attachment,issuelinks,reporter,created,labels,parent,subtasks,fixVersions" });
+      const f = issue2.fields, d = body(f.description);
+      return {
+        ...summary(issue2, c),
+        id: issue2.id,
+        reporter: display(f.reporter),
+        created: f.created,
+        labels: f.labels,
+        versions: f.fixVersions?.map((v) => v.name),
+        parent: f.parent?.key,
+        subtasks: f.subtasks?.map((t) => t.key),
+        description: excerpt(d.text, offset2),
+        links: d.links,
+        linkedIssues: linked(f, c),
+        media: d.media,
+        attachments: attachments(f, d.media),
+        next: "Use jira_comments, jira_links, jira_prs or jira_attachment with the same ticket."
+      };
+    }
+    async function comments({ ticket: ticket2, start, limit, id: id2, offset: offset2 }) {
+      const c = client(ticket2);
+      if (offset2 && id2 == null) throw Error("Supply the comment id with offset");
+      const page2 = id2 != null ? { comments: [await c.get("comment", {}, id2)] } : await c.get("comments", { startAt: start, maxResults: limit, orderBy: "created" });
+      const items = page2.comments.map((x) => {
+        const d = body(x.body);
+        return {
+          id: x.id,
+          author: display(x.author),
+          created: x.created,
+          updated: x.updated,
+          ...excerpt(d.text, offset2, id2 != null ? 12e3 : 2500),
+          links: d.links,
+          media: d.media
+        };
+      });
+      return { ticket: c.key, total: page2.total, comments: items, ...pagination(page2, start, items.length) };
+    }
+    function pagination(page2, start, n) {
+      const end = (page2.startAt ?? start) + n;
+      return n && end < page2.total ? { nextStart: end } : {};
+    }
+    async function search({ query, jql, start, limit, cursor }) {
+      if (!!query?.trim() === !!jql?.trim()) throw Error("Give either query or jql");
+      const c = client();
+      if (c.cloud && start || !c.cloud && cursor) throw Error("Cloud uses cursor. Data Center uses start.");
+      const text = query?.trim();
+      const clause = text && issuePattern.test(text.toUpperCase()) ? "key = " + text.toUpperCase() : "text ~ " + JSON.stringify(text) + " ORDER BY updated DESC";
+      const page2 = await c.get("search", {
+        jql: jql?.trim() || clause,
+        fields,
+        maxResults: limit,
+        ...c.cloud ? cursor ? { nextPageToken: cursor } : {} : { startAt: start }
+      });
+      return {
+        total: page2.total,
+        issues: page2.issues.map((i) => summary(i, c)),
+        ...c.cloud ? { nextCursor: page2.nextPageToken } : pagination(page2, start, page2.issues.length)
+      };
+    }
+    async function links({ ticket: ticket2 }, includePRs = false) {
+      const c = client(ticket2);
+      const issue2 = await c.get("issue", { fields: "issuelinks,description" });
+      const warnings = [], d = body(issue2.fields.description);
+      const urls = d.links.map((url) => ({ source: "description", url }));
+      const prs = /* @__PURE__ */ new Map();
+      const bb = web(config.getPersonal().bitbucket.url);
+      function add(url, source, title, state, development = false) {
+        const u = web(url);
+        if (!u) return;
+        const match = u.pathname.match(/\/projects\/([\w-]+)\/repos\/([\w.-]+)\/pull-requests\/(\d+)(?:\/|$)/i);
+        if (!development && !match && !/\/(?:pull-requests|pull|merge_requests)\/\d+(?:\/|$)/i.test(u.pathname)) return;
+        const id2 = match ? u.origin + u.pathname.split("/pull-requests/")[0] + "/pull-requests/" + match[3] : u.href;
+        const old = prs.get(id2);
+        const item = { url: u.href, source, title: title || old?.title, state: state || old?.state };
+        if (match && ![".", ".."].includes(match[2]) && Number.isSafeInteger(Number(match[3])) && bb && bb.origin === u.origin && u.pathname.startsWith(bb.pathname.replace(/\/$/, "") + "/projects/")) {
+          item.next = { tool: "bitbucket_pr", arguments: { project: match[1], repo: match[2], id: Number(match[3]) } };
+        }
+        prs.set(id2, item);
+      }
+      try {
+        const remote = await c.get("links");
+        for (const l of remote) {
+          const url = web(l.object?.url);
+          if (url) urls.push({ source: "remote", title: l.object.title, url: url.href, relation: l.relationship });
+        }
+      } catch (e) {
+        E.check();
+        warnings.push(e.message);
+      }
+      if (!includePRs) return { ticket: c.key, linkedIssues: linked(issue2.fields, c), links: urls, warnings };
+      for (const l of urls) add(l.url, l.source, l.title);
+      for (const provider of c.cloud ? ["bitbucket"] : ["stash", "bitbucket"]) {
+        try {
+          const r = await c.get("development", { issueId: decimal(issue2.id), applicationType: provider, dataType: "pullrequest" });
+          if (!Array.isArray(r.detail) || r.errors?.length) warnings.push("Incomplete development panel for " + provider);
+          for (const part of r.detail || []) for (const p of part.pullRequests || []) {
+            add(p.url, "development", p.name || p.title, p.status || p.state, true);
+          }
+        } catch (e) {
+          E.check();
+          warnings.push(provider + ": " + e.message);
+        }
+      }
+      return { ticket: c.key, pullRequests: [...prs.values()], warnings };
+    }
+    async function attachment({ ticket: ticket2, id: id2, format, offset: offset2 }) {
+      const c = client(ticket2), wanted = decimal(id2);
+      const issue2 = await c.get("issue", { fields: "attachment" });
+      const item = issue2.fields.attachment?.find((a) => String(a.id) === wanted);
+      if (!item) throw Error("Attachment not listed on " + c.key);
+      const info = { ticket: c.key, id: wanted, filename: item.filename, mimeType: item.mimeType, bytes: item.size };
+      if (Number(item.size) > MAX) throw Error("Jira attachment exceeds 8 MiB");
+      const bytes = await c.get("attachment", c.cloud ? { redirect: "false" } : {}, item);
+      if (item.size != null && Number(item.size) !== bytes.length) throw Error("Jira attachment size mismatch");
+      if (format === "base64") {
+        const end = Math.min(offset2 + 9e3, bytes.length);
+        return { ...info, base64: bytes.subarray(offset2, end).toString("base64"), ...end < bytes.length ? { nextOffset: end } : {} };
+      }
+      let text;
+      try {
+        text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      } catch {
+      }
+      if (text == null || text.includes("\0")) return { ...info, binary: true, next: "Read bytes with format=base64 or open the ticket in Jira.", url: c.browse(c.key) };
+      return { ...info, ...excerpt(text, offset2) };
+    }
+    var str = (description, maxLength = 2048) => ({ type: "string", minLength: 1, maxLength, description });
+    var number = (description, max, def) => ({ type: "integer", minimum: 0, maximum: max, default: def, description });
+    var page = { start: number("Start at nextStart", 1e7, 0), limit: { ...number("Page size", 50, 10), minimum: 1 } };
+    var issue = { ticket: str("Jira key or configured Jira browse URL") };
+    var offset = number("Resume at nextOffset", MAX, 0);
+    var id = { oneOf: [{ type: "string", pattern: "^[0-9]{1,20}$" }, { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER }] };
+    function read(name, description, input, required, run) {
+      return {
+        name: "jira_" + name,
+        group: "jira",
+        description,
+        input,
+        required,
+        strictInput: true,
+        logArgs: ["ticket", "id", "start", "limit", "offset"],
+        limit: () => "jira",
+        run
+      };
+    }
+    var tools = [
+      read("ticket", "Read a Jira issue, description, linked issues and attachment IDs.", { ...issue, offset }, ["ticket"], ticket),
+      read("comments", "Read Jira comments in order. Supply id and offset for a long comment.", { ...issue, ...page, id, offset }, ["ticket"], comments),
+      read("links", "List Jira ticket relationships, remote links and description URLs without opening external links.", issue, ["ticket"], (a) => links(a)),
+      read("prs", "Find attached pull requests in Jira development data and ticket links. Follow matching Bitbucket PRs with bitbucket_pr.", issue, ["ticket"], (a) => links(a, true)),
+      read(
+        "attachment",
+        "Read a Jira ticket attachment by ID as UTF-8 text or paged base64 bytes. Maximum 8 MiB.",
+        { ...issue, id, offset, format: { type: "string", enum: ["text", "base64"], default: "text" } },
+        ["ticket", "id"],
+        attachment
+      ),
+      read(
+        "search",
+        "Search Jira tickets by text, issue key or JQL. Use start for Data Center and cursor for Cloud.",
+        { query: str("Text or ticket key"), jql: str("Jira Query Language instead of query", 4096), ...page, cursor: str("Cloud nextCursor", 4096) },
+        [],
+        search
+      )
+    ];
+    module2.exports = { tools };
+  }
+});
+
 // lib/architecture-store.js
 var require_architecture_store = __commonJS({
   "lib/architecture-store.js"(exports2, module2) {
@@ -80208,7 +80610,7 @@ var require_change_investigate = __commonJS({
         warnings,
         libraryRequests,
         ...repositoryEffects.length ? { repositoryEffects } : {},
-        next: "For each path, all listed guards must have the shown truth values to reach the sink. Check equality and both sides of each boundary with tests. Static paths do not establish feasibility."
+        next: "For each path, all listed guards must have the shown truth values to reach the sink. Cite the exact calculation and guard with file and line. Check equality and both sides of each boundary with tests. Static paths do not establish feasibility."
       };
     }
     module2.exports = { investigate, flow, localCalls, flowEndpoint };
@@ -83343,7 +83745,7 @@ var require_tools_code = __commonJS({
           group: "code",
           strictInput: true,
           description: "Find a missing internal artifact in cached Maven/Gradle modules. Set repo to inspect a Bitbucket repository, nested builds and Git submodules.",
-          input: { artifact: str("Artifact id"), group: str("Group id"), workspace: str("Workspace id"), repo: str("PROJECT/repo") },
+          input: { artifact: str("Artifact id"), group: str("Group id"), workspace: str("Workspace id"), repo: str("PROJECT/repo[/module] from bitbucket_repos or the user") },
           required: ["artifact"],
           run: (a) => require_library_search().search(a)
         },
@@ -83352,7 +83754,7 @@ var require_tools_code = __commonJS({
           group: "code",
           strictInput: true,
           description: "Resolve an unresolved workspace dependency from a verified PROJECT/repo and module. Check the requested version and pin only this workspace.",
-          input: { workspace: str("Workspace id"), artifact: str("Artifact id"), group: str("Group id"), repo: str("PROJECT/repo"), module: str("Relative build folder") },
+          input: { workspace: str("Workspace id"), artifact: str("Artifact id"), group: str("Group id"), repo: str("PROJECT/repo[/module] from bitbucket_repos or the user"), module: str("Relative build folder") },
           required: ["workspace", "artifact", "repo"],
           run: (a) => require_library_search().bind(a)
         },
@@ -83625,16 +84027,17 @@ var require_tools_code = __commonJS({
             const p = await require_workspace().patch(a.workspace);
             if (!p.files.length) return { ...p, patch: "", note: "no changes yet" };
             const testClasses = p.files.filter((f) => /(^|\/)src\/test\/(java|kotlin)\/.+\.(java|kt)$/.test(f.path)).map((f) => f.path.replace(/^.*src\/test\/(java|kotlin)\//, "").replace(/\.(java|kt)$/, "").replace(/\//g, "."));
-            p.tests = require_testrun().proof(a.workspace).filter((t) => testClasses.includes(t.test.split("#")[0]));
+            p.tests = testClasses.length ? require_testrun().proof(a.workspace, { patchFiles: p.files }).filter((t) => testClasses.includes(t.test.split("#")[0])) : [];
             const never = testClasses.filter((c) => !p.tests.some((t) => t.test.startsWith(`${c}#`)));
             p.notes = [
+              ...p.tests.filter((t) => t.verdict === "stale").map((t) => t.test + " has no current evidence. Rerun test_run on this checkout."),
               ...p.tests.filter((t) => t.verdict === "green-only").map((t) => `${t.test} never failed: it may not test the bug (fine for a test of behaviour that already worked)`),
               ...p.tests.filter((t) => t.verdict === "failing").map((t) => `${t.test} still fails`),
               ...never.map((c) => `${c} was never run`),
               ...p.tests.length && !p.tests.every((t) => t.fullBuild) ? ['not every test has passed in a full build (test_run mode="build")'] : []
             ];
             const view = R().saveView("patch", p, { title: `${p.repo} @ ${p.base.slice(0, 10)}: ${p.files.length} files` });
-            return { workspace: p.id, repo: p.repo, base: p.base, files: p.files, tests: p.tests.map((t) => `${t.verdict}: ${t.test.replace(/^.*\.(?=[^.#]+#)/, "")}${t.fullBuild ? "" : " (fast runs only)"}`), notes: p.notes.length ? p.notes : void 0, apply: p.apply, view, download: `${view.replace("/show/", "/patch/")}.patch`, patch: clip(p.patch, 6e3) };
+            return { workspace: p.id, repo: p.repo, base: p.base, files: p.files, tests: p.tests.map((t) => `${t.verdict}: ${t.test.replace(/^.*\.(?=[^.#]+#)/, "")}${t.fullBuild || t.verdict === "stale" ? "" : " (fast runs only)"}`), notes: p.notes.length ? p.notes : void 0, apply: p.apply, view, download: `${view.replace("/show/", "/patch/")}.patch`, patch: clip(p.patch, 6e3) };
           }
         },
         {
@@ -89447,7 +89850,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "5929b416ad0021e1e51692987d847c5f4ae1a43a25ce9a070d28a175f0aaa738";
+      if (true) return "cb93b9daf8a0f59ea82ae8007f862a7b8ce8bb09c14edcd22c6af974701c9605";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -89780,7 +90183,7 @@ var require_handbook_content = __commonJS({
         section("versioning", "Refresh the missing layer, preserve the old identity", [
           "Repository aliases can advance as new commits are fetched. For a review, keep the returned SHA, sourceDigest/revisionKey and semantic analysis IDs instead of assuming a branch still means the same source. Listing versions with code_index and semantic_index exposes retained generations. A mutable workspace gets a distinct content identity after edits.",
           "Semantic reparsing is a job and preserves a last good generation. Do not delete an old index simply to make a progress indicator disappear. Observe the returned job, inspect its error/gaps and query the intended retained generation. Concurrent stories do not share owned jobs or private correction overlays.",
-          "Follow libraryRequests with library_search. Inspect a candidate with repo=PROJECT/repo for nested Maven and Gradle builds and Git submodule hints. Ask for the publishing repository and module path if evidence is ambiguous. Use library_bind to verify the version and attach the source to the selected workspace. Retry the original analysis.",
+          "Follow libraryRequests with library_search. Use bitbucket_repos or a user answer to inspect repo=PROJECT/repo[/module] for nested Maven and Gradle builds and Git submodule hints. Ask for the publishing repository and module path if evidence is ambiguous. Use library_bind to verify the version and attach the source to the selected workspace. Retry the original analysis.",
           "If an internal library\u2019s exact version cannot be resolved, passport reports its bounded search/fallback. Default-branch source helps exploration, but cannot prove behavior of the deployed artifact. Record the fallback, inspect build.gradle/pom.xml and select the exact source before making a compatibility claim."
         ], { examples: [example("catalog_sync", { env: "{{env}}", what: "index" }, "Rebuild derived catalog from cache", "A job or completed refresh; source systems are not refreshed by index-only work."), example("code_index", { versions: true }, "List retained code revisions", "Source identities usable for scoped searches."), example("semantic_index", { versions: true }, "List retained semantic analyses", "Generation IDs and exact source identities; no target means listing, not parsing.")] })
       ], ["services", "joern", "case-library", "operations"]),
@@ -90415,6 +90818,7 @@ var require_tool_profiles = __commonJS({
       semantic: { description: "Entry-to-exit change paths, before/after branches, conditions, loops, stream callbacks and inherited library logic; whole-entry maps, exact revisions and editable passport ports.", includeCore: false, names: [...DISCOVERY, "which_analyses_exist", "what_happens_from", "where_value_flows", "joern_service", "joern_compare", "semantic_capabilities", "semantic_index", "semantic_search", "semantic_query", "semantic_trace", "repo_model", "semantic_ports", "passport_adjustments", "passport_adjust", "passport", "code_search", "code_read", "job_cancel", "call_history"] },
       map: { description: "Microservice map, saved feature flows and bounded graph exploration, with inspection tools and discovery for the rest.", includeCore: false, names: [...DISCOVERY, "map", "map_search", "map_neighbors", "map_path", "map_node", "map_adjustments", "map_adjust", "map_layers", "map_save", "map_ui_preview", "passport", "pg_table", "pg_query", "kafka_topic", "kafka_last", "logs_search", "es_search"] },
       tester: { description: "Testing by name: ready-made checks (service, environment, versions, table, trace, test data capture and reuse), test data and scratch databases, scenarios, API and UI capture, scripts and suites, tests in a workspace; tool_search reaches the rest.", includeCore: false, names: TESTER },
+      jira: { description: "Read Jira issues, comments, links, related pull requests and attachments.", includeCore: false, groups: ["jira"] },
       direct: { description: "Everyday tools by name (databases, indices, topics, logs, repo files and PRs, code, docs); tool_search, tool_describe and tool_execute reach the rest.", includeCore: false, names: DIRECT },
       compact: { description: "Small starting set; discover an exact tool then execute it with validated arguments.", names: CORE },
       lean: { description: "Four discovery tools. Search the catalog capability, describe it, then execute; expand profiles on request.", includeCore: false, names: DISCOVERY },
@@ -101976,6 +102380,7 @@ var require_tools = __commonJS({
         required: ["store", "path", "context", "expected_revision"],
         run: (a) => require_files().archive(a)
       },
+      ...require_jira().tools,
       ...require_tools_code()({ tabular, str, int, env, clip })
     ];
     function browserSites(only) {
@@ -103333,6 +103738,7 @@ var require_migrate = __commonJS({
         return k;
       });
       out2.bitbucket = r(raw.bitbucket);
+      if (raw.jira && (personal.JIRA_URL || personal.JIRA_TOKEN)) out2.jira = r(raw.jira);
       out2.confluence = r(raw.confluence);
       const groups = config.interpolate(raw.passports.internalGroups, (k) => personal[k]);
       out2.passports = { internalGroups: String(groups || "").split(",").map((x) => x.trim()).filter(Boolean) };
@@ -104215,6 +104621,7 @@ var require_admin = __commonJS({
               return null;
             }
           })(),
+          jira: p.jira.url && p.jira.token ? "configured (read-only)" : null,
           confluence: p.confluence.url && p.confluence.token ? p.confluence.url : null,
           graph: p.graphUrl,
           internalGroups: p.internalGroups

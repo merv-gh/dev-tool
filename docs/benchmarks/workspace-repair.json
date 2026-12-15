@@ -1,0 +1,687 @@
+{
+  "protocol": "dt.workspace-repair/v1",
+  "cases": [
+    {
+      "name": "Stock",
+      "target": "reserve",
+      "sink": "debit",
+      "edit": {
+        "before": "if (units >= available) return false;",
+        "after": "if (units > available) return false;",
+        "nodeId": "68719476765"
+      },
+      "citedCalculation": null,
+      "before": {
+        "sourceDigest": "9b69765bf1bb782cd6b5181e15d3494c7cbfa44ad3838aea5918b14c04b16aca",
+        "revisionSet": "ae9f37c26431ca7aa345022b2f64cb8cfb80780d7add645b2a9987381fea443c",
+        "editedGuards": [
+          {
+            "line": 8,
+            "expression": "units >= available",
+            "mustBe": "false"
+          }
+        ],
+        "calculations": [
+          {
+            "analysis": "bc4ad5158c0267f6cb17f1c22f22c376e43bd9b1f0255d91a77da4fe43c1abee-77cd1297829a834ec6ff035c6be2a1fe",
+            "file": "src/main/java/Stock.java",
+            "line": 7,
+            "nodeId": "30064771101",
+            "code": "packs * 6L"
+          }
+        ],
+        "guards": [
+          [
+            {
+              "line": 6,
+              "expression": "packs <= 0",
+              "mustBe": "false"
+            },
+            {
+              "line": 8,
+              "expression": "units >= available",
+              "mustBe": "false"
+            }
+          ]
+        ],
+        "gaps": [
+          {
+            "kind": "deep-query-coverage",
+            "analysisId": "bc4ad5158c0267f6cb17f1c22f22c376e43bd9b1f0255d91a77da4fe43c1abee-77cd1297829a834ec6ff035c6be2a1fe",
+            "detail": "Static graph paths do not prove feasibility or distributed invariants"
+          },
+          {
+            "kind": "deep-query-coverage",
+            "analysisId": "bc4ad5158c0267f6cb17f1c22f22c376e43bd9b1f0255d91a77da4fe43c1abee-77cd1297829a834ec6ff035c6be2a1fe",
+            "detail": "Static graph paths do not prove feasibility or distributed invariants"
+          }
+        ],
+        "values": [
+          [
+            "long available",
+            "available",
+            "units",
+            "units"
+          ],
+          [
+            "long packs",
+            "packs",
+            "packs",
+            "packs * 6L",
+            "units",
+            "units",
+            "units"
+          ]
+        ]
+      },
+      "after": {
+        "sourceDigest": "7c644427f2bb56ee6357d211bd2da6c351517f6880fd38b48e361e0da28743ec",
+        "revisionSet": "ada2837715fd31753ab7b83b4a17196414325d0477decfa613eb93f0c513ee73",
+        "editedGuards": [
+          {
+            "line": 8,
+            "expression": "units > available",
+            "mustBe": "false"
+          }
+        ],
+        "calculations": [
+          {
+            "analysis": "ebd8e306fa0ea99f6c450999bb6c6eb20e3990ecd3d1c248e2ede01fc8306535-053ad04904b010975b2320019ce90c4b",
+            "file": "src/main/java/Stock.java",
+            "line": 7,
+            "nodeId": "30064771101",
+            "code": "packs * 6L"
+          }
+        ],
+        "guards": [
+          [
+            {
+              "line": 6,
+              "expression": "packs <= 0",
+              "mustBe": "false"
+            },
+            {
+              "line": 8,
+              "expression": "units > available",
+              "mustBe": "false"
+            }
+          ]
+        ],
+        "gaps": [
+          {
+            "kind": "deep-query-coverage",
+            "analysisId": "ebd8e306fa0ea99f6c450999bb6c6eb20e3990ecd3d1c248e2ede01fc8306535-053ad04904b010975b2320019ce90c4b",
+            "detail": "Static graph paths do not prove feasibility or distributed invariants"
+          },
+          {
+            "kind": "deep-query-coverage",
+            "analysisId": "ebd8e306fa0ea99f6c450999bb6c6eb20e3990ecd3d1c248e2ede01fc8306535-053ad04904b010975b2320019ce90c4b",
+            "detail": "Static graph paths do not prove feasibility or distributed invariants"
+          }
+        ],
+        "values": [
+          [
+            "long available",
+            "available",
+            "units",
+            "units"
+          ],
+          [
+            "long packs",
+            "packs",
+            "packs",
+            "packs * 6L",
+            "units",
+            "units",
+            "units"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "Batch",
+      "target": "importPayments",
+      "sink": "post",
+      "edit": {
+        "before": "            if (net <= 0) return;",
+        "after": "            if (net <= 0) continue;",
+        "nodeId": "68719476749"
+      },
+      "citedCalculation": null,
+      "before": {
+        "sourceDigest": "9b69765bf1bb782cd6b5181e15d3494c7cbfa44ad3838aea5918b14c04b16aca",
+        "revisionSet": "ae9f37c26431ca7aa345022b2f64cb8cfb80780d7add645b2a9987381fea443c",
+        "editedGuards": [
+          {
+            "line": 9,
+            "expression": "net <= 0",
+            "mustBe": "false"
+          }
+        ],
+        "calculations": [
+          {
+            "analysis": "bc4ad5158c0267f6cb17f1c22f22c376e43bd9b1f0255d91a77da4fe43c1abee-77cd1297829a834ec6ff035c6be2a1fe",
+            "file": "src/main/java/Batch.java",
+            "line": 8,
+            "nodeId": "30064771083",
+            "code": "gross - fee"
+          },
+          {
+            "analysis": "bc4ad5158c0267f6cb17f1c22f22c376e43bd9b1f0255d91a77da4fe43c1abee-77cd1297829a834ec6ff035c6be2a1fe",
+            "file": "src/main/java/Batch.java",
+            "line": 8,
+            "nodeId": "30064771083",
+            "code": "gross - fee"
+          }
+        ],
+        "guards": [
+          [
+            {
+              "line": 0,
+              "expression": "$idx0 < payments.length",
+              "mustBe": "unknown"
+            },
+            {
+              "line": 7,
+              "expression": "gross <= 0",
+              "mustBe": "false"
+            },
+            {
+              "line": 9,
+              "expression": "net <= 0",
+              "mustBe": "false"
+            }
+          ]
+        ],
+        "gaps": [
+          {
+            "kind": "deep-query-coverage",
+            "analysisId": "bc4ad5158c0267f6cb17f1c22f22c376e43bd9b1f0255d91a77da4fe43c1abee-77cd1297829a834ec6ff035c6be2a1fe",
+            "detail": "Static graph paths do not prove feasibility or distributed invariants"
+          },
+          "controlflow preview incomplete",
+          {
+            "kind": "deep-query-coverage",
+            "analysisId": "bc4ad5158c0267f6cb17f1c22f22c376e43bd9b1f0255d91a77da4fe43c1abee-77cd1297829a834ec6ff035c6be2a1fe",
+            "detail": "Static graph paths do not prove feasibility or distributed invariants"
+          },
+          {
+            "kind": "deep-query-coverage",
+            "analysisId": "bc4ad5158c0267f6cb17f1c22f22c376e43bd9b1f0255d91a77da4fe43c1abee-77cd1297829a834ec6ff035c6be2a1fe",
+            "detail": "Loop cycles are not unrolled. Displayed walks do not establish all iterations, zero-iteration behavior or loop exit feasibility"
+          }
+        ],
+        "values": [
+          [
+            "int[] payments",
+            "<empty>",
+            "gross",
+            "gross",
+            "gross",
+            "gross - fee",
+            "net",
+            "net",
+            "net"
+          ],
+          [
+            "int fee",
+            "fee",
+            "gross",
+            "gross - fee",
+            "net",
+            "net",
+            "net"
+          ]
+        ]
+      },
+      "after": {
+        "sourceDigest": "7c644427f2bb56ee6357d211bd2da6c351517f6880fd38b48e361e0da28743ec",
+        "revisionSet": "ada2837715fd31753ab7b83b4a17196414325d0477decfa613eb93f0c513ee73",
+        "editedGuards": [
+          {
+            "line": 9,
+            "expression": "net <= 0",
+            "mustBe": "false"
+          }
+        ],
+        "calculations": [
+          {
+            "analysis": "ebd8e306fa0ea99f6c450999bb6c6eb20e3990ecd3d1c248e2ede01fc8306535-053ad04904b010975b2320019ce90c4b",
+            "file": "src/main/java/Batch.java",
+            "line": 8,
+            "nodeId": "30064771083",
+            "code": "gross - fee"
+          },
+          {
+            "analysis": "ebd8e306fa0ea99f6c450999bb6c6eb20e3990ecd3d1c248e2ede01fc8306535-053ad04904b010975b2320019ce90c4b",
+            "file": "src/main/java/Batch.java",
+            "line": 8,
+            "nodeId": "30064771083",
+            "code": "gross - fee"
+          }
+        ],
+        "guards": [
+          [
+            {
+              "line": 0,
+              "expression": "$idx0 < payments.length",
+              "mustBe": "unknown"
+            },
+            {
+              "line": 7,
+              "expression": "gross <= 0",
+              "mustBe": "false"
+            },
+            {
+              "line": 9,
+              "expression": "net <= 0",
+              "mustBe": "false"
+            }
+          ]
+        ],
+        "gaps": [
+          {
+            "kind": "deep-query-coverage",
+            "analysisId": "ebd8e306fa0ea99f6c450999bb6c6eb20e3990ecd3d1c248e2ede01fc8306535-053ad04904b010975b2320019ce90c4b",
+            "detail": "Static graph paths do not prove feasibility or distributed invariants"
+          },
+          "controlflow preview incomplete",
+          {
+            "kind": "deep-query-coverage",
+            "analysisId": "ebd8e306fa0ea99f6c450999bb6c6eb20e3990ecd3d1c248e2ede01fc8306535-053ad04904b010975b2320019ce90c4b",
+            "detail": "Static graph paths do not prove feasibility or distributed invariants"
+          },
+          {
+            "kind": "deep-query-coverage",
+            "analysisId": "ebd8e306fa0ea99f6c450999bb6c6eb20e3990ecd3d1c248e2ede01fc8306535-053ad04904b010975b2320019ce90c4b",
+            "detail": "Loop cycles are not unrolled. Displayed walks do not establish all iterations, zero-iteration behavior or loop exit feasibility"
+          }
+        ],
+        "values": [
+          [
+            "int fee",
+            "fee",
+            "gross",
+            "gross - fee",
+            "net",
+            "net",
+            "net"
+          ],
+          [
+            "int[] payments",
+            "<empty>",
+            "gross",
+            "gross",
+            "gross",
+            "gross - fee",
+            "net",
+            "net",
+            "net"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "Dispatch",
+      "target": "release",
+      "sink": "ship",
+      "edit": {
+        "before": "        if (cancelled && expired) return false;",
+        "after": "        if (cancelled || expired) return false;",
+        "nodeId": "68719476752"
+      },
+      "citedCalculation": null,
+      "before": {
+        "sourceDigest": "9b69765bf1bb782cd6b5181e15d3494c7cbfa44ad3838aea5918b14c04b16aca",
+        "revisionSet": "ae9f37c26431ca7aa345022b2f64cb8cfb80780d7add645b2a9987381fea443c",
+        "editedGuards": [
+          {
+            "line": 8,
+            "expression": "cancelled && expired",
+            "mustBe": "false"
+          },
+          {
+            "line": 8,
+            "expression": "cancelled && expired",
+            "mustBe": "false"
+          },
+          {
+            "line": 8,
+            "expression": "cancelled && expired",
+            "mustBe": "false"
+          }
+        ],
+        "calculations": [
+          {
+            "analysis": "bc4ad5158c0267f6cb17f1c22f22c376e43bd9b1f0255d91a77da4fe43c1abee-77cd1297829a834ec6ff035c6be2a1fe",
+            "file": "src/main/java/Dispatch.java",
+            "line": 6,
+            "nodeId": "30064771091",
+            "code": "ordered - returned"
+          },
+          {
+            "analysis": "bc4ad5158c0267f6cb17f1c22f22c376e43bd9b1f0255d91a77da4fe43c1abee-77cd1297829a834ec6ff035c6be2a1fe",
+            "file": "src/main/java/Dispatch.java",
+            "line": 6,
+            "nodeId": "30064771091",
+            "code": "ordered - returned"
+          }
+        ],
+        "guards": [
+          [
+            {
+              "line": 7,
+              "expression": "remaining <= 0",
+              "mustBe": "false"
+            },
+            {
+              "line": 8,
+              "expression": "cancelled && expired",
+              "mustBe": "false"
+            },
+            {
+              "line": 9,
+              "expression": "!prepaid",
+              "mustBe": "false"
+            }
+          ],
+          [
+            {
+              "line": 7,
+              "expression": "remaining <= 0",
+              "mustBe": "false"
+            },
+            {
+              "line": 8,
+              "expression": "cancelled && expired",
+              "mustBe": "false"
+            },
+            {
+              "line": 9,
+              "expression": "!prepaid",
+              "mustBe": "false"
+            }
+          ],
+          [
+            {
+              "line": 7,
+              "expression": "remaining <= 0",
+              "mustBe": "false"
+            },
+            {
+              "line": 8,
+              "expression": "cancelled && expired",
+              "mustBe": "false"
+            },
+            {
+              "line": 9,
+              "expression": "!prepaid",
+              "mustBe": "true"
+            },
+            {
+              "line": 10,
+              "expression": "!approved",
+              "mustBe": "false"
+            }
+          ]
+        ],
+        "gaps": [
+          {
+            "kind": "deep-query-coverage",
+            "analysisId": "bc4ad5158c0267f6cb17f1c22f22c376e43bd9b1f0255d91a77da4fe43c1abee-77cd1297829a834ec6ff035c6be2a1fe",
+            "detail": "Static graph paths do not prove feasibility or distributed invariants"
+          },
+          "controlflow preview incomplete",
+          {
+            "kind": "deep-query-coverage",
+            "analysisId": "bc4ad5158c0267f6cb17f1c22f22c376e43bd9b1f0255d91a77da4fe43c1abee-77cd1297829a834ec6ff035c6be2a1fe",
+            "detail": "Static graph paths do not prove feasibility or distributed invariants"
+          }
+        ],
+        "values": [
+          [
+            "int ordered",
+            "ordered",
+            "ordered - returned",
+            "remaining",
+            "remaining",
+            "remaining"
+          ],
+          [
+            "int returned",
+            "returned",
+            "ordered",
+            "ordered - returned",
+            "remaining",
+            "remaining",
+            "remaining"
+          ]
+        ]
+      },
+      "after": {
+        "sourceDigest": "7c644427f2bb56ee6357d211bd2da6c351517f6880fd38b48e361e0da28743ec",
+        "revisionSet": "ada2837715fd31753ab7b83b4a17196414325d0477decfa613eb93f0c513ee73",
+        "editedGuards": [
+          {
+            "line": 8,
+            "expression": "cancelled || expired",
+            "mustBe": "false"
+          },
+          {
+            "line": 8,
+            "expression": "cancelled || expired",
+            "mustBe": "false"
+          },
+          {
+            "line": 8,
+            "expression": "cancelled || expired",
+            "mustBe": "false"
+          }
+        ],
+        "calculations": [
+          {
+            "analysis": "ebd8e306fa0ea99f6c450999bb6c6eb20e3990ecd3d1c248e2ede01fc8306535-053ad04904b010975b2320019ce90c4b",
+            "file": "src/main/java/Dispatch.java",
+            "line": 6,
+            "nodeId": "30064771091",
+            "code": "ordered - returned"
+          },
+          {
+            "analysis": "ebd8e306fa0ea99f6c450999bb6c6eb20e3990ecd3d1c248e2ede01fc8306535-053ad04904b010975b2320019ce90c4b",
+            "file": "src/main/java/Dispatch.java",
+            "line": 6,
+            "nodeId": "30064771091",
+            "code": "ordered - returned"
+          }
+        ],
+        "guards": [
+          [
+            {
+              "line": 7,
+              "expression": "remaining <= 0",
+              "mustBe": "false"
+            },
+            {
+              "line": 8,
+              "expression": "cancelled || expired",
+              "mustBe": "false"
+            },
+            {
+              "line": 9,
+              "expression": "!prepaid",
+              "mustBe": "false"
+            }
+          ],
+          [
+            {
+              "line": 7,
+              "expression": "remaining <= 0",
+              "mustBe": "false"
+            },
+            {
+              "line": 8,
+              "expression": "cancelled || expired",
+              "mustBe": "false"
+            },
+            {
+              "line": 9,
+              "expression": "!prepaid",
+              "mustBe": "false"
+            }
+          ],
+          [
+            {
+              "line": 7,
+              "expression": "remaining <= 0",
+              "mustBe": "false"
+            },
+            {
+              "line": 8,
+              "expression": "cancelled || expired",
+              "mustBe": "false"
+            },
+            {
+              "line": 9,
+              "expression": "!prepaid",
+              "mustBe": "true"
+            },
+            {
+              "line": 10,
+              "expression": "!approved",
+              "mustBe": "false"
+            }
+          ]
+        ],
+        "gaps": [
+          {
+            "kind": "deep-query-coverage",
+            "analysisId": "ebd8e306fa0ea99f6c450999bb6c6eb20e3990ecd3d1c248e2ede01fc8306535-053ad04904b010975b2320019ce90c4b",
+            "detail": "Static graph paths do not prove feasibility or distributed invariants"
+          },
+          "controlflow preview incomplete",
+          {
+            "kind": "deep-query-coverage",
+            "analysisId": "ebd8e306fa0ea99f6c450999bb6c6eb20e3990ecd3d1c248e2ede01fc8306535-053ad04904b010975b2320019ce90c4b",
+            "detail": "Static graph paths do not prove feasibility or distributed invariants"
+          }
+        ],
+        "values": [
+          [
+            "int returned",
+            "returned",
+            "ordered",
+            "ordered - returned",
+            "remaining",
+            "remaining",
+            "remaining"
+          ],
+          [
+            "int ordered",
+            "ordered",
+            "ordered - returned",
+            "remaining",
+            "remaining",
+            "remaining"
+          ]
+        ]
+      }
+    }
+  ],
+  "base": "49f59885a9dd447a548ae38f290d5e14d1ea5d0b",
+  "model": "qwen3.5:9b",
+  "red": {
+    "outcome": "failed",
+    "counts": {
+      "tests": 3,
+      "passed": 0,
+      "failed": 3,
+      "errors": 0,
+      "skipped": 0
+    },
+    "counterexamples": [
+      {
+        "test": "BatchTest#entrypoint",
+        "message": "incorrect posting sequence for payments=[-1, 1, 0, -1, 8], fee=1, expected receipts=[7,], observed receipts=[]"
+      },
+      {
+        "test": "DispatchTest#entrypoint",
+        "message": "incorrect shipment for ordered=5, returned=0, cancelled=true, expired=false, prepaid=true, approved=false, expected shipped=0, observed shipped=5, accepted=true"
+      },
+      {
+        "test": "StockTest#entrypoint",
+        "message": "incorrect reservation for packs=1, available=6, expected debit=6, observed debit=0, accepted=false"
+      }
+    ]
+  },
+  "green": {
+    "outcome": "passed",
+    "counts": {
+      "tests": 3,
+      "passed": 3,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "coverage": {
+      "covered": 3,
+      "missed": 0,
+      "unknown": 0,
+      "nonExecutable": 0,
+      "coveredBranches": 8,
+      "missedBranches": 0,
+      "executable": 3,
+      "percent": 100,
+      "branchPercent": 100,
+      "complete": true,
+      "fullyCovered": true
+    },
+    "counterexamples": []
+  },
+  "tests": [
+    "red-green: BatchTest#entrypoint",
+    "red-green: DispatchTest#entrypoint",
+    "red-green: StockTest#entrypoint"
+  ],
+  "files": [
+    {
+      "path": "src/main/java/Batch.java",
+      "added": 1,
+      "removed": 1,
+      "status": "modified"
+    },
+    {
+      "path": "src/main/java/Dispatch.java",
+      "added": 1,
+      "removed": 1,
+      "status": "modified"
+    },
+    {
+      "path": "src/main/java/Stock.java",
+      "added": 1,
+      "removed": 1,
+      "status": "modified"
+    },
+    {
+      "path": "src/test/java/BatchTest.java",
+      "added": 17,
+      "removed": 0,
+      "status": "added"
+    },
+    {
+      "path": "src/test/java/DispatchTest.java",
+      "added": 21,
+      "removed": 0,
+      "status": "added"
+    },
+    {
+      "path": "src/test/java/StockTest.java",
+      "added": 18,
+      "removed": 0,
+      "status": "added"
+    }
+  ],
+  "patch": "diff --git a/src/main/java/Batch.java b/src/main/java/Batch.java\nindex 6fe9120..0748cc9 100644\n--- a/src/main/java/Batch.java\n+++ b/src/main/java/Batch.java\n@@ -6,7 +6,7 @@ public class Batch {\n         for (int gross : payments) {\n             if (gross <= 0) continue;\n             int net = gross - fee;\n-            if (net <= 0) return;\n+            if (net <= 0) continue;\n             post(net);\n         }\n     }\ndiff --git a/src/main/java/Dispatch.java b/src/main/java/Dispatch.java\nindex 85d7e0a..818cd3b 100644\n--- a/src/main/java/Dispatch.java\n+++ b/src/main/java/Dispatch.java\n@@ -5,7 +5,7 @@ public class Dispatch {\n     static boolean release(int ordered, int returned, boolean cancelled, boolean expired, boolean prepaid, boolean approved) {\n         int remaining = ordered - returned;\n         if (remaining <= 0) return false;\n-        if (cancelled && expired) return false;\n+        if (cancelled || expired) return false;\n         if (!prepaid) {\n             if (!approved) return false;\n         }\ndiff --git a/src/main/java/Stock.java b/src/main/java/Stock.java\nindex abdaa35..b0e1709 100644\n--- a/src/main/java/Stock.java\n+++ b/src/main/java/Stock.java\n@@ -5,7 +5,7 @@ public class Stock {\n     static boolean reserve(long packs, long available) {\n         if (packs <= 0) return false;\n         long units = packs * 6L;\n-        if (units >= available) return false;\n+        if (units > available) return false;\n         debit(units);\n         return true;\n     }\ndiff --git a/src/test/java/BatchTest.java b/src/test/java/BatchTest.java\nnew file mode 100644\nindex 0000000..98da77a\n--- /dev/null\n+++ b/src/test/java/BatchTest.java\n@@ -0,0 +1,17 @@\n+class BatchTest {\n+    @org.junit.jupiter.api.Test void entrypoint() {\n+        for (int fee = 0; fee <= 4; fee++) {\n+            for (int a = -1; a <= 6; a++) for (int b = -1; b <= 6; b++) {\n+                int[] input = {a, b, 0, a, 8};\n+                String expected = \"\";\n+                for (int amount : input) if (amount > fee) expected += (amount-fee) + \",\";\n+                Batch.receipts = \"\";\n+                Batch.importPayments(input, fee);\n+                if (!expected.equals(Batch.receipts)) throw new AssertionError(\"incorrect posting sequence for \" +\n+                        \"payments=\" + java.util.Arrays.toString(input)\n+                        + \", fee=\" + fee\n+                        + \", expected receipts=[\" + expected + \"], observed receipts=[\" + Batch.receipts + \"]\");\n+            }\n+        }\n+    }\n+}\ndiff --git a/src/test/java/DispatchTest.java b/src/test/java/DispatchTest.java\nnew file mode 100644\nindex 0000000..6837e01\n--- /dev/null\n+++ b/src/test/java/DispatchTest.java\n@@ -0,0 +1,21 @@\n+class DispatchTest {\n+    @org.junit.jupiter.api.Test void entrypoint() {\n+        for (int bits = 0; bits < 16; bits++) for (int returned = 0; returned <= 6; returned++) {\n+            boolean cancelled = (bits & 1) != 0, expired = (bits & 2) != 0;\n+            boolean prepaid = (bits & 4) != 0, approved = (bits & 8) != 0;\n+            boolean expected = returned < 5 && !cancelled && !expired && (prepaid || approved);\n+            Dispatch.sent = 0;\n+            boolean accepted = Dispatch.release(5, returned, cancelled, expired, prepaid, approved);\n+            if (accepted != expected || Dispatch.sent != (expected ? 5-returned : 0))\n+                throw new AssertionError(\"incorrect shipment for \" +\n+                        \"ordered=5, returned=\" + returned\n+                        + \", cancelled=\" + cancelled\n+                        + \", expired=\" + expired\n+                        + \", prepaid=\" + prepaid\n+                        + \", approved=\" + approved\n+                        + \", expected shipped=\" + (expected ? 5-returned : 0)\n+                        + \", observed shipped=\" + Dispatch.sent\n+                        + \", accepted=\" + accepted);\n+        }\n+    }\n+}\ndiff --git a/src/test/java/StockTest.java b/src/test/java/StockTest.java\nnew file mode 100644\nindex 0000000..c268a41\n--- /dev/null\n+++ b/src/test/java/StockTest.java\n@@ -0,0 +1,18 @@\n+class StockTest {\n+    @org.junit.jupiter.api.Test void entrypoint() {\n+        for (long packs = -1; packs <= 8; packs++) {\n+            for (long available = 0; available <= 51; available++) {\n+                Stock.total = 0;\n+                long expected = packs > 0 && available / 6 >= packs ? packs * 6 : 0;\n+                boolean accepted = Stock.reserve(packs, available);\n+                if (accepted != (expected != 0) || Stock.total != expected)\n+                    throw new AssertionError(\"incorrect reservation for \" +\n+                        \"packs=\" + packs\n+                        + \", available=\" + available\n+                        + \", expected debit=\" + expected\n+                        + \", observed debit=\" + Stock.total\n+                        + \", accepted=\" + accepted);\n+            }\n+        }\n+    }\n+}\n",
+  "staleChecksPassed": true,
+  "workspacePassed": true,
+  "allModelCitationsVerified": false
+}

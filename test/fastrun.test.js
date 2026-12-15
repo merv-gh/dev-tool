@@ -91,3 +91,33 @@ test('the JDK version is read (java -version writes to stderr): it decides the B
   const major = await require('../lib/testrun').jdkMajor({ javaHome: null });
   assert.ok(major >= 8, `major ${major}`);
 });
+
+test('patch evidence follows the latest failure, production fingerprint and exact test file',()=>{
+  const R=require('../lib/testrun'),W=require('../lib/workspace');
+  const file=path.join(home,'cache','work',ws.id+'.runs.json');
+  const rel='src/test/java/com/acme/pay/ProofTest.java',body='class ProofTest {}';
+  W.write(ws.id,rel,{content:body});
+  const testFp=require('node:crypto').createHash('sha256').update(rel+'\0').update(body).digest('hex');
+  const fp=R.fingerprint(root);
+  const runs=[],add=(status,hash,mode='build',digest=testFp)=>{
+    runs.push({test:'com.acme.pay.ProofTest#boundary',status,mode,testFp:digest,fp:hash,at:String(runs.length)});
+    fs.writeFileSync(file,JSON.stringify(runs));
+  };
+  const proof=()=>R.proof(ws.id,{patchFiles:[{path:rel}]})[0];
+  add('failed','old');
+  add('passed',fp);
+  assert.equal(proof().verdict,'red-green');
+  W.write(ws.id,rel,{content:body+' // edited'});
+  assert.equal(proof().verdict,'stale');
+  W.write(ws.id,rel,{content:body});
+  W.write(ws.id,'src/main/java/New.java',{content:'class New {}'});
+  assert.equal(proof().verdict,'stale');
+  fs.unlinkSync(path.join(root,'src/main/java/New.java'));
+  add('failed',fp);
+  add('passed',fp,'fast');
+  assert.notEqual(proof().verdict,'red-green');
+  assert.equal(proof().fullBuild,false);
+  add('failed','old','build','different-test');
+  add('passed',fp);
+  assert.notEqual(proof().verdict,'red-green');
+});

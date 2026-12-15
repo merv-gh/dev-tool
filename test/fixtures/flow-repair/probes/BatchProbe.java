@@ -7,7 +7,10 @@ class BatchProbe {
                 for (int amount : input) if (amount > fee) expected += (amount-fee) + ",";
                 Batch.receipts = "";
                 Batch.importPayments(input, fee);
-                if (!expected.equals(Batch.receipts)) throw new AssertionError("incorrect posting sequence");
+                if (!expected.equals(Batch.receipts)) throw new AssertionError("incorrect posting sequence for " +
+                        "payments=" + java.util.Arrays.toString(input)
+                        + ", fee=" + fee
+                        + ", expected receipts=[" + expected + "], observed receipts=[" + Batch.receipts + "]");
             }
         }
     }

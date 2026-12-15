@@ -587,6 +587,7 @@ async function showJob(id, quiet) {
 function renderConfig() {
   $('integrations').innerHTML = [
     ['Bitbucket', S.integrations.bitbucket || 'not configured (BITBUCKET_URL + BITBUCKET_HTTP_TOKEN in .env.personal)'],
+    ['Jira', S.integrations.jira || 'not configured (JIRA_URL + JIRA_TOKEN in .env)'],
     ['Confluence', S.integrations.confluence || 'not configured'],
     ['Jenkins', S.integrations.jenkins || 'not configured (JENKINS_URL, JENKINS_USER, JENKINS_API_TOKEN)'],
     ['Code graph', S.integrations.graph || 'not configured (GRAPH_URL)'],

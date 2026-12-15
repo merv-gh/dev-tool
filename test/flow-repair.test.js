@@ -51,3 +51,23 @@ for(const fileName of ['qwen-joern-3b','qwen-joern-fix'])test(fileName+' repairs
   if(fileName==='qwen-joern-3b')assert.equal(report.cases[1].failure,undefined);
   else assert.deepEqual(report.cases.map(t=>t.result),['green','green','green']);
 });
+
+test('source citations require one calculation and the edited guard in the same analysis',()=>{
+  const {citation}=require('../dev/flow-repair-probe.cjs');
+  const r=structuredClone(require('../docs/benchmarks/qwen-joern-fix.json').cases[0].evidence);
+  const edit={guard:'units >= available',calculation:'packs * 6L'};
+  const resolve=()=>citation(r,edit,'Stock',8,true);
+  const hit=resolve();
+  assert.equal(hit.code,'packs * 6L');
+  assert.equal(hit.line,7);
+  assert.equal(citation(r,{...edit,calculation:'units'},'Stock',8,true),null);
+  assert.equal(citation(r,{...edit,guard:'packs <= 0'},'Stock',8,true),null);
+  const other=structuredClone(r.paths.dataflow[0]);
+  other.analysis='other';
+  r.paths.dataflow.push(other);
+  assert.deepEqual(resolve(),hit);
+  const duplicate=structuredClone(r.paths.dataflow[0]);
+  for(const n of duplicate.nodes)n.nodeId+='0';
+  r.paths.dataflow.push(duplicate);
+  assert.equal(resolve(),null);
+});

@@ -59,3 +59,34 @@ The local Open WebUI 0.12.4 runs used Ollama on CPU, Joern 4.0.564 and Java 21. 
 - [Other trials](benchmarks/qwen-joern-comparison.json) include earlier prompts asking for a diagnosis, the shorter edit-first prompt on 2B, and the isolated 3B dispatch run after the connection failure. The 2B model selected the right files but produced no verified repair. In a separate initial routing experiment 2B also mixed up caller and callee names on all three tickets. This motivated file-based lookup.
 
 For the comparison runs the harness reused the original 2B graph capture and omitted the earlier model responses. To run one case, append `--case Dispatch` (or `Batch` or `Stock`). Keep transport failures separate from model results.
+
+## Verify a repair in a disposable workspace
+
+Run the live benchmark above with `--diagnose` to request a short diagnosis, the original guard and the calculation as source expressions. The evaluator checks the guard on the edited line and requires a unique calculation in the same Joern analysis. An incorrect citation fails the model evaluation even if its edit passes. The report still contains the edit and the citation failure.
+
+Use the saved report for a separate verification step. Set the same loopback worker variables as above and use a Java 21 JDK with a local Maven cache for Spring Boot 3.3.5, JUnit and JaCoCo.
+
+```sh
+export DT_TEST_MAVEN="$(command -v mvn)"
+node dev/prove-flow-repair.cjs proof.json > workspace-proof.json
+```
+
+The verifier creates a temporary Git repository from the fixed benchmark fixtures. It accepts a single validated statement per ticket. It writes the hidden probes as JUnit tests, traces each entry and sink, runs the failing suite, applies the edits through revision-checked workspace writes and reruns the build with changed-line coverage. It checks the exported patch with Git, traces the edited checkout again, then tests that subsequent source and test edits invalidate the patch evidence. The report retains the diff and graph evidence after cleanup.
+
+Read `workspacePassed` and `allModelCitationsVerified` separately. The tool can establish a path even if the model misquotes it. The three JUnit methods run 952 bounded examples in total. Changed-line coverage covers only executable production changes. In particular, changing a loop exit to a continuation can leave the same guard expression on a static path. The ordered receipt assertions test that subsequent items actually run.
+
+For a real checkout, resolve `libraryRequests` before claiming the graph is complete. Use `bitbucket_repos` for name searches or pass a user answer such as `LIB/contracts/orders/api/model` to `library_search`. Inspect the matching artifact and group, then call `library_bind` with that workspace. If multiple repositories declare the same artifact, ask which one publishes it. Repeat the investigation and review remaining warnings. A stale test in `workspace_patch` requires a new run.
+
+### Recorded workspace run
+
+The [workspace evidence](benchmarks/workspace-repair.json) includes the complete six-file Git patch. Qwen 3.5 9B proposed the following changes through Open WebUI. The verifier ran fresh Joern queries on the Java 21 worker and Maven builds on both versions. All three original tests failed with assertions. After the edits, JaCoCo recorded 3/3 changed executable lines and 8/8 branches on those lines. Joern truncated the control-flow previews for Batch and Dispatch. The model's three raw node citations all failed verification.
+
+| Entry to effect | Failure | Change | Bounded assertions |
+| --- | --- | --- | ---: |
+| Stock.reserve to debit | Exact inventory was rejected | Reject only when units exceed availability | 520 stock and quantity pairs |
+| Batch.importPayments to post | A positive payment no larger than the fee stopped the entire import | Skip just that payment and preserve receipt order | 320 sequences |
+| Dispatch.release to ship | Cancellation and expiration had to coincide to block shipment | Either flag blocks shipment | 112 flag and return combinations |
+
+The red run records a concrete counterexample for each failure. For example, a prepaid order with five items, cancelled but still within its expiry window, shipped all five items. A second Open WebUI run with retained Joern evidence and `--diagnose` returned all three passing edits again, but verified only the Batch calculation and guard. The shipping explanation incorrectly described both flags being true. Check the observed inputs, outputs and graph against any generated explanation.
+
+In a separate loopback Bitbucket fixture the suggested `bitbucket_repos` filter was `audit`. Qwen selected `LIB/audit-commons` over `LEGACY/audit-archive`. The harness passed the selection to `library_search` and followed its bind action. The verified module was `audit` at tag `v1.2.0`. The repository tests also exercise a user-supplied nested module path, mismatching groups and duplicate declarations.

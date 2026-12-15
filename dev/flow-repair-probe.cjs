@@ -46,4 +46,18 @@ function run(name,source){
     throw Error('Unexpected Java runtime failure');
   }finally{fs.rmSync(folder,{recursive:true,force:true});}
 }
-module.exports={root,tickets,candidate,run};
+// Resolve an exact expression back to one node in one analysis. A sink
+// argument or a different guard on the same path cannot certify the edit.
+function citation(evidence,edit,name,line,diagnose){
+  const found=new Map();
+  for(const p of evidence.paths.dataflow)for(const n of p.nodes){
+    if(n.file!==name+'.java'||!/ [*+-] /.test(n.code)||!n.nodeId||!p.analysis)continue;
+    if(diagnose?n.code!==edit.calculation:n.nodeId!==edit.nodeId)continue;
+    const i=evidence.paths.controlflow.findIndex((c,i)=>c.analysis===p.analysis&&
+      (!diagnose||evidence.guards[i]?.some(g=>g.line===line&&g.expression===edit.guard&&g.mustBe!=='unknown')));
+    if(i<0)continue;
+    found.set(p.analysis+':'+n.nodeId,{analysis:p.analysis,nodeId:n.nodeId,code:n.code,line:n.line});
+  }
+  return found.size===1?[...found.values()][0]:null;
+}
+module.exports={root,tickets,candidate,run,citation};

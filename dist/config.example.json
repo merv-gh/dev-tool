@@ -26,6 +26,7 @@
   },
 
   "bitbucket": { "url": "https://bitbucket.example.com", "token": "${BITBUCKET_TOKEN}", "allowDraftCreate": false },
+  "jira": { "url": "${JIRA_URL}", "token": "${JIRA_TOKEN}", "user": "${JIRA_USER}" },
   "jenkins": { "url": "${JENKINS_URL}", "user": "${JENKINS_USER}", "token": "${JENKINS_API_TOKEN}", "allowBuild": false, "allowedJobs": [] },
   "confluence": {
     "url": "https://confluence.example.com", "type": "server", "token": "${CONFLUENCE_TOKEN}",

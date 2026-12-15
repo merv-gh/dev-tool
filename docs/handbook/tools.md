@@ -6931,6 +6931,313 @@ Workflow: [Monitor work and effectiveness](README.md#operations) · Origin: buil
 
 </details>
 
+## jira
+
+- [`jira_ticket`](#tool-jira_ticket)
+- [`jira_comments`](#tool-jira_comments)
+- [`jira_links`](#tool-jira_links)
+- [`jira_prs`](#tool-jira_prs)
+- [`jira_attachment`](#tool-jira_attachment)
+- [`jira_search`](#tool-jira_search)
+
+<a id="tool-jira_ticket"></a>
+
+### jira_ticket
+
+Read a Jira issue, description, linked issues and attachment IDs.
+
+Workflow: [Extend tools and result views](README.md#extend) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "ticket": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "description": "Jira key or configured Jira browse URL"
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 8388608,
+      "default": 0,
+      "description": "Resume at nextOffset"
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [
+    "ticket"
+  ],
+  "additionalProperties": false
+}
+```
+
+</details>
+
+<a id="tool-jira_comments"></a>
+
+### jira_comments
+
+Read Jira comments in order. Supply id and offset for a long comment.
+
+Workflow: [Extend tools and result views](README.md#extend) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "ticket": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "description": "Jira key or configured Jira browse URL"
+    },
+    "start": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000000,
+      "default": 0,
+      "description": "Start at nextStart"
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50,
+      "default": 10,
+      "description": "Page size"
+    },
+    "id": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9]{1,20}$"
+        },
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      ]
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 8388608,
+      "default": 0,
+      "description": "Resume at nextOffset"
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [
+    "ticket"
+  ],
+  "additionalProperties": false
+}
+```
+
+</details>
+
+<a id="tool-jira_links"></a>
+
+### jira_links
+
+List Jira ticket relationships, remote links and description URLs without opening external links.
+
+Workflow: [Extend tools and result views](README.md#extend) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "ticket": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "description": "Jira key or configured Jira browse URL"
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [
+    "ticket"
+  ],
+  "additionalProperties": false
+}
+```
+
+</details>
+
+<a id="tool-jira_prs"></a>
+
+### jira_prs
+
+Find attached pull requests in Jira development data and ticket links. Follow matching Bitbucket PRs with bitbucket_pr.
+
+Workflow: [Extend tools and result views](README.md#extend) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "ticket": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "description": "Jira key or configured Jira browse URL"
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [
+    "ticket"
+  ],
+  "additionalProperties": false
+}
+```
+
+</details>
+
+<a id="tool-jira_attachment"></a>
+
+### jira_attachment
+
+Read a Jira ticket attachment by ID as UTF-8 text or paged base64 bytes. Maximum 8 MiB.
+
+Workflow: [Extend tools and result views](README.md#extend) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "ticket": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "description": "Jira key or configured Jira browse URL"
+    },
+    "id": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9]{1,20}$"
+        },
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      ]
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 8388608,
+      "default": 0,
+      "description": "Resume at nextOffset"
+    },
+    "format": {
+      "type": "string",
+      "enum": [
+        "text",
+        "base64"
+      ],
+      "default": "text"
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [
+    "ticket",
+    "id"
+  ],
+  "additionalProperties": false
+}
+```
+
+</details>
+
+<a id="tool-jira_search"></a>
+
+### jira_search
+
+Search Jira tickets by text, issue key or JQL. Use start for Data Center and cursor for Cloud.
+
+Workflow: [Extend tools and result views](README.md#extend) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "query": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "description": "Text or ticket key"
+    },
+    "jql": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "description": "Jira Query Language instead of query"
+    },
+    "start": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000000,
+      "default": 0,
+      "description": "Start at nextStart"
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50,
+      "default": 10,
+      "description": "Page size"
+    },
+    "cursor": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "description": "Cloud nextCursor"
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}
+```
+
+</details>
+
 ## showcase
 
 - [`showcase`](#tool-showcase)
@@ -7112,7 +7419,7 @@ Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) 
     },
     "repo": {
       "type": "string",
-      "description": "PROJECT/repo"
+      "description": "PROJECT/repo[/module] from bitbucket_repos or the user"
     },
     "all": {
       "type": "boolean",
@@ -7156,7 +7463,7 @@ Workflow: [Workspaces, regressions, patches and push](README.md#verify-changes) 
     },
     "repo": {
       "type": "string",
-      "description": "PROJECT/repo"
+      "description": "PROJECT/repo[/module] from bitbucket_repos or the user"
     },
     "module": {
       "type": "string",

@@ -13,6 +13,8 @@ if(selected!==-1){
   report.only=process.argv[selected+1];
   assert.ok(Object.hasOwn(tickets,report.only),'Unknown case');
 }
+const diagnose=process.argv.includes('--diagnose');
+if(diagnose)report.citationMode='expression';
 let bearer;
 async function api(url,body){
   const res=await fetch(web+url,{method:body?'POST':'GET',headers:{connection:'close','content-type':'application/json',
@@ -96,17 +98,19 @@ async function evaluate(T,index,test,{target,sink,file},dir,name){
 }
 async function repair(test,source,name){
   const r=test.evidence;
-  const paths=r.paths.dataflow.map(p=>p.nodes.map(n=>n.code+' ['+n.nodeId+']').join(' -> '));
+  const paths=r.paths.dataflow.map(p=>p.nodes.map(n=>diagnose?n.code:n.code+' ['+n.nodeId+']').join(' -> '));
   const guards=r.guards.map(gs=>gs.map(g=>g.expression+' is '+g.mustBe).join(', '));
   const edit=await ask(test,[
+    diagnose?'Explain the cause in one sentence. Copy the exact guard expression and the arithmetic expression computing the outgoing argument from the paths. Supply one original Java line in before and its corrected line in after. Preserve unrelated behavior.':
     'Fix the reported control flow defect. Return exactly one original Java line in before and its corrected line in after. Preserve unrelated behavior. For provenance also copy the Joern nodeId for the calculation of the outgoing argument.',
-    source,'Joern data paths (node IDs in brackets)',...paths,'Joern conditions to reach '+r.sink+' (static paths)',...guards
-  ].join('\n'),['before','after','nodeId']);
+    source,diagnose?'Joern data paths':'Joern data paths (node IDs in brackets)',...paths,'Joern conditions to reach '+r.sink+' (static paths)',...guards
+  ].join('\n'),diagnose?['cause','guard','calculation','before','after']:['before','after','nodeId']);
   const patch=candidate(source,edit);
   test.line=patch.line;
   test.baseline=run(name,source);
   test.result=run(name,patch.code);
   assert.equal(test.baseline,'red');
   assert.equal(test.result,'green');
-  assert.ok(r.paths.dataflow.some(p=>p.nodes.some(n=>n.nodeId===edit.nodeId&&/ [*+-] /.test(n.code))),'Missing arithmetic node citation');
+  test.citation=require('./flow-repair-probe.cjs').citation(r,edit,name,patch.line,diagnose);
+  assert.ok(test.citation,'Missing arithmetic node citation');
 }

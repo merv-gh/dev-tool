@@ -1,6 +1,6 @@
 {
   "protocol": "dt.release-inventory/v1",
-  "sourceDigest": "5929b416ad0021e1e51692987d847c5f4ae1a43a25ce9a070d28a175f0aaa738",
+  "sourceDigest": "cb93b9daf8a0f59ea82ae8007f862a7b8ce8bb09c14edcd22c6af974701c9605",
   "tools": [
     {
       "name": "find",
@@ -314,7 +314,9 @@
       "origin": "built-in",
       "inputSchema": true,
       "resultContract": false,
-      "referenceTests": [],
+      "referenceTests": [
+        "test/flows.test.js"
+      ],
       "integrationReferences": []
     },
     {
@@ -1047,6 +1049,72 @@
       "referenceTests": [
         "test/call-outcome.test.js",
         "test/files-archive.test.js"
+      ],
+      "integrationReferences": []
+    },
+    {
+      "name": "jira_ticket",
+      "group": "jira",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/jira.test.js"
+      ],
+      "integrationReferences": []
+    },
+    {
+      "name": "jira_comments",
+      "group": "jira",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/jira.test.js"
+      ],
+      "integrationReferences": []
+    },
+    {
+      "name": "jira_links",
+      "group": "jira",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/jira.test.js"
+      ],
+      "integrationReferences": []
+    },
+    {
+      "name": "jira_prs",
+      "group": "jira",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/jira.test.js"
+      ],
+      "integrationReferences": []
+    },
+    {
+      "name": "jira_attachment",
+      "group": "jira",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/jira.test.js"
+      ],
+      "integrationReferences": []
+    },
+    {
+      "name": "jira_search",
+      "group": "jira",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/jira.test.js"
       ],
       "integrationReferences": []
     },
@@ -3655,6 +3723,7 @@
         "test/developer-workflow.test.js",
         "test/files-delete.test.js",
         "test/investigations.test.js",
+        "test/jira.test.js",
         "test/model-discovery-eval.test.js",
         "test/result-operations.test.js",
         "test/server.test.js",
@@ -3701,6 +3770,7 @@
         "test/context.test.js",
         "test/developer-workflow.test.js",
         "test/fixture-runtime-bridge.test.js",
+        "test/jira.test.js",
         "test/model-discovery-eval.test.js",
         "test/node-targets.test.js",
         "test/pg-notebooks.test.js",

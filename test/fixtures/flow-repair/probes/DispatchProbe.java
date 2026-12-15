@@ -7,7 +7,15 @@ class DispatchProbe {
             Dispatch.sent = 0;
             boolean accepted = Dispatch.release(5, returned, cancelled, expired, prepaid, approved);
             if (accepted != expected || Dispatch.sent != (expected ? 5-returned : 0))
-                throw new AssertionError("incorrect shipment");
+                throw new AssertionError("incorrect shipment for " +
+                        "ordered=5, returned=" + returned
+                        + ", cancelled=" + cancelled
+                        + ", expired=" + expired
+                        + ", prepaid=" + prepaid
+                        + ", approved=" + approved
+                        + ", expected shipped=" + (expected ? 5-returned : 0)
+                        + ", observed shipped=" + Dispatch.sent
+                        + ", accepted=" + accepted);
         }
     }
 }
