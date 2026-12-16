@@ -1549,12 +1549,12 @@ var require_semantic_transport = __commonJS({
 var require_semantic_repository = __commonJS({
   "lib/semantic-repository.js"(exports2, module2) {
     var { parseFile, snake, annoArgsOf } = require_codegraph();
-    var { balanced, annoArgs, sqlRefs, stringLiterals, splitTop } = require_extract();
+    var { balanced, annoArgs, sqlRefs, sqlCalls, stringLiterals, splitTop } = require_extract();
     var spring = /^(?:Jpa|Crud|ListCrud|PagingAndSorting|ListPagingAndSorting|ReactiveCrud|R2dbc)Repository$/;
     function collect(facts, file, bytes) {
       if (!file.endsWith(".java")) return;
       const text = bytes.toString();
-      if (!/(?:String\s+\w+\s*=\s*"|Repository\b|@(?:[\w.]+\.)?(?:Entity|Table|Query|NativeQuery)\b)/.test(text)) return;
+      if (!/(?:String\s+\w+\s*=\s*"|Repository\b|@(?:[\w.]+\.)?(?:Entity|Table|Query|NativeQuery|Procedure)\b)/.test(text)) return;
       const f = parseFile(file, text), lines = f.clean.split("\n");
       for (const c of f.classes) {
         const base = { owner: c.id, file, line: c.line };
@@ -1585,7 +1585,7 @@ var require_semantic_repository = __commonJS({
         for (const m of c.methods) {
           if (m.body != null || !m.annos.some((a) => ["Query", "NativeQuery", "Procedure", "Modifying"].includes(a))) continue;
           const decl = lines.slice(m.startLine - 1, m.endLine).join("\n");
-          const match = /@(?:[\w.]+\.)?(NativeQuery|Query)\s*\(/.exec(decl);
+          const match = /@(?:[\w.]+\.)?(NativeQuery|Query|Procedure)\s*\(/.exec(decl);
           const inner = match && balanced(decl, match.index + match[0].length - 1)?.inner;
           const options = splitTop(inner || "");
           const value = (options.find((x) => /^value\s*=/.test(x)) || options[0] || "").replace(/^value\s*=\s*/, "").trim();
@@ -1598,6 +1598,11 @@ var require_semantic_repository = __commonJS({
             query.constant = parts.pop();
             const owner = parts.join(".");
             query.constantOwner = owner ? f.imports[owner] || (owner.includes(".") ? owner : [c.pkg, owner].filter(Boolean).join(".")) : c.id;
+          }
+          if (match?.[1] === "Procedure") {
+            const proc = options.find((x) => /^(?:value|procedureName)\s*=/.test(x)) || options[0] || "";
+            query.procedure = /^(?:(?:value|procedureName)\s*=\s*)?"([\w$]+(?:\.[\w$]+)?)"$/.exec(proc.trim())?.[1];
+            delete query.sql;
           }
           const signature = decl.slice(decl.lastIndexOf(m.name + "("));
           const params = splitTop(balanced(signature, signature.indexOf("("))?.inner || "");
@@ -1627,7 +1632,10 @@ var require_semantic_repository = __commonJS({
           if (declarations.length === 1) query = { ...query, sql: declarations[0].sql, source: declarations[0] };
         }
         let refs = [], origin = "spring-data-derived";
-        if (named.length) {
+        if (query?.procedure && target && matches.length === 1) {
+          origin = "spring-data-procedure";
+          refs = [{ access: "function", table: query.procedure }];
+        } else if (named.length) {
           if (matches.length !== 1 || !query.sql || !target) return [];
           origin = query.native ? "native-query" : "declared-query";
           const sql = query.sql.replace(/\bupdate\s+([\w.]+)\s+(?:as\s+)?\w+\s+set\b/i, "update $1 set");
@@ -1636,6 +1644,7 @@ var require_semantic_repository = __commonJS({
             if (!query.native && /\b(?:from|join|update)\s+[A-Z]/.test(sql)) return [];
             return [ref];
           });
+          if (query.native) refs.push(...sqlCalls(sql).map((table) => ({ table, access: "function" })));
         } else if (entity) {
           const access = /^(save|delete|remove|insert|update)(?:[A-Z]|$)/.test(call.name) ? "write" : /^(find|read|get|query|search|stream|count|exists)(?:[A-Z]|$)/.test(call.name) ? "read" : null;
           if (access) refs = [{ access, table: [entity.schema, entity.table].filter(Boolean).join(".") }];
@@ -1650,7 +1659,7 @@ var require_semantic_repository = __commonJS({
             call: call.id,
             file: call.file,
             line: call.line,
-            boundary: { table: parts.pop(), schema: parts.pop() },
+            boundary: { [access === "function" ? "function" : "table"]: parts.pop(), schema: parts.pop() },
             repository: { origin, owner, method: call.name, file: r.file, line: query?.start || target?.line || r.line, sql: query?.sql, params: query?.params || target?.parameters?.filter((p) => p.index > 0).sort((a, b) => a.index - b.index).map((p) => p.name), source: query?.source, mapping: query?.native ? void 0 : entity || void 0 }
           };
         });
@@ -2933,7 +2942,7 @@ var require_semantic_flow_plan = __commonJS({
     var INGRESS = ["http-ingress", "kafka-consume", "scheduled"];
     function plan(graph, args, base) {
       if (args.to || args.cursor || args.from?.parameter !== void 0 || args.from?.argument !== void 0) throw Error("flowmap maps whole entry methods; use from/target without parameter/argument, to or cursor");
-      const revisions = /* @__PURE__ */ new Map();
+      const revisions = /* @__PURE__ */ new Map(), setterReceivers = /* @__PURE__ */ new Map();
       for (const a of graph.byAnalysis.values()) for (const s of a.sources || a.manifest?.sources || [a]) {
         const previous = revisions.get(s.repo), revision = JSON.stringify([s.sha, s.sourceDigest]);
         if (previous && previous !== revision) throw Error("flowmap requires one retained source snapshot per repository; map branches independently");
@@ -2953,7 +2962,7 @@ var require_semantic_flow_plan = __commonJS({
         if (seen.has(n.id)) continue;
         seen.add(n.id);
         methods.push(n);
-        graph.loadCalls(n);
+        graph.loadCalls(n, setterReceivers);
         for (const edge of graph.adjacency.get(n.id) || []) {
           const target = graph.nodes.get(edge.to);
           if (target?.kind !== "method" || edge.proof !== "call-reachability") continue;
@@ -2965,7 +2974,7 @@ var require_semantic_flow_plan = __commonJS({
       if (queue.some((item) => !seen.has(item.n.id))) base.gaps.push({ kind: "method-budget", detail: `Map includes at most ${maxMethods} reachable methods; narrow the entry or increase maxMethods` });
       if (base.gaps.some((g) => ["method-budget", "method-depth-budget"].includes(g.kind))) base.truncated = true;
       const ports = graph.ports.filter((p) => p.handlerCandidates.some((id) => seen.has(id)));
-      base.flowPlan = { methods, entries: entries.filter((n) => seen.has(n.id)).map((n) => n.id), calls, ports, maxStates };
+      base.flowPlan = { methods, entries: entries.filter((n) => seen.has(n.id)).map((n) => n.id), calls, ports, maxStates, setterReceivers };
       base.proof = { kind: "entry-exit-state-map", status: entries.length ? "requires-deep-query" : "unavailable", feasibility: "unknown", runtime: "unknown", behaviorVerified: false };
       base.mode = "dataflow";
     }
@@ -2981,7 +2990,7 @@ var require_semantic_query_engine = __commonJS({
     var crypto = require("crypto");
     var readline = require("readline");
     var { DatabaseSync } = require("node:sqlite");
-    var INDEX_VERSION = "dt.semantic.navigation/v4";
+    var INDEX_VERSION = "dt.semantic.navigation/v5";
     var digest = (value) => crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
     var bounded = (value, fallback, min, max) => Number.isInteger(value) ? Math.max(min, Math.min(max, value)) : fallback;
     var identity = (a, symbol) => require_semantic_identity().code(a.repo, a.revisionKey || a.sha, symbol);
@@ -3259,7 +3268,7 @@ var require_semantic_query_engine = __commonJS({
         }
       }
       const loaded = /* @__PURE__ */ new Set();
-      function loadCalls(node) {
+      function loadCalls(node, setterReceivers) {
         if (loaded.has(node.id)) return;
         loaded.add(node.id);
         if (node.kind === "call") {
@@ -3279,6 +3288,10 @@ var require_semantic_query_engine = __commonJS({
           if (edgeCount >= 4e4 || Date.now() > deadline) {
             graphTruncated = true;
             break;
+          }
+          if (setterReceivers instanceof Map && /^set[A-Z]/.test(call.name)) {
+            const receiver = call.arguments?.find((arg) => arg.index === 0)?.code;
+            if (receiver && receiver.length <= 256 && /^[\w$]+(?:\.[\w$]+(?:\(\))?|\[\d+\])*$/.test(receiver)) setterReceivers.set(a.id + ":" + call.id, receiver);
           }
           let targets = (call.targets || []).map((id) => local(a, id)).filter(Boolean), binding = null, resolution = "native-call-edge";
           if (!targets.length && call.methodFullName && !/<unresolved|<unknown/.test(call.methodFullName)) {

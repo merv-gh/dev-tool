@@ -1,6 +1,6 @@
 {
   "protocol": "dt.release-inventory/v1",
-  "sourceDigest": "1b196fa3397c2afb548aaa57ba5a62dbe32de9377039efa3aff42bbbb4519cf3",
+  "sourceDigest": "7848c928f0af5e2a65935ba70643f32b00bcb94c645422dbdbc8e3ea67a14985",
   "tools": [
     {
       "name": "find",
@@ -41,6 +41,7 @@
       "integrationReferences": [
         "test/api-client.live.test.js",
         "test/boundaries-qwen.live.test.js",
+        "test/entry-exits.live.test.js",
         "test/fastrun.live.test.js",
         "test/flows.live.test.js",
         "test/gradle.live.test.js",
@@ -782,6 +783,7 @@
         "test/automatic-reactor.live.test.js",
         "test/boundaries-qwen.live.test.js",
         "test/diagrams.live.test.js",
+        "test/entry-exits.live.test.js",
         "test/flows.live.test.js",
         "test/grafana.live.test.js",
         "test/lombok-coverage.live.test.js",
@@ -2690,6 +2692,7 @@
       ],
       "integrationReferences": [
         "test/api-client.live.test.js",
+        "test/entry-exits.live.test.js",
         "test/grafana.live.test.js",
         "test/investigations.live.test.js",
         "test/pg-notebooks.live.test.js",
@@ -3122,6 +3125,7 @@
       "inputSchema": true,
       "resultContract": false,
       "referenceTests": [
+        "test/entry-exits.live.test.js",
         "test/semantic-branches.live.test.js",
         "test/semantic-flow-map.live.test.js",
         "test/semantic-path-trace.live.test.js",
@@ -3131,6 +3135,7 @@
         "test/trace-discovery.test.js"
       ],
       "integrationReferences": [
+        "test/entry-exits.live.test.js",
         "test/semantic-branches.live.test.js",
         "test/semantic-flow-map.live.test.js",
         "test/semantic-path-trace.live.test.js",
@@ -3211,6 +3216,21 @@
         "test/server.test.js"
       ],
       "integrationReferences": []
+    },
+    {
+      "name": "entry_exits",
+      "group": "semantic",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/entry-exits.live.test.js",
+        "test/semantic-navigation.test.js",
+        "test/server.test.js"
+      ],
+      "integrationReferences": [
+        "test/entry-exits.live.test.js"
+      ]
     },
     {
       "name": "what_happens_from",
@@ -4619,6 +4639,7 @@
     "data-lineage",
     "diagram",
     "differential",
+    "entry-exits",
     "impact",
     "json",
     "knowledge-map",

@@ -50,3 +50,16 @@ test('large map previews bound arrays and expressions before byte budgeting and 
  const original=JSON.stringify(result),preview=compact(result,16384);assert.ok(Buffer.byteLength(JSON.stringify(preview))<=16384);assert.ok(preview.omitted['flowMap.nodes']>300);assert.ok(preview.omitted['flowMap.arguments']>0);assert.ok(preview.omitted['flowMap.text']>0);assert.equal(preview.previewTruncated,true);assert.equal(JSON.stringify(result),original);
  assert.ok(preview.flowMap.edges.every(e=>preview.flowMap.nodes.some(n=>n.id===e.from)&&preview.flowMap.nodes.some(n=>n.id===e.to)));
 });
+test('unresolved setter retains argument zero as receiver for flattened field inference',async()=>{
+ const a=analysis([method(1,'build'),{type:'call',id:'10',caller:'1',name:'setTax',targets:[],file:'src/App.java',line:5,arguments:[{index:0,code:'dto'},{index:1,code:'tax'}]}]);
+ const states=[['1','entry','build',[]],['10','call','setTax(tax)',['dto','tax']],['11','return','return dto;',['dto']]];
+ const r=await Q.query({operation:'flowmap',from:{name:'build'}},[a],{runQuery:async()=>({records:[
+   {type:'method',nodeId:'1',entryState:'1',exitState:'12'},
+   ...states.map(([nodeId,kind,code,reads])=>({type:'state',nodeId,methodId:'1',kind,code,reads,file:'src/App.java',line:5})),
+   ...[['1','10'],['10','11']].map(([from,to])=>({type:'edge',kind:'control',from,to,relation:'CFG'})),
+   {type:'summary',truncated:false,gaps:[]}
+ ]})});
+ const report=require('../lib/entry-exits').report(r);
+ const [id,index]=report.paths[0].output[0];
+ assert.deepEqual(report.sites[id].fields[index],{name:'tax',expression:'tax',via:'setter'});
+});

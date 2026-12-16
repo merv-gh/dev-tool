@@ -4956,6 +4956,7 @@ Workflow: [Scripts, collections and long calculations](README.md#automation) · 
 
 Enabled JavaScript API shapes (documentation only; do not paste type annotations):
 tools.which_analyses_exist({env?:"dev", versions?:boolean, workspace?:string, repo?:string, sha?:string, all?:boolean}) — Returns {analyses:[{id,repo,sha,workspace}],total}; metadata only. Use only when the requested analysis identity is unknown.
+tools.entry_exits({env?:"dev", analysis?:string, revisionSet?:string, entry:string, signature?:string, job?:string, waitMs?:integer, all?:boolean}) — Use paths[].flow with sites by step ID. Copy view for SQL and data sources.
 tools.what_happens_from({env?:"dev", analysis:string, entry:string, parameter?:string, sink?:string, argument?:integer, assumptions?:Array<{expression:string, holds:boolean}>, job?:string, waitMs?:integer, all?:boolean}) — For a combined map AND value trace, use this tool with parameter,sink,argument,assumptions: summary contains BOTH mapView and traceView plus expression/statuses. Map-only (omit trace inputs) returns {summary,mapView}; summary has entry,decisionCount,changeCount,methodExitCount,externalCallBoundaryCount,nodeCount,controlEdgeCount,hasControlCycle,graphStructureComplete,mapComplete,behaviorVerified,mapView,proofLimits. Structural counts/cycles cover every retained graph row; they do not prove runtime behavior or full source coverage. With all:true, graph is flowMap:{nodes:[{id,kind}],edges:[{from,to,kind}]}, never entryMap.graph. Combined map/trace additionally returns entryMap,valueTrace and flat trace fields in summary. Return summary unchanged for summary questions. Poll with job only.
 tools.where_value_flows({env?:"dev", analysis:string, entry:string, parameter:string, sink:string, argument:integer, assumptions?:Array<{expression:string, holds:boolean}>, job?:string, waitMs?:integer, all?:boolean}) — Trace only; for a combined entry map AND value trace use what_happens_from instead. Returns {summary,selectedSinks}; summary has entry,traceSinkCall,argumentExpression,controlAssumptionStatus,dataAssumptionStatus,behaviorVerified,traceView,proofLimits. traceView is a URL string, never an object or array. Return summary unchanged. Static runtime/feasibility are unknown. Poll with job only.
 tools.result_read({id:string, path?:string, fields?:Array<string>, aggregate?:"count"|"sum"|"avg"|"min"|"max"|"summary", field?:string, where?:object, cursor?:string, max_bytes?:integer, all?:boolean}) — Returns {value,retainedComplete,sourceComplete,sourceCoverage,sourceView}. sourceComplete is upstream completeness proven; retainedComplete only concerns selected stored data. aggregate:"summary" + field + where computes all matching retained rows; returns value:{count,sum,avg,min,max} and retainedRows.
@@ -17169,6 +17170,7 @@ Workflow: [Run a branch in a persistent service environment](README.md#service-e
 - [`semantic_trace`](#tool-semantic_trace)
 - [`semantic_query`](#tool-semantic_query)
 - [`which_analyses_exist`](#tool-which_analyses_exist)
+- [`entry_exits`](#tool-entry_exits)
 - [`what_happens_from`](#tool-what_happens_from)
 - [`where_value_flows`](#tool-where_value_flows)
 - [`joern_service`](#tool-joern_service)
@@ -18909,6 +18911,101 @@ Workflow: [Code search, impact and Joern](README.md#joern) · Origin: built-in
       "type": "string",
       "description": "Exact source revision; filter retained records only",
       "minLength": 1
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}
+```
+
+</details>
+
+<a id="tool-entry_exits"></a>
+
+### entry_exits
+
+Flatten Joern paths from one entry to returns and throws. Shows branch assumptions, combined data sources, repository reads/writes, SQL functions, Kafka, HTTP and source links. Poll with job. Static candidates.
+
+Workflow: [Code search, impact and Joern](README.md#joern) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "if": {
+    "required": [
+      "job"
+    ]
+  },
+  "then": {
+    "properties": {
+      "job": {
+        "minLength": 1
+      }
+    }
+  },
+  "else": {
+    "required": [
+      "entry"
+    ],
+    "oneOf": [
+      {
+        "required": [
+          "analysis"
+        ]
+      },
+      {
+        "required": [
+          "revisionSet"
+        ]
+      }
+    ]
+  },
+  "type": "object",
+  "properties": {
+    "env": {
+      "type": "string",
+      "enum": [
+        "dev"
+      ],
+      "default": "dev",
+      "description": "Environment"
+    },
+    "analysis": {
+      "type": "string",
+      "description": "Exact retained id from which_analyses_exist; never a repository name",
+      "minLength": 1
+    },
+    "revisionSet": {
+      "type": "string",
+      "description": "Exact service and library revision set instead of analysis",
+      "minLength": 1
+    },
+    "entry": {
+      "type": "string",
+      "description": "Exact method name or retained method/ingress ID",
+      "minLength": 1
+    },
+    "signature": {
+      "type": "string",
+      "description": "Exact full signature to disambiguate overloads",
+      "minLength": 1
+    },
+    "job": {
+      "type": "string",
+      "description": "Observe the returned owned job; omit other selectors when polling",
+      "minLength": 1
+    },
+    "waitMs": {
+      "type": "integer",
+      "description": "Wait for this job, at most 30000 ms",
+      "default": 30000,
+      "minimum": 0,
+      "maximum": 30000
     },
     "all": {
       "type": "boolean",

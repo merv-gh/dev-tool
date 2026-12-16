@@ -86,7 +86,7 @@ test('Open WebUI updates retain user instructions and expose the selected API pr
   const updated=W.modelPrompt(once,'semantic-read');assert.ok(updated.startsWith(prior));assert.equal((updated.match(/<dt-tools-instructions>/g)||[]).length,1);assert.ok(updated.includes(questionPrompt));
   assert.equal(await (await fetch(`${base}/api/prompt?profile=semantic-read`)).text(),questionPrompt);
   const questionSchema=await (await fetch(`${base}/openapi/semantic-read.json`)).json();
-  assert.equal(Object.keys(questionSchema.paths).length,4);assert.equal(questionSchema.info.description,questionPrompt);
+  assert.equal(Object.keys(questionSchema.paths).length,5);assert.equal(questionSchema.info.description,questionPrompt);
 
   const all = W.dtConnection(base, '', { profile: 'all' });
   const allSchema = await (await fetch(`${all.url}/${all.path}`)).json();

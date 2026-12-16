@@ -1,0 +1,319 @@
+<!-- {"description":"Compare output fields and effects across Joern paths. Inspect conditions, SQL and source lines.","sample":{"entry":{"name":"submit","returns":"long"},"sites":{"s1":{"kind":"return","code":"return amount;","source":{"file":"Order.java","line":12}}},"paths":[{"steps":["s1"],"exit":"s1","outcome":"return","inputs":["amount"],"sources":["s1"],"links":[]}],"gaps":[],"assumptions":[]}} -->
+<style>
+.exits{font:14px/1.5 system-ui;max-width:1180px;margin:auto;overflow-wrap:anywhere}
+.exits h1{font-size:20px;margin:0}.exits h2{font-size:16px;margin:0}
+.exits header,.exits summary,.exits .step{display:flex;align-items:baseline;gap:12px}
+.exits header{flex-wrap:wrap;justify-content:space-between}
+.exits section{border:1px solid var(--line);border-radius:8px;margin:18px 0;padding:14px}
+.exits summary{cursor:pointer;padding:9px 0}.exits summary:before{content:'▸'}.exits details[open]>summary:before{content:'▾'}
+.exits details{border-top:1px solid var(--line);margin-top:8px}
+.exits .step{display:grid;grid-template-columns:9em 1fr minmax(7em,21%);padding:5px 0}
+.exits code,.exits pre{font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.exits a,.exits b{color:var(--accent)}.exits small,.exits aside{color:var(--muted)}
+.exits .fx{border-left:3px solid var(--accent);padding-left:9px;margin:5px 0}
+.exits .value{border-left:3px solid var(--good);padding-left:9px}
+.exits .num{min-width:5em}.exits .trail{display:block;margin:4px 0}
+@media(max-width:650px){.exits .step{display:block}.exits .step>*{display:block}.exits summary{align-items:flex-start}}
+.exits{--ink:color-mix(in srgb,var(--fg) 73%,var(--bg));--tint:color-mix(in srgb,var(--accent) 8%,var(--panel));font-variant-numeric:tabular-nums}
+.exits :is(small,aside){color:var(--ink);font-size:12px}
+.exits button{font:inherit;background:transparent;color:inherit;border:0;border-radius:0;cursor:pointer;text-align:left;padding:6px 9px;white-space:normal;height:auto}
+.exits button:hover{background:var(--hover)}.exits :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.exits nav{display:flex;gap:12px;margin:12px 0 0;border-bottom:1px solid var(--line)}
+.exits nav button{border-bottom:2px solid transparent;padding:8px 4px;font-weight:600}
+.exits nav button[aria-pressed=true]{color:var(--accent);border-color:currentColor}
+.exits .split{display:grid;grid-template-columns: minmax(330px,41%) minmax(0,1fr)}
+.exits .index{border-right:1px solid var(--line);min-width:0}
+.exits .tools{display:flex;gap:10px;align-items:center;margin:14px 14px 10px 0}
+.exits input[type=search]{flex:1;background:var(--panel);color:var(--fg);font:inherit;padding:6px 9px;border:1px solid var(--line);border-radius:5px;width:100%;min-width:70px;caret-color:var(--accent)}
+.exits input::placeholder{color:var(--ink)}.exits label{white-space:nowrap;font-size:13px;cursor:pointer;accent-color:var(--accent)}.exits label:not([hidden]){display:flex;align-items:center;gap:4px}.exits label input{margin:0}
+.exits .items{overflow:auto;max-height:62vh;scrollbar-color:var(--muted) var(--soft)}
+.exits .item,.exits .head{display:grid;align-items:center;gap:9px;grid-template-columns:minmax(0,1fr) 32% 3.4em;width:100%;padding:8px 12px;border-bottom:1px solid var(--line)}
+.exits .item[aria-pressed=true]{background:var(--tint);box-shadow:inset 3px 0 var(--accent)}
+.exits .item>span:last-child,.exits .head>span:last-child{text-align:right}
+.exits .head{color:var(--ink);font-size:12px;background:var(--soft)}
+.exits .item code{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.exits .item small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.exits .strip{display:flex;gap:1px;height:13px;overflow:hidden;background:var(--panel)}
+.exits .strip i{flex:1;min-width:0}
+.exits .inspect{padding:18px 0 20px 22px;min-width:0;max-height:76vh;overflow:auto;scrollbar-color:var(--muted) var(--soft)}
+.exits .inspect h2 code{font-size:17px;font-weight:600}
+.exits .variant{border-top:1px solid var(--line);margin:14px 0;padding-top:12px}
+.exits .variant h3{display:flex;gap:8px;align-items:baseline;font-size:14px;margin:0 0 6px}
+.exits .variant h3 code{flex:1;font-size:14px;font-weight:600}
+.exits .swatch{flex:none;width:10px;height:10px}
+.exits .variant p{margin:6px 0}
+.exits .source{margin:7px 0;border-left:2px solid var(--line);padding-left:10px}
+.exits .source small{display:block}.exits .pathlink{color:var(--accent);font-size:13px;padding:4px 0;text-decoration:underline;text-underline-offset:3px}
+.exits .legend{display:block;padding:10px 14px 10px 0}
+.exits .inspect .step{grid-template-columns:6em minmax(0,1fr);gap:0 6px;padding:7px 0;border-bottom:1px solid var(--line)}
+.exits .step>small:last-child{grid-column:2}.exits .step br{display:none}.exits .step small a{margin-left:5px}
+.exits .pick{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}
+.exits .pick select{max-width:100%;background:var(--panel);color:var(--fg);border:1px solid var(--line);padding:4px}
+.exits .paths .item,.exits .paths .head{grid-template-columns:4em minmax(0,1fr) 4em}
+.exits .empty{color:var(--ink);padding:14px 0}
+@media(max-width:760px){
+.exits .split{display:block}.exits .index{border-right:0}.exits .items{max-height:28vh}
+.exits .inspect{padding:14px 0;max-height:none;border-top:1px solid var(--line)}
+.exits .tools{margin-right:0}.exits nav{gap:4px}.exits nav button{font-size:13px}.exits .item,.exits .head{padding:7px 6px;gap:5px}
+.exits .step>small{display:block}.exits .inspect .step{display:block}.exits header{gap:5px}
+}
+.exits .branch{margin:0;border:0;padding-left:12px}
+.exits .branch>summary{padding:7px 8px;background:var(--soft);border-bottom:1px solid var(--line);font-weight:600;gap:6px}
+.exits .branch>summary small{margin-left:auto}
+.exits .sequences{margin-top:10px;font-size:13px}
+.exits .effect-run{margin:6px 0 10px}
+.exits .operation{margin-top:4px;padding:0 6px;background:var(--soft);border:0}
+.exits .operation summary{padding:5px 0;gap:6px;flex-wrap:wrap}
+.exits .operation summary small{margin-left:auto}
+.exits .block summary{background:var(--soft);padding:8px;font-size:13px}
+.exits .effect-run .pick{margin-top:4px}
+.exits .sequences>aside{margin-top:6px}
+.exits .effect-run>small{font-weight:600}
+.exits .branch>summary code{font-weight:600}
+.exits .branch>summary{list-style:none}
+</style>
+<main class="exits" id="exits"></main>
+<script>
+(()=>{
+ const d=DATA,s=d.sites,E=x=>dt.esc(String(x??''));
+ function link(url,label){
+   return /^https?:\/\//i.test(url||'')?'<a target="_blank" rel="noopener noreferrer" href="'+E(url)+'">'+E(label)+'</a>':E(label);
+ }
+ function loc(src){
+   if(!src?.file)return '';
+   const url=src.url||(!src.repo?.startsWith('work/')&&window.DTSourceFlow?.links(src,META)?.[0]?.[1]);
+   return link(url,[src.repo,src.file,src.line].filter(Boolean).join(':'));
+ }
+ const effect=e=>E(e.kind+' '+e.target+(e.scope==='method'?' (method scope only)':''));
+ function row(id,p,offset){
+   const n=s[id],bind=(n.bindings||[]).map(b=>E(b.parameter+' ← '+b.expression)).join(', ');
+   const refs=p.links.filter((l,k)=>l[1]===id&&(!p.linkOffsets||p.linkOffsets[k][1]===offset)).map(([from,,kind])=>E(from+' ('+kind+')')).join(', ');
+   const sql=new Set();
+   const fx=(n.effects||[]).map(e=>{
+     const statement=e.sql&&!sql.has(e.sql)?'<pre>'+E(e.sql)+'</pre>':'';
+     sql.add(e.sql);
+     return '<div class="fx"><b>'+effect(e)+'</b> '+loc(e.declaration)+' '+loc(e.mapping)+statement+'</div>';
+   }).join('');
+   return '<div class="step"><small>'+E(id)+' · '+E(n.assume||n.kind)+'</small><div class="'+(p.sources.includes(id)?'value':'')+'"><code>'+E(n.code)+'</code> '+(n.excerpt?'<small>excerpt</small> ':'')+(n.opaque?'<small>body unavailable</small>':'')+fx+
+     (bind?'<aside>'+bind+'</aside>':'')+(refs?'<small>From '+refs+'</small>':'')+'</div><small>'+E(n.method)+' <br>'+loc(n.source)+'</small></div>';
+ }
+ const $=id=>document.getElementById(id);
+ const paths=d.paths.map((p,i)=>({...p,index:i+1,guards:p.steps.filter(id=>s[id].assume),fx:p.steps.filter(id=>s[id].effects?.length)}));
+ const returned=paths.filter(p=>p.outcome==='return');
+ const palette=['#17786e','#9862c2','#ce7928','#3975be','#c24668','#727c34'];
+ const fields=new Map(),effects=new Map();
+ function add(map,key,label,p,id,expr,via,from,detail){
+   if(!map.has(key))map.set(key,{label,vars:new Map(),members:new Map()});
+   const group=map.get(key),signature=JSON.stringify([id,expr,from]);
+   if(!group.vars.has(signature))group.vars.set(signature,{id,expr,via,from,paths:[],detail,color:palette[group.vars.size]||'hsl('+Math.round(group.vars.size*137.5%360)+' 56% 45%)'});
+   const v=group.vars.get(signature);
+   if(!v.paths.includes(p))v.paths.push(p);
+   group.members.set(p.index,v);
+ }
+ const model=window.DTEntryPaths,containers=new Set();
+ for(const p of returned)for(const [id,index] of p.output||[]){
+   const name=s[id].fields[index].name;
+   for(const m of name.matchAll(/\.|\[/g))containers.add(name.slice(0,m.index));
+ }
+ for(const p of paths){
+   p.evidence=model.analyze(p,s);
+   for(const {id,f,from,linkKey} of p.evidence.fields){
+     // Child alternatives are already available below the object. Avoid
+     // multiplying them into an extra variant of the attachment itself.
+     add(fields,f.name,f.name,p,id,f.expression,f.via,containers.has(f.name)?[]:from);
+     (fields.get(f.name).links||=new Set()).add(linkKey);
+   }
+   for(const {id,from} of p.evidence.effects)for(const e of s[id].effects){
+     const key=e.kind+' '+e.target+(e.scope==='method'?' (method scope only)':'');
+     add(effects,key,key,p,id,s[id].code,e.origin||e.kind,from,e);
+   }
+ }
+ const varying=g=>g.vars.size>1||g.members.size<returned.length||(!containers.has(g.label)&&g.links.size>1);
+ const list={Fields:[...fields.values()].sort((a,b)=>Number(varying(b))-Number(varying(a))||a.label.localeCompare(b.label,undefined,{numeric:true})),
+   Effects:[...effects.values()],Paths:paths};
+ let tab=fields.size?'Fields':'Paths',selected,term='',changed=false;
+ const condition=id=>(s[id].assume==='false'?'!(' +s[id].code+')':s[id].assume==='true'?s[id].code:'? '+s[id].code);
+ const guards=p=>p.guards.map(condition).join(' → ')||'No recorded predicate';
+ const title=p=>p.outcome==='incomplete'?'Incomplete · '+s[p.exit].code:s[p.exit].code;
+ const root=$('exits');
+ root.innerHTML='<header><h1>'+E(d.entry?.name)+' → '+E(d.entry?.returns||'unknown')+'</h1>'+(d.mapView?link(d.mapView,'Open Joern graph'):'')+'</header>'+
+ '<aside>'+paths.length+' static paths · '+returned.length+' returns · '+paths.filter(p=>p.outcome==='throw').length+' throws'+(d.truncated?' · Truncated':'')+' · Runtime unverified'+(Object.values(s).some(n=>n.excerpt)?' · Source excerpts may omit fields':'')+'</aside>'+
+ '<nav aria-label="Exit report"></nav><div class="split"><div class="index"><div class="tools"><input type="search" id="find-output"><label id="filter"><input type="checkbox" id="varying"> Varying only</label></div>'+
+ '<div class="head" id="columns"></div><div class="items" id="items"></div><small class="legend" id="legend"></small></div>'+
+ '<div class="inspect" id="inspect" aria-live="polite"></div></div>'+
+ '<details><summary>Assumptions and gaps · '+E(d.gaps.join(', ')||'Static evidence')+'</summary>'+['An input or output link follows a candidate data edge. A shared source is a common upstream step. Same path means co-occurrence only. Shared code blocks may execute with different values.',...d.assumptions].map(x=>'<p>'+E(x)+'</p>').join('')+'</details>'+
+ ((d.unplaced||[]).length?'<h2>Boundaries without a path</h2>'+d.unplaced.map(x=>'<p>'+E(x.kind+' '+JSON.stringify(x.boundary))+' '+loc(x.source)+'</p>').join(''):'');
+ const all=()=>tab==='Fields'?returned:paths;
+ function strip(g){
+   const runs=[];
+   for(const p of all()){
+     const v=g.members.get(p.index),last=runs.at(-1);
+     if(last&&last.v===v&&p.index===last.end+1)last.end=p.index;
+     else runs.push({v,start:p.index,end:p.index});
+   }
+   return '<span class="strip" aria-hidden="true" style="gap:'+(all().length>48?0:1)+'px">'+runs.map(({v,start,end})=>{
+     const title=(start===end?'Path '+start:'Paths '+start+'–'+end)+' · '+(v?.expr||'Unresolved').slice(0,100);
+     return '<i style="flex:'+ (end-start+1)+';background:'+(v?.color||'var(--line)')+'" title="'+E(title)+'"></i>';
+   }).join('')+'</span>';
+ }
+ function renderList(reset){
+   const a=list[tab],isPath=tab==='Paths',q=term.trim().toLowerCase();
+   const visible=[];
+   a.forEach((g,i)=>{
+     if(tab==='Fields'&&changed&&!varying(g))return;
+     if(q){
+       const search=isPath?[g.index,title(g),guards(g),...g.fx.map(k=>s[k].code)]:[g.label,...[...g.vars.values()].flatMap(v=>[v.expr,v.detail?.sql,...v.from.map(id=>s[id].code)])];
+       if(!search.join(' ').toLowerCase().includes(q))return;
+     }
+     visible.push(i);
+   });
+   if(!visible.includes(selected))selected=tab==='Fields'?(
+     visible.find(i=>a[i].label.toLowerCase()===q)??visible.find(i=>!containers.has(a[i].label))??visible[0]):visible[0];
+   function item(i,label){
+
+     const g=a[i],first=!isPath&&g.vars.values().next().value;
+     const text=isPath?'<span>№ '+g.index+'</span><span><code>'+E(title(g))+'</code><small>'+E(guards(g))+'</small></span><span>'+g.steps.length+'</span>':
+       '<span><code>'+E(label||g.label)+'</code><small>'+E(g.vars.size>1?g.vars.size+' sources':g.links?.size>1&&!containers.has(g.label)?'Effects vary':first.expr)+'</small></span>'+strip(g)+'<span>'+g.members.size+'/'+all().length+'</span>';
+     return '<button class="item" data-i="'+i+'" aria-pressed="'+(selected===i)+'">'+text+'</button>';
+   }
+   function tree(indices){
+     const root={children:new Map()};
+     for(const i of indices){
+       let node=root;
+       for(const part of a[i].label.split(/\.|(?=\[)/)){
+         if(!node.children.has(part))node.children.set(part,{children:new Map(),indices:[]});
+         node=node.children.get(part);node.indices.push(i);
+       }
+       node.i=i;
+     }
+     function render(node,prefix){
+       return [...node.children].map(([name,n])=>{
+         const path=prefix+'.'+name;
+         if(!n.children.size)return item(n.i,containers.has(a[n.i].label)?name+' (object)':name);
+         const open=q||n.indices.includes(selected)||!folded.has(path);
+         return '<details class="branch" data-prefix="'+E(path)+'" '+(open?'open':'')+'><summary><code>'+E(name)+'</code><small>'+n.indices.length+'</small></summary>'+
+            (n.i!==undefined?item(n.i,'(object)'):'')+render(n,path)+'</details>';
+       }).join('');
+     }
+     return render(root,'');
+   }
+   $('items').innerHTML=(tab==='Fields'?tree(visible):visible.map(i=>item(i)).join(''))||'<div class="empty">No matches. Clear the search or filter.</div>';
+   $('legend').textContent=isPath?'Choose a path to inspect the code in execution order.':(tab==='Fields'?'Return paths':'All paths')+' in order. Each color marks a source within the row. Gray means no recorded '+(tab==='Fields'?'write.':'effect.');
+   if(reset)$('items').scrollTop=0;
+   inspect();
+ }
+ function trace(id){
+   const n=s[id];
+   return '<div class="source"><code>'+E(n.code)+'</code><small>'+loc(n.source)+'</small>'+
+     (n.effects||[]).map(e=>'<div class="fx">'+effect(e)+' '+loc(e.declaration)+(e.sql?'<pre>'+E(e.sql)+'</pre>':'')+'</div>').join('')+'</div>';
+ }
+ function effectRuns(rows,name){
+   if(tab!=='Fields')return pick(rows);
+   const sets=model.profiles(rows,name,s);
+   const show=fx=>{
+     const n=s[fx.id],e=n.effects[fx.index];
+     return '<details class="operation"><summary><code>'+effect(e)+'</code><small>'+E(fx.relation)+'</small></summary>'+
+       '<code>'+E(n.code)+'</code> '+loc(n.source)+' '+loc(e.declaration)+(e.sql?'<pre>'+E(e.sql)+'</pre>':'')+
+       fx.from.map(trace).join('')+'</details>';
+   };
+   const common=[];
+   while(sets.length>1&&sets[0].sequence.length&&sets.every(g=>JSON.stringify(g.sequence[0])===JSON.stringify(sets[0].sequence[0]))){
+     common.push(sets[0].sequence[0]);sets.forEach(g=>g.sequence.shift());
+   }
+   const suffix=[];
+   while(sets.length>1&&sets[0].sequence.length&&sets.every(g=>JSON.stringify(g.sequence.at(-1))===JSON.stringify(sets[0].sequence.at(-1)))){
+     suffix.unshift(sets[0].sequence.at(-1));sets.forEach(g=>g.sequence.pop());
+   }
+   const variants=sets.map(g=>{
+     const guards=g.paths[0].guards.filter(id=>g.paths.every(p=>p.guards.includes(id))&&!rows.every(p=>p.guards.includes(id)));
+     return '<div class="effect-run">'+(sets.length>1?'<small>'+g.paths.length+' paths'+(guards.length?' · '+E(guards.map(condition).join(' ∧ ')):'')+'</small>':'')+
+       (g.sequence.map(show).join('')||'<aside>'+(suffix.length||common.length?'No additional effect':'No recorded effect')+'</aside>')+pick(g.paths)+'</div>';
+   }).join('');
+   const label=sets.length>1?sets.length+' effect sequences':'Effects on these paths';
+   return '<div class="sequences"><strong>'+label+'</strong>'+(common.length?'<aside>Shared first steps</aside>'+common.map(show).join(''):'')+
+     (sets.length>3?'<details><summary>Compare sequences</summary>'+variants+'</details>':variants)+
+     (suffix.length?'<aside>Shared final steps</aside>'+suffix.map(show).join(''):'')+'</div>';
+ }
+ function listing(p){
+   const peers=paths.filter(other=>other.exit===p.exit&&other.outcome===p.outcome);
+   return model.blocks(p,peers).map(block=>{
+     const code=block.steps.map((id,i)=>row(id,p,block.start+i)).join('');
+     if(!block.shared||block.steps.length<4)return code;
+     const count=block.steps.filter(id=>s[id].effects?.length).length;
+     return '<details class="block"><summary>'+block.steps.length+' shared steps · '+peers.length+' paths to this exit'+
+       (count?' · '+count+' effect sites':'')+'</summary>'+code+'</details>';
+   }).join('');
+ }
+ function variant(v,name){
+
+   const common=v.paths[0].guards.filter(id=>v.paths.every(p=>p.guards.includes(id))&&!all().every(p=>p.guards.includes(id)));
+   const ids=v.paths.map(p=>p.index);
+   const detail=v.detail;
+   const source=s[v.from.at(-1)];
+   const assignment=source?.kind==='change'&&source.code.match(/(?:^|\s)([\w$]+)\s*=(?!=)\s*(.+)$/);
+   const resolved=assignment&&assignment[1]===v.expr?assignment[2]:null;
+   const traceIds=resolved?v.from.slice(0,-1):v.from;
+   return '<div class="variant"><h3><span class="swatch" style="background:'+v.color+'"></span><code>'+E(resolved||v.expr)+'</code><small>'+ids.length+' of '+all().length+'</small></h3>'+
+     (resolved?'<small><code>'+E(v.expr)+'</code> · '+loc(source.source)+'</small><br>':'')+
+     '<small>'+E(v.via)+' · '+loc(s[v.id].source)+'</small>'+
+     (common.length?'<p>Shared guard · <code>'+E(common.map(condition).join(' ∧ '))+'</code></p>':'')+
+     (detail?'<div class="fx">'+loc(detail.declaration)+' '+loc(detail.mapping)+(detail.sql?'<pre>'+E(detail.sql)+'</pre>':'')+'</div>':'')+
+     (traceIds.length?'<details '+(traceIds.length<=3?'open':'')+'><summary>Source steps ('+traceIds.length+')</summary>'+traceIds.map(trace).join('')+'</details>':'')+
+     effectRuns(v.paths,name)+'</div>';
+ }
+ function pick(rows){
+   return '<div class="pick">'+(rows.length>1?'<select aria-label="Choose a path">'+rows.map(p=>'<option value="'+p.index+'">Path '+p.index+'</option>').join('')+'</select>':'')+
+     '<button class="pathlink" data-path="'+rows[0].index+'">'+(rows.length>1?'Inspect path':'Inspect path '+rows[0].index)+'</button></div>';
+ }
+ function inspect(){
+   const g=list[tab][selected],area=$('inspect');
+   area.scrollTop=0;
+   if(!g){area.innerHTML='';return;}
+   if(tab==='Paths'){
+     const p=g;
+     area.innerHTML='<small>Path '+p.index+' · '+E(p.outcome)+' · '+p.steps.length+' steps</small><h2><code>'+E(title(p))+'</code></h2>'+
+       '<p><code>'+E(guards(p))+'</code></p>'+
+       (p.inputs.length?'<p>Inputs · '+E(p.inputs.join(', '))+'</p>':'')+
+       (p.fx.length?'<p>'+p.fx.flatMap(id=>s[id].effects.map(effect)).join(' → ')+'</p>':'')+
+       '<small>Green marks candidate sources of this exit.</small>'+listing(p);
+     return;
+   }
+   const missing=all().filter(p=>!g.members.has(p.index));
+   area.innerHTML='<h2><code>'+E(g.label)+'</code></h2><small>'+g.members.size+' of '+all().length+(tab==='Fields'?' return paths · Field inference':' paths · Static effect')+'</small>'+
+     [...g.vars.values()].map(v=>variant(v,g.label)).join('')+
+     (missing.length?'<div class="variant">No recorded '+(tab==='Fields'?'field write':'effect')+' on '+missing.length+' paths'+effectRuns(missing,g.label)+'</div>':'');
+ }
+ const saved={},folded=new Set();
+ $('items').addEventListener('toggle',e=>{
+   const prefix=e.target.dataset.prefix;
+   if(prefix&&e.target.isConnected&&!term){if(e.target.open)folded.delete(prefix);else folded.add(prefix);}
+ },true);
+ function change(next,index){
+   saved[tab]={selected,term,top:$('items').scrollTop};
+   tab=next;selected=index??saved[tab]?.selected;term=index===undefined?saved[tab]?.term||'':'';
+   root.querySelector('nav').innerHTML=Object.keys(list).filter(k=>list[k].length).map(k=>'<button data-tab="'+k+'" aria-pressed="'+(tab===k)+'">'+k+' '+list[k].length+'</button>').join('');
+   root.classList.toggle('paths',tab==='Paths');
+   $('filter').hidden=tab!=='Fields';$('find-output').value=term;
+   $('find-output').placeholder='Search '+tab.toLowerCase();$('find-output').setAttribute('aria-label',$('find-output').placeholder);
+   $('columns').innerHTML=tab==='Paths'?'<span>Path</span><span>Exit and guard</span><span>Steps</span>':'<span>'+(tab==='Fields'?'Field and value':'Effect and call')+'</span><span>Path sources</span><span>Seen</span>';
+   renderList(true);$('items').scrollTop=saved[tab]?.top||0;
+   if(index!==undefined){
+     const choice=$('items').querySelector('[aria-pressed=true]');
+     choice?.focus({preventScroll:true});choice?.scrollIntoView({block:'nearest'});
+   }
+ }
+ $('find-output').oninput=e=>{term=e.target.value;renderList(true);};
+ $('varying').onchange=e=>{changed=e.target.checked;renderList(true);};
+ root.addEventListener('click',e=>{
+   const b=e.target.closest('button');if(!b)return;
+   if(b.dataset.tab){change(b.dataset.tab);root.querySelector('nav [aria-pressed=true]').focus();}
+   if(b.dataset.i!==undefined){
+     selected=Number(b.dataset.i);
+     $('items').querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed','false');
+     b.setAttribute('aria-pressed','true');inspect();
+   }
+   if(b.dataset.path)change('Paths',Number(b.parentNode.querySelector('select')?.value||b.dataset.path)-1);
+ });
+ if(paths.length)change(tab);else root.querySelector('.split').innerHTML='<p>No terminal path resolved. Check coverage gaps and the graph.</p>';
+})();
+</script>

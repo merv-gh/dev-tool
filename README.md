@@ -314,6 +314,26 @@ All of this lives under `tools` in `config.json` and reloads on save (or **Reloa
 ```
 Remote plugins are downloaded once into `cache/plugins/`; **Update plugins** on `/admin` downloads them again. A `sha256` pin refuses a file that changed. Plugins run inside dt with its access, so only load code you trust, and pin what you don't control.
 
+### Trace an entrypoint to its exits
+
+Pick a retained Joern analysis with `which_analyses_exist`, then run
+
+```sh
+node cli.js tool entry_exits '{"analysis":"<id>","entry":"quote"}'
+```
+
+For a service with internal libraries, supply its pinned `revisionSet` from `semantic_index` instead of `analysis`. Use a method name, canonical method ID or ingress port ID. Add `signature` for overloaded methods. If a job is running, poll with `{"job":"<job-id>"}`. An existing single-entry flowmap job can also be reused.
+
+For large responses, open **Fields** and select **Varying only**. Each row summarizes the return paths in order. Colors distinguish candidate sources within a field. Gray means no write was resolved on that path. Select a field to compare expressions and shared guards, then pick a path to inspect the code. **Effects** groups calls by destination across all paths, including throws. Field names come from setters, direct assignments and builder calls. Constructor arguments retain their positions when names are unavailable.
+
+Expand nested objects or search by a full field path such as `shipping.address.city`. Literal lists use positions such as `items[0].price`. Each field variant groups paths by the order and sources of their effects, keeping repeated calls and paths with no recorded effects distinct. Input and output links follow candidate data edges. A shared source is a common producer. “Same path” only establishes co-occurrence. Shared runs of four or more steps collapse when they appear once, consecutively and in order on all paths to the same exit. Expand them to check the original lines.
+
+Nested fields are bounded to 16 levels and 512 recorded writes per path. Cyclic references, truncated expressions and unresolved setters appear in gaps. Dynamic indices, arbitrary collection operations, getters with custom logic and runtime serialization can change the actual output.
+
+Each path shows assumed predicates, ordered effects, input names and the return or throw expression. Follow step IDs in `sites` or open `view` for the flattened code, SQL, bindings and repository lines. `mapView` retains the underlying Joern evidence. Bitbucket links require a configured URL and a pinned revision. Workspace edits keep local file and line references. Request `all:true` for the full retained report.
+
+The report lists static candidates. Name and expression matches supplement Joern reaching definitions and are labeled separately. SQL functions are inferred from retained native statements. Method-scoped boundaries have no proven position. Dispatch, aliasing, implicit exceptions, catch/finally routing and runtime feasibility can remain unresolved. The traversal bounds loops, recursion, 40 methods, 400 states and 128 paths. Inspect `gaps`, `truncated` and `omittedPaths` before drawing conclusions about missing effects.
+
 ## The index
 
 `sync` (or `catalog_sync`, or /admin) reads each source once and caches it in `cache/<env>/`:

@@ -1173,6 +1173,8 @@ Entry/exit selection with a synthetic retained projection; this screenshot is no
 
 ### Map entry decisions, data changes and exits
 
+Use entry_exits with an analysis or revisionSet and the exact entry method name. Expand a path to inspect the input names, return expression, repository declarations and external calls in order. A method-scoped effect has no proven position on a branch.
+
 Choose Map entries to exits in Joern & service ports, select an exact retained entry symbol and Run investigation. No target symbol is needed. Without an explicit entry, only uniquely bound ingress passport ports become entries; a method with no callers is not assumed to be public.
 
 Call overview shows positional argument bindings across retained bodies. Select a method for its control states, assignment/compound expressions, field writes, calls, returns and explicit failure exits. Trace inputs highlights recorded dependencies. Branch polarity stays unknown where evidence is insufficient; raw throw continuations are unresolved exception evidence and are excluded from normal control paths.
@@ -2419,6 +2421,16 @@ Did the change alter the required path? Select value or local control evidence, 
 
 </details>
 
+#### entry-exits
+
+What feeds each return or throw? Expand an alternative to follow its conditions, SQL and external effects. Green lines mark candidate value sources. Check the evidence labels and gaps before relying on a path.
+
+<details><summary>View labeled presentation example</summary>
+
+![Built-in entry-exits presentation sample](../screenshots/sample-entry-exits.png)
+
+</details>
+
 #### semantic-flow-map
 
 Where do control and data change from entry to exits? Select the call overview or a retained method, inspect decisions, assignments, argument bindings and source, trace inputs and export JSON/SVG/Mermaid. Static dependencies and unresolved exceptions are not runtime proof.
@@ -2597,7 +2609,7 @@ Search a task term, tool name or group. Select a tool to read its contract, requ
 
 The portable repository reference records built-in tools at generation time. The running registry remains authoritative for extensions and permissions. A required field can still need a real returned ID; blank values or an invented analysis/lease/workspace ID are not useful arguments.
 
-The [complete built-in reference](tools.md) contains 356 tools with exact schemas. In the app, the reference uses the current authorized registry and includes configured extensions.
+The [complete built-in reference](tools.md) contains 357 tools with exact schemas. In the app, the reference uses the current authorized registry and includes configured extensions.
 
 ### When a tool is missing
 
