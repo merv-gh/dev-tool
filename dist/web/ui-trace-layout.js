@@ -22,9 +22,12 @@
       }
       serviceX+=slot+80;
     }
+    const sql=nodes.filter(n=>n.kind==='sql');
+    sql.forEach((n,i)=>add(n,serviceX,70+i*145,270,110));
+    if(sql.length)serviceX+=360;
     const db=nodes.filter(n=>['table','function','procedure'].includes(n.kind));db.forEach((n,i)=>add(n,serviceX,70+i*215,260,95));
     const counts=new Map();for(const n of nodes.filter(n=>n.kind==='column')){const parent=model.edges.find(e=>e.to===n.id&&e.kind==='catalog-membership')?.from,index=Math.max(0,db.findIndex(n=>n.id===parent)),row=counts.get(parent)||0;counts.set(parent,row+1);add(n,serviceX+355+Math.floor(row/2)*250,70+index*215+(row%2)*98,220,80);}
-    const color=n=>({ui:'green',request:'orange',service:'blue',column:'purple',table:'purple',function:'purple',procedure:'purple',decision:'orange',change:'green',throw:'red'})[n.kind]||'gray';
+    const color=n=>({ui:'green',sql:'green',request:'orange',service:'blue',column:'purple',table:'purple',function:'purple',procedure:'purple',decision:'orange',change:'green',throw:'red'})[n.kind]||'gray';
     return {nodes:placed,edges,containers,canvas:{nodes:placed.map(n=>({id:n.id,Label:{text:n.name?.slice(0,180)||n.kind},Position:{x:n.x+n.w/2,y:n.y+n.h/2},Size:{w:n.w,h:n.h},NodeType:['table','function','procedure','column'].includes(n.kind)?'database':'rounded',Color:color(n),Description:n.summary||[n.kind,n.file&&n.file+':'+n.line,n.type].filter(Boolean).join(' · '),DescriptionPlacement:'inside',...(n.kind==='ui'&&n.state?.image?{ImageSource:'data:'+n.state.image.mimeType+';base64,'+n.state.image.data,ImageAlt:'Last captured UI state'}:{})})),edges:edges.map(e=>({id:e.id,From:e.from,To:e.to,Label:{text:e.label},EdgeKind:['declared','candidate'].includes(e.certainty)?'dashed':'plain',Color:({observed:'green',static:'blue',detected:'blue',declared:'orange',candidate:'orange',catalog:'purple'})[e.certainty]||'gray'})),extensions:{containers:containers.map(c=>({id:c.id,Label:{text:c.name+' · retained static path'},Position:{x:c.x+c.w/2,y:c.y+c.h/2},Size:{w:c.w,h:c.h},ContainerType:'group',Color:'blue',AutoFit:false,Children:c.members.map(id=>({kind:'node',id}))}))}}};
   }
   return {project};

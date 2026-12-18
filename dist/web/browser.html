@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Browser inspector · dt</title>
+<link rel="stylesheet" href="/static/ui.css"><link rel="stylesheet" href="/static/browser.css">
+<script defer src="/static/browser.js"></script>
+</head><body>
+<header class="row"><h1>Browser inspector</h1><a id="api" href="/api-client">API explorer</a>
+<span class="spacer"></span><span id="state" class="muted">No session</span>
+<button id="close" hidden>End session</button></header>
+<form id="address" class="row">
+<button id="back" type="button" disabled>Back</button>
+<input id="url" aria-label="Page URL" placeholder="https://app.example/orders/42" type="url" autocomplete="off" required>
+<button class="primary">Go</button><button type="button" id="refresh" disabled>Inspect again</button>
+</form>
+<main>
+<section>
+<div class="row tools" id="tools" hidden>
+<button id="inspect" aria-pressed="true">Trace fields</button><button id="interact" aria-pressed="false">Interact</button>
+<button id="up" aria-label="Scroll up">Page up</button><button id="down" aria-label="Scroll down">Page down</button>
+<span class="spacer"></span><button id="save" title="Save the visible page and its field evidence in this story">Save capture</button>
+<a id="download" download="viewport.png">Download PNG</a>
+</div>
+<form id="keyboard" class="row" hidden><input type="password" id="typing" aria-label="Text for focused field" autocomplete="off" placeholder="Click a field, then enter text here"><button>Insert text</button>
+<button type="button" data-key="Tab">Tab</button><button type="button" data-key="Enter">Enter</button><button type="button" data-key="Backspace">Backspace</button></form>
+<div id="stage">
+<div id="start"><h2>Open a page to inspect its data</h2>
+<p>Enter a URL above. Use <strong>Interact</strong> to sign in or operate the page. Switch to <strong>Trace fields</strong> to see which responses could supply each value.</p>
+<p class="muted">The session keeps its own cookies for up to 15 idle minutes. Actions reach the live app. Saved images can contain sensitive data.</p></div>
+<div id="viewport" hidden><img alt="Remote browser viewport" id="screen"><div id="boxes"></div></div>
+</div>
+<div id="legend" class="row" hidden><span>Potential source</span><span>Multiple matches</span><span>Unmatched</span><span class="spacer"></span><span id="size"></span></div>
+<p id="status" role="status">Ready</p><div id="receipt"></div>
+</section>
+<aside>
+<nav aria-label="Inspection panels"><button aria-pressed="true" data-panel="fields">Fields</button><button data-panel="network">Network</button><button data-panel="map">URL map</button><button data-panel="mocks">Mocks</button></nav>
+<div id="panel"></div>
+<div id="editor" hidden>
+<h2>Mock responses</h2>
+<p>Replace all rules for this session. Use an exact URL with its query. Only matching fetch and XHR calls are intercepted. Other traffic stays live.</p>
+<label for="rules">Rules (JSON array)</label>
+<textarea spellcheck="false" id="rules" rows="14">[]</textarea>
+<div class="row"><button id="apply" class="primary">Apply rules</button><button id="clear">Clear all</button></div>
+<p>Use Go or repeat the page action to check hits. Start from a captured response in Network, or add a new rule.</p>
+<button id="add">Add JSON response</button>
+</div>
+</aside>
+</main>
+</body></html>

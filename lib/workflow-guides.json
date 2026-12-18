@@ -629,7 +629,7 @@
     {
       "id": "ui-api-collection",
       "title": "Turn UI traffic into a reusable API check",
-      "terms": "browser playwright ui network request response api routes discover client json pretty scripts collections reuse save",
+      "terms": "browser playwright ui network request response api routes discover client json pretty scripts collections reuse save screenshot fields direct urls intercept mock",
       "required": [
         "reviewed site URL",
         "interaction scope",
@@ -642,14 +642,18 @@
           "tools": [
             "api_browser_open",
             "api_browser_action",
+            "api_browser_inspect",
+            "api_browser_screenshot",
             "api_browser_capture",
             "routes_discover"
           ]
         },
         {
           "id": "inspect",
-          "goal": "Inspect attributed routes and request/response JSON in the interactive client",
+          "goal": "Inspect candidate field sources and JSON. Trace a selected exchange or preview a mock when requested.",
           "tools": [
+            "api_browser_trace",
+            "api_browser_mock",
             "api_exchange_get",
             "api_request_prepare",
             "api_routes"
@@ -668,6 +672,7 @@
         }
       ],
       "boundaries": [
+        "Value matches are candidates. Mock responses are synthetic and unmatched traffic stays live.",
         "Captured credentials remain placeholders. Replaying a mutation requires the user's intended action scope."
       ]
     },

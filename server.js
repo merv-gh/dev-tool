@@ -168,6 +168,7 @@ const routes = [
   ['GET','/notebooks',true,(req,res,url)=>{if(url.searchParams.get('grafana')==='1'){res.writeHead(302,{location:require('./lib/pg-notebooks').redirect(url.searchParams.get('id'),url.searchParams),'cache-control':'no-store'});res.end();}else page('notebooks.html')(req,res,url);}],
   ['GET','/api/grafana/data/*',true,async(req,res,url)=>{const args=Object.fromEntries(url.searchParams);res.setHeader('cache-control','no-store');send(res,200,await require('./lib/grafana').data(url.pathname.split('/').pop(),args));}],
   ['GET', '/api/capabilities', true, async (req,res,url) => send(res,200,await require('./lib/capability-map').graph({env:url.searchParams.get('env')||undefined}))],
+  ['GET', '/browser', true, page('browser.html')],
   ['GET', '/ui-trace', true, page('ui-trace.html')],
   ['GET', '/handbook', true, page('handbook.html')],
   ['GET', '/api/handbook', true, async (req,res) => send(res,200,await require('./lib/handbook').catalog())],

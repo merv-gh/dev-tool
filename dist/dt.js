@@ -18316,7 +18316,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "7848c928f0af5e2a65935ba70643f32b00bcb94c645422dbdbc8e3ea67a14985",
+      sourceDigest: "996c2ac75c149a94bf7ebee42753c2834cad85395854718a781492647a2b5a09",
       machines: [
         {
           id: "IO.atomic-file",
@@ -19790,7 +19790,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/tools.js",
-              line: 1083,
+              line: 1084,
               snippet: "const activation=require('./state-machine').create(require('./lifecycles').registry,prior?'active':'missing');"
             }
           ],
@@ -22584,7 +22584,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/api-client.js",
-              line: 178,
+              line: 188,
               snippet: "const lifecycle=require('./state-machine').create(require('./lifecycles').apiReplay); lifecycle.to('sending');"
             }
           ],
@@ -22636,7 +22636,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/api-client.js",
-              line: 299,
+              line: 317,
               snippet: "const browser = require('./browser-mcp').session({ timeout: timeoutMs || 30000 }), key = id(),lifecycle=require('./state-machine').create(require('./lifecycles').browserLease);"
             }
           ],
@@ -51845,6 +51845,8 @@ var require_tool_search = __commonJS({
       [/\b(test data|fixtures?|capture data|extract data|seed data)\b/, ["checks", "fixture_plan", "test_data"]],
       [/\b(suites?|collections?|regression|junit)\b/, ["collection_run", "collection_plan", "collection_report"]],
       [/\b(scenarios?)\b/, ["scenario_run", "scenario_inventory", "scenario_package"]],
+      [/\b(mock (api|response|data)|intercept|mocking)\b/, ["api_browser_mock", "api_browser_open", "api_browser_inspect"]],
+      [/\b(screenshots?|direct urls?|url map|ui fields?|browser inspector|visible values?)\b/, ["api_browser_inspect", "api_browser_open", "api_browser_screenshot", "api_browser_trace"]],
       [/\b(capture traffic|ui traffic|har|replay)\b/, ["api_browser_open", "api_exchange_list", "api_request_replay"]],
       [/\b(sql|select|postgres|pg|database|db|table|tables|rows?|column)\b/, ["pg_query", "pg_table", "find"]],
       [/\b(deprecat\w*|migrat\w*|field trace|trace (a |the )?fields?|which fields)\b/, ["field_trace", "pg_function", "impact"]],
@@ -63376,7 +63378,7 @@ var require_reproduction_runtime = __commonJS({
     var sleep = (ms) => new Promise((resolve2) => setTimeout(resolve2, ms));
     var cancellation = (session) => {
       require_execution().check();
-      const reason = require_trace4().current()?.cancelled || (session && readJson(path3.join(location(session.id), "session.json"))?.stopRequestedAt ? "stop requested" : null);
+      const reason = require_trace4().current()?.cancelled || (session && readJson(path3.join(location2(session.id), "session.json"))?.stopRequestedAt ? "stop requested" : null);
       if (reason) throw new Error(`fixture runtime cancelled: ${reason}`);
     };
     var exec = (...args) => require_scenario_runtime().exec(...args);
@@ -63391,12 +63393,12 @@ var require_reproduction_runtime = __commonJS({
       const extra = Object.keys(value).filter((k) => !keys.includes(k));
       if (extra.length) throw new Error(`unsupported ${name}: ${extra.join(", ")}`);
     }
-    function location(id) {
+    function location2(id) {
       if (!/^[a-f0-9]{24}$/.test(id || "")) throw new Error("invalid fixture runtime id");
       return path3.join(scopeDirectory(), id);
     }
     function save(session) {
-      const dir = location(session.id);
+      const dir = location2(session.id);
       const prior = readJson(path3.join(dir, "session.json"));
       if (prior?.stopRequestedAt) session.stopRequestedAt = prior.stopRequestedAt;
       fs3.mkdirSync(dir, { recursive: true });
@@ -63405,7 +63407,7 @@ var require_reproduction_runtime = __commonJS({
       fs3.renameSync(temporary, path3.join(dir, "session.json"));
     }
     function load(id, stopped = false) {
-      const session = readJson(path3.join(location(id), "session.json"));
+      const session = readJson(path3.join(location2(id), "session.json"));
       if (!session) throw new Error("fixture runtime not found");
       bind(session, lifecycle, "status");
       require_access().assertOwner(session.accessOwner);
@@ -63414,7 +63416,7 @@ var require_reproduction_runtime = __commonJS({
       return session;
     }
     async function locked(id, run) {
-      const dir = path3.join(location(id), "operation.lock");
+      const dir = path3.join(location2(id), "operation.lock");
       try {
         fs3.mkdirSync(dir);
       } catch (e) {
@@ -63646,7 +63648,7 @@ var require_reproduction_runtime = __commonJS({
         if (active.length >= 2) throw new Error("native fixture capacity reached (2); stop or clean expired runtimes");
         const session = { version: 1, id, accessOwner: require_access().owner(), owner: crypto.randomUUID(), workspace, directory, fixtureDigest: hash(manifest.files), profilePath, profileDigest: reviewed.digest, profile: reviewed.value, expiresAt: Date.now() + reviewed.value.ttlMs, status: "starting", network: `dt-fixture-${id}`, containers: [], names: {}, endpoints: {}, databases: {}, offsets: {}, password: crypto.randomBytes(24).toString("hex"), applicationPassword: crypto.randomBytes(24).toString("hex"), sources: { pg: Object.keys(manifest.databases), es: Object.keys(manifest.elasticsearch || {}), kafka: Object.keys(manifest.topics || {}) }, timings: {}, proof: { level: "native-dependencies", applicationExecuted: false, runtimeReadsVerified: false, sourceWrites: false, network: "owned Docker bridge with loopback publications; outbound network is not blocked", distributedSnapshot: false, sourceKafkaOffsetsPreserved: false, sourceKafkaTimestampsPreserved: false, imageIds: report.images } };
         bind(session, lifecycle, "status");
-        fs3.mkdirSync(location(session.id), { recursive: true, mode: 448 });
+        fs3.mkdirSync(location2(session.id), { recursive: true, mode: 448 });
         save(session);
         return session;
       } finally {
@@ -63658,7 +63660,7 @@ var require_reproduction_runtime = __commonJS({
       if (!report.ok) return { ok: false, preflight: report };
       const manifest = R.loadFixture(workspace, directory), session = reserve(workspace, directory, profilePath, manifest, profile(workspace, profilePath), report), id = session.id;
       const started = Date.now();
-      fs3.writeFileSync(path3.join(location(id), "starting.json"), JSON.stringify({ pid: process.pid }), { mode: 384 });
+      fs3.writeFileSync(path3.join(location2(id), "starting.json"), JSON.stringify({ pid: process.pid }), { mode: 384 });
       try {
         await docker(["network", "create", "--label", `dt.fixture.owner=${session.owner}`, "--label", `dt.fixture.id=${id}`, session.network]);
         await nativeStart(session, manifest);
@@ -63687,7 +63689,7 @@ var require_reproduction_runtime = __commonJS({
         }
         throw error;
       } finally {
-        fs3.rmSync(path3.join(location(id), "starting.json"), { force: true });
+        fs3.rmSync(path3.join(location2(id), "starting.json"), { force: true });
       }
     }
     async function bindings(id) {
@@ -63876,7 +63878,7 @@ var require_reproduction_runtime = __commonJS({
     async function stop(id, { startupOwner = false } = {}) {
       const session = load(id, true);
       if (session.status === "stopped") return { id, stopped: true, alreadyStopped: true };
-      const startup = readJson(path3.join(location(id), "starting.json"));
+      const startup = readJson(path3.join(location2(id), "starting.json"));
       if (startup?.pid && !startupOwner) {
         let alive = true;
         try {
@@ -65480,7 +65482,7 @@ var require_semantic_flow_map = __commonJS({
     var { digest } = require_semantic_protocol();
     var bound = (n, fallback, min, max) => Number.isInteger(n) ? Math.max(min, Math.min(max, n)) : fallback;
     var INGRESS = ["http-ingress", "kafka-consume", "scheduled"];
-    function location(analysis, value) {
+    function location2(analysis, value) {
       const source = (analysis.sources || analysis.manifest?.sources || []).filter((s) => s.prefix && value.file?.startsWith(s.prefix + "/")).sort((a, b) => b.prefix.length - a.prefix.length)[0];
       return { ...value, analysisId: analysis.id, repo: source?.repo || analysis.repo, sha: source?.sha || analysis.sha, file: source ? value.file.slice(source.prefix.length + 1) : value.file, revisionKey: source?.revisionKey || analysis.revisionKey, locator: { analysisId: analysis.id, generation: analysis.id, nodeId: value.nodeId } };
     }
@@ -65525,7 +65527,7 @@ var require_semantic_flow_map = __commonJS({
             const original = methodByNative.get(analysisId + ":" + record.methodId);
             if (!original) continue;
             const receiver = plan.setterReceivers?.get(analysisId + ":" + record.nodeId);
-            map.nodes.push({ ...location(a, record), ...receiver ? { receiver } : {}, id: stateId(analysisId, record.nodeId), method: original.id });
+            map.nodes.push({ ...location2(a, record), ...receiver ? { receiver } : {}, id: stateId(analysisId, record.nodeId), method: original.id });
             remaining--;
           } else if (record.type === "edge") map.edges.push({ ...record, from: stateId(analysisId, record.from), to: stateId(analysisId, record.to), evidence: { origin: "joern", relation: record.relation, analysisId, queryBundle: record.queryBundle }, proof: "static-candidate" });
         }
@@ -65575,7 +65577,7 @@ var require_semantic_flow_map = __commonJS({
       result.proof = { kind: "entry-exit-state-map", status: map.nodes.length ? "partial-static-map" : "unavailable", feasibility: "unknown", runtime: "unknown", behaviorVerified: false };
       return result;
     }
-    module2.exports = { hydrate, location };
+    module2.exports = { hydrate, location: location2 };
   }
 });
 
@@ -69441,16 +69443,16 @@ var require_scenario_package = __commonJS({
       verify(before);
       verify(after);
       const changes = [];
-      const visit = (a2, b2, location) => {
+      const visit = (a2, b2, location2) => {
         if (isDeepStrictEqual(a2, b2)) return;
         if (Array.isArray(a2) && Array.isArray(b2) && [...a2, ...b2].every((v) => v && typeof v.id === "string") && new Set(a2.map((v) => v.id)).size === a2.length && new Set(b2.map((v) => v.id)).size === b2.length) {
           const aa = new Map(a2.map((v) => [v.id, v])), bb = new Map(b2.map((v) => [v.id, v]));
-          for (const id of /* @__PURE__ */ new Set([...aa.keys(), ...bb.keys()])) visit(aa.get(id), bb.get(id), `${location}/${id.replace(/~/g, "~0").replace(/\//g, "~1")}`);
+          for (const id of /* @__PURE__ */ new Set([...aa.keys(), ...bb.keys()])) visit(aa.get(id), bb.get(id), `${location2}/${id.replace(/~/g, "~0").replace(/\//g, "~1")}`);
           return;
         }
         if (a2 && b2 && !Array.isArray(a2) && !Array.isArray(b2) && typeof a2 === "object" && typeof b2 === "object") {
-          for (const key of /* @__PURE__ */ new Set([...Object.keys(a2), ...Object.keys(b2)])) visit(a2[key], b2[key], `${location}/${key.replace(/~/g, "~0").replace(/\//g, "~1")}`);
-        } else changes.push({ path: location, before: a2, after: b2 });
+          for (const key of /* @__PURE__ */ new Set([...Object.keys(a2), ...Object.keys(b2)])) visit(a2[key], b2[key], `${location2}/${key.replace(/~/g, "~0").replace(/\//g, "~1")}`);
+        } else changes.push({ path: location2, before: a2, after: b2 });
       };
       for (const key of ["contract", "runtime", "notes"]) visit(before[key], after[key], `/${key}`);
       const a = before.resources.files, b = after.resources.files;
@@ -74005,10 +74007,10 @@ var require_docs_search = __commonJS({
     var { readJson, writeJson, http: http2 } = require_util2();
     var { hash, sentences } = require_docs_parse();
     var cache = () => require_docs_cache();
-    var location = (name) => path3.join(cache().DIR, "index", name + ".json");
+    var location2 = (name) => path3.join(cache().DIR, "index", name + ".json");
     var memo;
     function loadIndex() {
-      const file = location("blocks");
+      const file = location2("blocks");
       try {
         const stat = fs3.statSync(file), signature = `${stat.mtimeMs}:${stat.size}`;
         if (memo?.signature === signature) return memo.index;
@@ -74060,12 +74062,12 @@ ${b.text}`;
         for (const t of trigrams(d.context)) (tri[t] ||= []).push(i);
       });
       const index = { builtAt: (/* @__PURE__ */ new Date()).toISOString(), docs, postings, tri, averageLength: totalLength / Math.max(1, docs.length) };
-      writeJson(location("blocks"), index);
+      writeJson(location2("blocks"), index);
       memo = null;
       writeJson(path3.join(cache().DIR, "_summary.json"), { builtAt: index.builtAt, blocks: docs.length, pages: new Set(docs.map((d) => d.pageId)).size, spaces: [...new Set(docs.map((d) => d.space))] });
       const cfg = embeddingConfig(), errors = [];
       if (cfg && docs.length) {
-        const signature = hash(`${cfg.url}|${cfg.model}`), previous = readJson(location("vectors"), {}), vectors = previous.signature === signature ? previous.vectors || {} : {};
+        const signature = hash(`${cfg.url}|${cfg.model}`), previous = readJson(location2("vectors"), {}), vectors = previous.signature === signature ? previous.vectors || {} : {};
         const missing = docs.filter((d) => !vectors[d.hash]);
         try {
           for (let n = 0; n < missing.length; n += 64) {
@@ -74077,7 +74079,7 @@ ${b.text}`;
         } catch (e) {
           errors.push({ enrichment: "embeddings", error: e.message });
         }
-        writeJson(location("vectors"), { signature, vectors: Object.fromEntries(docs.filter((d) => vectors[d.hash]).map((d) => [d.hash, vectors[d.hash]])) });
+        writeJson(location2("vectors"), { signature, vectors: Object.fromEntries(docs.filter((d) => vectors[d.hash]).map((d) => [d.hash, vectors[d.hash]])) });
       }
       return { blocks: docs.length, pages: new Set(docs.map((d) => d.pageId)).size, errors };
     }
@@ -74107,7 +74109,7 @@ ${b.text}`;
       const warnings = [];
       const cfg = hybrid && embeddingConfig();
       if (cfg) {
-        const saved = readJson(location("vectors"), {});
+        const saved = readJson(location2("vectors"), {});
         if (saved.signature === hash(`${cfg.url}|${cfg.model}`)) {
           try {
             const [q] = await embed([query], cfg), semantic = index.docs.map((d, i) => [i, saved.vectors?.[d.hash] ? cosine(q, saved.vectors[d.hash]) : -1]).filter(([i, n]) => allowed(i) && n > 0).sort((a, b) => b[1] - a[1]);
@@ -76556,7 +76558,7 @@ var require_entry_output = __commonJS({
     var key = (s) => s.replace(/^this\./, "").trim();
     var bean = (s) => /^[A-Z]{2}/.test(s) ? s : s[0].toLowerCase() + s.slice(1);
     var fresh = () => /* @__PURE__ */ new Map();
-    function location(text) {
+    function location2(text) {
       const chain = text.replace(/\.get([A-Z][\w$]*)\(\)/g, (_, s) => "." + bean(s)).replace(/\.get\((\d+)\)/g, "[$1]");
       if (!/^[\w$]+(?:\.[\w$]+|\[\d+\])*$/.test(chain)) return;
       return chain.match(/[\w$]+|\[\d+\]/g);
@@ -76583,7 +76585,7 @@ var require_entry_output = __commonJS({
         function set(field, arg, via) {
           object.set(field, { value: evaluate(scope, arg, i, depth + 1), i, expr: arg, via });
         }
-        const names = location(expr);
+        const names = location2(expr);
         if (names && !/^(?:null|true|false|\d+)$/.test(expr)) return lookup(scope, names, true);
         const wrapper = /^(?:ResponseEntity\.ok|Optional\.of(?:Nullable)?)\(/.exec(expr);
         if (wrapper) {
@@ -76629,14 +76631,14 @@ var require_entry_output = __commonJS({
           parent.set(names.at(-1), { value: evaluate(scope, expr, i), i, expr, via });
         }
         for (const change of n.changes || []) {
-          const names = location(change.target || "");
+          const names = location2(change.target || "");
           if (names && change.expression) write(names, change.expression, "assignment");
         }
         if (n.kind === "call") {
           const code = n.receiver && /^set[A-Z]/.test(n.code) ? n.receiver + "." + n.code : n.code;
           const setter = /^(.+?)\.set([A-Z][\w$]*)\s*\(/.exec(code);
           if (setter) {
-            const receiver = location(setter[1]), arg = balanced(code, setter[0].length - 1);
+            const receiver = location2(setter[1]), arg = balanced(code, setter[0].length - 1);
             if (receiver && splitTop(arg.inner).length === 1) write([...receiver, bean(setter[2])], arg.inner, "setter");
             else gaps.add("unresolved-setter");
           }
@@ -76744,7 +76746,7 @@ var require_entry_exits = __commonJS({
       }
       return groups;
     }
-    function location(n, base) {
+    function location2(n, base) {
       const { repo, sha, file, line, workspace, revisionKey } = n;
       const result = { repo, sha, file, line, revisionKey, workspace: workspace || void 0 };
       if (!file || !line || repo?.startsWith("work/")) return result;
@@ -76766,8 +76768,8 @@ var require_entry_exits = __commonJS({
           scope: p.callId ? "site" : "method",
           origin: e.origin,
           sql: e.sql,
-          declaration: e.owner && location(e, base),
-          mapping: e.mapping && location(e.mapping, base)
+          declaration: e.owner && location2(e, base),
+          mapping: e.mapping && location2(e.mapping, base)
         });
       }
       if (["call", "decision"].includes(n.kind)) {
@@ -76821,7 +76823,7 @@ var require_entry_exits = __commonJS({
           kind: n.kind,
           code: n.code,
           method: method?.name,
-          source: location({ ...method, ...n, workspace: method?.workspace, revisionKey: method?.revisionKey || n.revisionKey }, base),
+          source: location2({ ...method, ...n, workspace: method?.workspace, revisionKey: method?.revisionKey || n.revisionKey }, base),
           ...truth ? { assume: truth } : {},
           ...fx.length ? { effects: fx } : {},
           ...target ? { calls: target.signature || target.name, bindings: call.bindings, certainty: call.certainty } : {},
@@ -76978,9 +76980,9 @@ var require_entry_exits = __commonJS({
       }
       if (queue.length) limit("path-budget");
       const attached = new Set(m.nodes.flatMap((n) => n.ports || []));
-      for (const p of ports.values()) if (!attached.has(p.id)) unplaced.push({ kind: p.portType, boundary: p.boundary, source: location(p, base) });
+      for (const p of ports.values()) if (!attached.has(p.id)) unplaced.push({ kind: p.portType, boundary: p.boundary, source: location2(p, base) });
       if (unplaced.length) gaps.add("unplaced-boundary");
-      const entry = root && { name: root.name, signature: root.signature, returns: root.returnType, parameters: root.parameters, source: location(root, base) };
+      const entry = root && { name: root.name, signature: root.signature, returns: root.returnType, parameters: root.parameters, source: location2(root, base) };
       return { protocol: "dt.entry-exits/v1", entry, paths, sites, unplaced, assumptions, gaps: [...gaps], truncated, complete: false, behaviorVerified: false };
     }
     function preview(r) {
@@ -80184,7 +80186,7 @@ var require_service_architecture = __commonJS({
     var arr = (value) => Array.isArray(value) ? value : [];
     var repository = (p) => p?.repo?.project && p?.repo?.repo ? `${p.repo.project}/${p.repo.repo}` : typeof p?.repo === "string" ? p.repo : null;
     var clip = (value, max = 2e3) => String(value ?? "").slice(0, max);
-    function location(p, row = {}) {
+    function location2(p, row = {}) {
       const lib = row.source && arr(p.libraries).find((l) => l.artifactId === row.source);
       return {
         repo: lib ? repository(lib) || (typeof lib.repo === "string" ? lib.repo : null) : repository(p),
@@ -80206,7 +80208,7 @@ var require_service_architecture = __commonJS({
           if (!gaps.some((g) => g.kind === "connection-budget")) gaps.push({ kind: "connection-budget", message: "Connection inventory capped at 10000 records" });
           return;
         }
-        const source = location(p, row), certainty = row.manual ? "declared" : unresolved(target) ? "candidate" : source.file && source.line ? "static" : "candidate";
+        const source = location2(p, row), certainty = row.manual ? "declared" : unresolved(target) ? "candidate" : source.file && source.line ? "static" : "candidate";
         const value = { kind, unresolvedTarget: unresolved(target), target: clip(target, 1e3), name: clip(extra.name || target, 300), access: extra.access || "unknown", source, certainty, evidence: [citation(source)].filter(Boolean), ...extra };
         const id = "boundary:" + hash([kind, target, value.access, source]);
         if (seen.has(id)) return;
@@ -80215,7 +80217,7 @@ var require_service_architecture = __commonJS({
       }
       function entry(kind, name, row, extra = {}) {
         if (entries.length >= 500) return;
-        const source = location(p, row), id = "entry:" + hash([kind, name, source]);
+        const source = location2(p, row), id = "entry:" + hash([kind, name, source]);
         if (entries.some((e) => e.id === id)) return;
         entries.push({ id, kind, name: clip(name, 500), handler: source.handler, source, ...extra });
       }
@@ -85914,10 +85916,10 @@ var require_jenkins = __commonJS({
       }
       return require_ci_action().perform("jenkins-build", request_id, { url: cfg.url, job, parameters }, async () => {
         const r = await api(cfg, route + (params.size ? "buildWithParameters" : "build"), { method: "POST", body: params.toString(), headers: { "content-type": "application/x-www-form-urlencoded" } });
-        const location = r.headers.get("location");
+        const location2 = r.headers.get("location");
         let queueId;
-        if (location) {
-          const u = new URL(location, cfg.url + "/"), root = new URL(cfg.url);
+        if (location2) {
+          const u = new URL(location2, cfg.url + "/"), root = new URL(cfg.url);
           if (u.origin === root.origin && u.pathname.startsWith(root.pathname.replace(/\/$/, "") + "/queue/item/")) queueId = Number(u.pathname.match(/\/queue\/item\/(\d+)\/?$/)?.[1]);
         }
         return { kind: "jenkins-build", job, state: queueId ? "queued" : "unknown", outcome: queueId ? "submitted" : "unknown", ...queueId ? { queue_id: queueId, resume: { tool: "jenkins_wait", arguments: { job, queue_id: queueId } } } : { guidance: "Jenkins accepted the request but returned no usable queue location. Inspect the job before submitting another build." } };
@@ -86468,6 +86470,367 @@ var require_api_auth = __commonJS({
   }
 });
 
+// lib/browser-page.js
+var require_browser_page = __commonJS({
+  "lib/browser-page.js"(exports2, module2) {
+    function code(fn, data = null) {
+      return `async page => (${fn.toString()})(page, JSON.parse(${JSON.stringify(JSON.stringify(data))}))`;
+    }
+    async function observe(page) {
+      return page.evaluate(() => {
+        const fields = [], links = [], seen = /* @__PURE__ */ new Set();
+        let scanned = 0, truncated = false;
+        function add(value, r) {
+          const text = value?.trim().replace(/\s+/g, " ");
+          if (!text || !r || r.width < 1 || r.height < 1) return;
+          const x = Math.max(0, r.left), y = Math.max(0, r.top);
+          const w = Math.min(innerWidth, r.right) - x, h = Math.min(innerHeight, r.bottom) - y;
+          if (w <= 0 || h <= 0) return;
+          if (fields.length >= 400) {
+            truncated = true;
+            return;
+          }
+          fields.push({ text: text.slice(0, 240), rect: [x, y, w, h].map(Math.round) });
+        }
+        function scan(root) {
+          const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+          for (let n; n = walker.nextNode(); ) {
+            if (++scanned > 15e3) {
+              truncated = true;
+              break;
+            }
+            if (n.nodeType === 1) {
+              if (n.matches("a[href]") && typeof n.href === "string" && !seen.has(n.href)) {
+                seen.add(n.href);
+                if (links.length < 150 && n.href.length <= 2048) links.push(n.href);
+                else truncated = true;
+              }
+              if (n.shadowRoot) scan(n.shadowRoot);
+              if (!n.matches("input,textarea,select") || !n.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+              if (/password|hidden|file|email|tel|otp|secret|token|cc-|one-time|passcode/i.test([n.type, n.name, n.id, n.autocomplete].join(" "))) continue;
+              const value = n.tagName === "SELECT" ? n.selectedOptions[0]?.text : /^(checkbox|radio)$/.test(n.type) ? String(n.checked) : n.value;
+              add(value, n.getBoundingClientRect());
+            } else {
+              const el = n.parentElement;
+              if (!el || !n.data.trim() || el.closest("script,style,noscript,select,textarea,[contenteditable]") || !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+              const range = document.createRange();
+              range.selectNodeContents(n);
+              add(n.data, range.getBoundingClientRect());
+            }
+          }
+        }
+        if (document.body) scan(document.body);
+        return {
+          url: location.href,
+          documentId: performance.timeOrigin,
+          width: innerWidth,
+          height: innerHeight,
+          fields,
+          links,
+          truncated,
+          frames: window.frames.length
+        };
+      });
+    }
+    async function interact(page, input) {
+      if (input.action === "point") await page.mouse.click(input.x, input.y);
+      else if (input.action === "scroll") await page.mouse.wheel(0, input.delta);
+      else if (input.action === "insert") await page.keyboard.insertText(input.text);
+      return { done: true };
+    }
+    async function intercept(page, rules) {
+      if (!page.__dtMock && rules.length) {
+        const state = { rules: [] };
+        state.handle = async (route) => {
+          const req = route.request();
+          const rule = state.rules.find((r) => r.method === req.method() && r.url === req.url());
+          if (!rule || !["xhr", "fetch"].includes(req.resourceType())) return route.fallback();
+          rule.hits++;
+          if (rule.block) return route.abort("blockedbyclient");
+          const headers = { "x-dt-mock": "synthetic", "cache-control": "no-store" };
+          const origin = req.headers().origin;
+          if (origin) {
+            headers["access-control-allow-origin"] = origin;
+            headers["access-control-allow-credentials"] = "true";
+          }
+          return route.fulfill({ status: rule.status, contentType: "application/json", headers, body: JSON.stringify(rule.json) });
+        };
+        await page.route("**/*", state.handle);
+        page.__dtMock = state;
+      }
+      if (page.__dtMock) {
+        page.__dtMock.rules = rules;
+        if (!rules.length) {
+          await page.unroute("**/*", page.__dtMock.handle);
+          delete page.__dtMock;
+        }
+      }
+      return { active: rules.length };
+    }
+    async function counts(page) {
+      return { hits: (page.__dtMock?.rules || []).map((r) => r.hits) };
+    }
+    async function enableBuffer(page, limit) {
+      if (page.__dtBuffer) return { enabled: true };
+      const client = await page.context().newCDPSession(page);
+      try {
+        await client.send("Network.enable", { maxResourceBufferSize: limit, maxTotalBufferSize: 3 * 1048576, maxPostDataSize: 0 });
+      } catch {
+        await client.detach();
+        return { enabled: false };
+      }
+      const entries = /* @__PURE__ */ new Map();
+      page.__dtBuffer = { client, entries };
+      client.on("Network.requestWillBeSent", ({ requestId, request, type, frameId }) => {
+        if (type === "Document" && frameId === page.__dtBuffer.frameId) entries.clear();
+        if (type === "Document" && !page.__dtBuffer.frameId) page.__dtBuffer.frameId = frameId;
+        if (!["Fetch", "XHR"].includes(type) || request.url.length > 8192) return;
+        if (entries.size >= 200) entries.delete(entries.keys().next().value);
+        entries.set(requestId, { requestId, method: request.method, url: request.url, bytes: 0 });
+      });
+      client.on("Network.responseReceived", ({ requestId, response }) => {
+        const row = entries.get(requestId);
+        if (row) row.status = response.status;
+      });
+      client.on("Network.dataReceived", ({ requestId, dataLength }) => {
+        const row = entries.get(requestId);
+        if (row) row.bytes += dataLength;
+      });
+      client.on("Network.loadingFinished", ({ requestId }) => {
+        const row = entries.get(requestId);
+        if (row) row.done = true;
+      });
+      return { enabled: true };
+    }
+    async function buffered(page, { method, url, status, limit }) {
+      const store = page.__dtBuffer;
+      if (!store) return {};
+      const matches = [...store.entries.values()].filter((r) => r.method === method && r.url === url && r.status === status);
+      if (matches.length !== 1) return {};
+      const { requestId, done, bytes } = matches[0];
+      if (!done || !bytes || bytes > limit) return {};
+      const result = await store.client.send("Network.getResponseBody", { requestId });
+      if (!result.base64Encoded && result.body.length <= limit) return { text: result.body };
+      return {};
+    }
+    module2.exports = { code, observe, interact, intercept, counts, enableBuffer, buffered };
+  }
+});
+
+// lib/browser-inspector.js
+var require_browser_inspector = __commonJS({
+  "lib/browser-inspector.js"(exports2, module2) {
+    var path3 = require("node:path");
+    var fs3 = require("node:fs");
+    var crypto = require("node:crypto");
+    var A = require_access();
+    var P = require_browser_page();
+    var C = require_api_client();
+    function link(params) {
+      return require_results().publicUrl() + "/browser?" + new URLSearchParams({ ...params, story: A.current().storyId });
+    }
+    async function adapter(s, fn, data) {
+      if (!s.codeTool) throw Error("This action needs Playwright MCP browser_run_code or browser_run_code_unsafe. Network capture and screenshots work separately.");
+      try {
+        return C.toolJson(await s.browser.call(s.codeTool, { code: P.code(fn, data) }));
+      } catch {
+        throw Error("Playwright page operation failed. Refresh the inspector or check the configured browser capabilities.");
+      }
+    }
+    function input(s, action, args, describe) {
+      const num = { type: "integer", minimum: 0, maximum: 32768 };
+      const properties = { point: { x: num, y: num }, insert: { text: { type: "string", maxLength: 4e3 } }, scroll: { delta: { type: "integer", minimum: -5e3, maximum: 5e3 } } }[action];
+      const inputSchema = { type: "object", properties, required: Object.keys(properties), additionalProperties: false };
+      if (describe) return { action, available: !!s.codeTool, inputSchema };
+      require_schema().assert(args, inputSchema);
+      return adapter(s, P.interact, { ...args, action });
+    }
+    function direct(value) {
+      try {
+        const u = new URL(value);
+        if (u.href.length > 2048 || !/^https?:$/.test(u.protocol) || u.username || u.password) return null;
+        const sensitive = /token|pass|secret|key|session|auth|code|credential|cookie|email|phone|signature|ssn/i;
+        if ([...u.searchParams.keys()].some((k) => sensitive.test(k))) return null;
+        if (u.hash && (!/^#(?:!?\/|[\w.-]+$)/.test(u.hash) || sensitive.test(decodeURIComponent(u.hash)))) return null;
+        return u.href;
+      } catch {
+        return null;
+      }
+    }
+    async function mock({ session, rules }) {
+      const s = await C.sessionGet(session);
+      if (!Array.isArray(rules) || rules.length > 20 || Buffer.byteLength(JSON.stringify(rules)) > 131072) throw Error("Use up to 20 rules and 128 KiB total");
+      const seen = /* @__PURE__ */ new Set();
+      const values = rules.map((r) => {
+        const url = direct(r.url), method = r.method || "GET", status = r.status ?? 200;
+        if (!url || url.includes("#") || url.includes("{{") || url.includes("%7B%7B") || !["GET", "POST", "PUT", "PATCH", "DELETE"].includes(method)) throw Error("Specify an exact HTTP(S) URL without fragments or credentials and a supported method");
+        if (seen.has(method + " " + url)) throw Error("Duplicate mock URL and method");
+        seen.add(method + " " + url);
+        if (!Number.isInteger(status) || status < 200 || status > 599 || [204, 205, 304].includes(status)) throw Error("Use an HTTP status that permits a JSON body");
+        if (Boolean(r.block) === Object.hasOwn(r, "json")) throw Error("Supply either json or block:true");
+        return { method, url, status, json: r.json, block: !!r.block, hits: 0 };
+      });
+      const result = await adapter(s, P.intercept, values);
+      s.rules = values.map(({ method, url, status, block }) => ({ method, url, status, block }));
+      return { ...result, rules: s.rules, next: "Rules affect future fetch/XHR only. Navigate or trigger the action, then api_browser_inspect to check hits. Unmatched traffic is live." };
+    }
+    var norm = (value) => String(value).trim().replace(/\s+/g, " ").toLowerCase();
+    function match(fields, exchanges, gaps) {
+      const index = /* @__PURE__ */ new Map();
+      let budget = 25e3;
+      function walk(value, pointer, exchange, depth) {
+        if (--budget < 0 || depth > 25 || pointer.length > 512) {
+          budget = -1;
+          return;
+        }
+        if (value && typeof value === "object") {
+          for (const [k, v] of Object.entries(value)) {
+            walk(v, pointer + "/" + k.replaceAll("~", "~0").replaceAll("/", "~1"), exchange, depth + 1);
+            if (budget < 0) break;
+          }
+        } else if (value != null && value !== "" && String(value).length <= 240 && !/\[redacted\]|\{\{/.test(value)) {
+          const key = norm(value);
+          if (!key) return;
+          if (!index.has(key)) index.set(key, []);
+          const hits = index.get(key);
+          if (hits.length < 9) hits.push({ exchange, pointer });
+        }
+      }
+      for (const e of exchanges.slice().reverse()) {
+        if (e.response.body.kind === "json") walk(e.response.body.value, "", e.id, 0);
+        if (budget < 0) {
+          gaps.push({ kind: "field-index-limit" });
+          break;
+        }
+      }
+      return fields.map(({ text, rect }, i) => {
+        const key = norm(text), matches = [];
+        const append = (key2, via) => {
+          for (const hit of index.get(key2) || []) {
+            if (matches.length >= 9) break;
+            if (!matches.some((m) => m.exchange === hit.exchange && m.pointer === hit.pointer)) matches.push({ ...hit, via });
+          }
+        };
+        append(key, "exact");
+        if (!matches.length) {
+          for (const token of key.match(/[\p{L}\p{N}_]+(?:[.,-][\p{L}\p{N}_]+)*/gu) || []) {
+            if (token.length >= 2) append(token, "token");
+            if (/^\d[\d,]*(?:\.\d+)?$/.test(token)) append(String(Number(token.replaceAll(",", ""))), "number");
+          }
+        }
+        return { id: i + 1, text, rect, matches: matches.slice(0, 8), ...matches.length > 8 ? { more: true } : {} };
+      });
+    }
+    function summarize(e) {
+      return {
+        id: e.id,
+        method: e.request.method,
+        url: e.request.url.slice(0, 2048),
+        status: e.response.status,
+        mock: !!e.source.mock,
+        body: e.response.body.kind,
+        route: e.route.status,
+        handlers: e.route.candidates.slice(0, 8).map(({ service, handler, where }) => ({ service, handler, where })),
+        gaps: e.gaps.map((g) => g.kind).slice(0, 5)
+      };
+    }
+    function directory() {
+      const cache = require_util2().CACHE;
+      const dir = A.scopedDirectory(path3.join(cache, "browser-shots"));
+      for (let d = dir; d !== cache; d = path3.dirname(d)) {
+        if (fs3.lstatSync(d, { throwIfNoEntry: false })?.isSymbolicLink()) throw Error("Unsafe screenshot directory");
+      }
+      return dir;
+    }
+    function store(image, model) {
+      if (image?.mimeType !== "image/png" || typeof image.data !== "string" || image.data.length > 4 * 1024 * 1024) throw Error("A PNG screenshot is required");
+      const id = Date.now().toString(36) + "-" + crypto.randomBytes(10).toString("hex");
+      const dir = directory(), file = path3.join(dir, id + ".png");
+      const data = Buffer.from(image.data, "base64");
+      if (data.length < 24 || data.toString("hex", 0, 8) !== "89504e470d0a1a0a") throw Error("Invalid PNG screenshot");
+      const write = (file2, bytes) => require_atomic_file().atomicFile(file2, bytes, { mode: 384 });
+      write(file, data);
+      if (model) write(path3.join(dir, id + ".json"), JSON.stringify(model));
+      for (const old of fs3.readdirSync(dir).filter((n) => /^[a-z0-9]+-[a-f0-9]{20}\.png$/.test(n)).sort().slice(0, -50)) {
+        for (const name of [old, old.replace(".png", ".json")]) fs3.rmSync(path3.join(dir, name), { force: true });
+      }
+      return { id, file, bytes: data.length, inspector: link({ saved: id }) };
+    }
+    function load(id, image) {
+      if (typeof id !== "string" || !/^[a-z0-9]{1,16}-[a-f0-9]{20}$/.test(id)) throw Error("Invalid saved screenshot id");
+      const base = path3.join(directory(), id);
+      if (!fs3.lstatSync(base + ".png", { throwIfNoEntry: false })?.isFile()) throw Error("Screenshot unavailable or expired");
+      if (fs3.lstatSync(base + ".json", { throwIfNoEntry: false })?.isSymbolicLink()) throw Error("Unsafe screenshot metadata");
+      const model = require_util2().readJson(base + ".json") || { fields: [], network: [], pages: [], gaps: [], rules: [] };
+      return { ...model, inspector: link({ saved: id }), saved: id, ...image ? { image: { mimeType: "image/png", data: fs3.readFileSync(base + ".png", "base64") } } : {} };
+    }
+    async function shot(session, fullPage = false) {
+      const r = await C.browserAction({ session, action: "take_screenshot", args: { type: "png", fullPage } });
+      const image = r.imageData?.[0];
+      if (!image) throw Error("No bounded screenshot returned. Enable image responses or try the viewport (3 MiB limit).");
+      return image;
+    }
+    async function screenshot({ session, fullPage, image }) {
+      const png = await shot(session, fullPage);
+      return { ...store(png), ...image ? { image: png } : {} };
+    }
+    async function live({ session, image, save }) {
+      const s = await C.sessionGet(session);
+      const dom = await adapter(s, P.observe);
+      if (s.documentId && s.documentId !== dom.documentId) s.history = [];
+      s.documentId = dom.documentId;
+      const png = image || save ? await shot(session) : null;
+      const { gaps } = await C.browserCapture({ session, source: "Browser inspector" });
+      const exchanges = [];
+      for (const id of s.history) {
+        try {
+          exchanges.push(C.get(id));
+        } catch {
+          gaps.push({ kind: "exchange-expired", id });
+        }
+      }
+      const url = direct(dom.url);
+      if (!url) gaps.push({ kind: "page-url-withheld" });
+      if (dom.truncated) gaps.push({ kind: "dom-limit" });
+      if (dom.frames) gaps.push({ kind: "embedded-frames-omitted", count: dom.frames });
+      const fields = match(dom.fields, exchanges, gaps);
+      const network = exchanges.map(summarize);
+      if (url) {
+        const links = [...new Set(dom.links.map(direct).filter(Boolean))];
+        const services = [...new Set(network.flatMap((e) => e.handlers.map((h) => h.service)))];
+        s.pages.delete(url);
+        s.pages.set(url, { url, links, services });
+        if (s.pages.size > 30) s.pages.delete(s.pages.keys().next().value);
+      }
+      const hits = s.rules.length ? (await adapter(s, P.counts)).hits : [];
+      const rules = s.rules.map((r, i) => ({ ...r, hits: hits[i] ?? null }));
+      const model = { url, width: dom.width, height: dom.height, at: (/* @__PURE__ */ new Date()).toISOString(), fields, network, pages: [...s.pages.values()], rules, gaps };
+      return { ...model, session, inspector: link({ session }), ...save ? { screenshot: store(png, model) } : {}, ...image ? { image: png } : {} };
+    }
+    async function inspect(args) {
+      if (!!args.session === !!args.saved || args.saved && args.save) throw Error("Pass session for a live page or saved for an existing screenshot");
+      const model = args.saved ? load(args.saved, args.image) : await live(args);
+      const { q = "", offset = 0, limit = 20 } = args;
+      const rows = model.fields.filter((f) => norm(f.text).includes(norm(q)) || f.matches.some((m) => norm(m.pointer).includes(norm(q))));
+      const fields = rows.slice(offset, offset + limit);
+      const ids = new Set(fields.flatMap((f) => f.matches.map((m) => m.exchange)));
+      const network = args.details ? model.network : model.network.filter((e) => ids.has(e.id));
+      const pages = args.details ? model.pages : model.pages.map((p) => ({ url: p.url, services: p.services, links: p.links.length }));
+      return {
+        ...model,
+        fields,
+        total: rows.length,
+        ...offset + limit < rows.length ? { nextOffset: offset + limit } : {},
+        network,
+        requests: model.network.length,
+        pages,
+        next: "Candidate matches only. Join matches[].exchange to network[].id for handlers. api_browser_trace({exchange,pointer,url}) follows retained Joern and DB evidence. details=true includes direct links and all requests."
+      };
+    }
+    module2.exports = { link, input, mock, inspect, screenshot, direct, match, store, load };
+  }
+});
+
 // lib/ui-trace-browser.js
 var require_ui_trace_browser = __commonJS({
   "lib/ui-trace-browser.js"(exports2, module2) {
@@ -86601,49 +86964,60 @@ var require_api_client = __commonJS({
     function headers(input) {
       return Array.isArray(input) ? Object.fromEntries(input.map((h) => [h.name, h.value])) : input || {};
     }
-    function secretRef(name, ctx, location) {
-      if (location.startsWith("response/")) {
-        ctx.redactions.push({ location, reason: "sensitive response field" });
+    function secretRef(name, ctx, location2) {
+      if (location2.startsWith("response/")) {
+        ctx.redactions.push({ location: location2, reason: "sensitive response field" });
         return "[redacted]";
       }
       const base = safeName(name);
       let param = ["__proto__", "prototype", "constructor"].includes(base) ? "p_" + base : base, n = 1;
-      while (ctx.params[param] && ctx.params[param].location !== location) param = `${base}_${++n}`;
-      ctx.params[param] = { type: "string", required: true, secret: true, description: `Supply ${name} at run time; the captured value was removed`, location };
-      ctx.redactions.push({ location, param, reason: "sensitive field" });
+      while (ctx.params[param] && ctx.params[param].location !== location2) param = `${base}_${++n}`;
+      ctx.params[param] = { type: "string", required: true, secret: true, description: `Supply ${name} at run time; the captured value was removed`, location: location2 };
+      ctx.redactions.push({ location: location2, param, reason: "sensitive field" });
       return `{{${param}}}`;
     }
-    function redactJson(value, ctx, location) {
-      if (Array.isArray(value)) return value.map((v, i) => redactJson(v, ctx, `${location}/${i}`));
+    function redactJson(value, ctx, location2) {
+      if (Array.isArray(value)) return value.map((v, i) => redactJson(v, ctx, `${location2}/${i}`));
       if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => {
         if (SECRET.test(k)) {
           remember(ctx, v);
-          return [k, secretRef(k, ctx, `${location}/${k}`)];
+          return [k, secretRef(k, ctx, `${location2}/${k}`)];
         }
-        return [k, redactJson(v, ctx, `${location}/${k}`)];
+        return [k, redactJson(v, ctx, `${location2}/${k}`)];
       }));
       return value;
     }
-    function cleanHeaders(input, ctx, location) {
+    function cleanHeaders(input, ctx, location2) {
       const out2 = {};
       for (const [key, v] of Object.entries(headers(input))) {
         const name = key.toLowerCase();
+        if (name === "referer" || name === "location") {
+          try {
+            const url = new URL(v, "https://relative.invalid");
+            if (url.username || url.password || url.hash || [...url.searchParams.keys()].some((k) => SECRET.test(k) || /^(code|signature|auth)$/i.test(k))) {
+              ctx.redactions.push({ location: location2 + "/" + name, reason: "credential-bearing URL omitted" });
+              continue;
+            }
+          } catch {
+            continue;
+          }
+        }
         if (OMIT_HEADER.test(name)) {
           if (/cookie|authorization/i.test(name)) {
             remember(ctx, String(v));
             if (/cookie/i.test(name)) for (const pair of String(v).split(";")) remember(ctx, pair.slice(pair.indexOf("=") + 1).trim());
-            ctx.redactions.push({ location: `${location}/${name}`, reason: "browser/session header omitted" });
+            ctx.redactions.push({ location: `${location2}/${name}`, reason: "browser/session header omitted" });
           }
           continue;
         }
         if (!/^[!#$%&'*+.^_`|~\w-]+$/.test(name)) continue;
         const text = String(v).slice(0, 8192);
         if (SECRET.test(name)) remember(ctx, text);
-        out2[name] = SECRET.test(name) ? (/^(Bearer|Basic)\s/i.test(text) ? text.split(/\s/)[0] + " " : "") + secretRef(name, ctx, `${location}/${name}`) : text;
+        out2[name] = SECRET.test(name) ? (/^(Bearer|Basic)\s/i.test(text) ? text.split(/\s/)[0] + " " : "") + secretRef(name, ctx, `${location2}/${name}`) : text;
       }
       return out2;
     }
-    function cleanUrl(input, ctx, location = "request/url") {
+    function cleanUrl(input, ctx, location2 = "request/url") {
       const url = new URL(input);
       if (!/^https?:$/.test(url.protocol)) throw new Error("request URL must use http or https");
       if (url.username || url.password) {
@@ -86654,44 +87028,44 @@ var require_api_client = __commonJS({
         }
         url.username = "";
         url.password = "";
-        ctx.redactions.push({ location, reason: "URL credentials omitted" });
+        ctx.redactions.push({ location: location2, reason: "URL credentials omitted" });
       }
       url.hash = "";
-      for (const key of [...new Set(url.searchParams.keys())]) if (SECRET.test(key)) {
+      for (const key of [...new Set(url.searchParams.keys())]) if (SECRET.test(key) || /^(code|signature|auth)$/i.test(key)) {
         const vals = url.searchParams.getAll(key);
         vals.forEach((v) => remember(ctx, v));
         url.searchParams.delete(key);
-        vals.forEach((_, i) => url.searchParams.append(key, secretRef(key, ctx, `${location}/query/${key}/${i}`)));
+        vals.forEach((_, i) => url.searchParams.append(key, secretRef(key, ctx, `${location2}/query/${key}/${i}`)));
       }
       return url.toString().replace(/%7B%7B([^%]+)%7D%7D/gi, "{{$1}}");
     }
-    function body(input, contentType, ctx, location, supplied = false) {
+    function body(input, contentType, ctx, location2, supplied = false) {
       if (input === void 0 || input === null || input === "") return { kind: supplied ? "text" : "none", ...supplied ? { value: input ?? "" } : {} };
       if (input && typeof input === "object" && input.kind) {
         if (input.kind === "none") return { kind: "none" };
         if (input.kind === "text" && input.reviewed === true && typeof input.value === "string" && bytes(input.value) <= MAX_BODY) return { kind: "text", value: input.value, reviewed: true, bytes: bytes(input.value), contentType: input.contentType || contentType || "text/plain" };
         if (["binary", "unsupported", "unavailable"].includes(input.kind)) {
           const reason = String(input.reason || "Body unavailable");
-          ctx.gaps.push({ kind: input.kind === "unavailable" ? "body-unavailable" : "unsupported-body", location, reason });
+          ctx.gaps.push({ kind: input.kind === "unavailable" ? "body-unavailable" : "unsupported-body", location: location2, reason });
           return { kind: input.kind, reason, ...Number.isFinite(input.bytes) && input.bytes >= 0 ? { bytes: input.bytes } : {} };
         }
-        return body(input.value, input.contentType || contentType, ctx, location, true);
+        return body(input.value, input.contentType || contentType, ctx, location2, true);
       }
       const size = bytes(input);
       if (size > MAX_BODY) {
-        ctx.gaps.push({ kind: "body-truncated", location, bytes: size, limit: MAX_BODY });
+        ctx.gaps.push({ kind: "body-truncated", location: location2, bytes: size, limit: MAX_BODY });
         return { kind: "unsupported", bytes: size, reason: "Body exceeds 256 KiB capture limit" };
       }
       if (/multipart\/|octet-stream|image\/|audio\/|video\//i.test(contentType || "")) {
-        ctx.gaps.push({ kind: "unsupported-body", location });
+        ctx.gaps.push({ kind: "unsupported-body", location: location2 });
         return { kind: "unsupported", contentType, bytes: size, reason: "Binary and multipart bodies require a separate file fixture" };
       }
       let value = input;
-      if (typeof input !== "string") return { kind: "json", value: redactJson(input, ctx, location), bytes: size, contentType: contentType || "application/json" };
+      if (typeof input !== "string") return { kind: "json", value: redactJson(input, ctx, location2), bytes: size, contentType: contentType || "application/json" };
       if (/json/i.test(contentType || "") || /^[\[{]/.test(input.trim())) {
         try {
           value = JSON.parse(input);
-          return { kind: "json", value: redactJson(value, ctx, location), bytes: size, contentType: contentType || "application/json" };
+          return { kind: "json", value: redactJson(value, ctx, location2), bytes: size, contentType: contentType || "application/json" };
         } catch {
         }
       }
@@ -86702,12 +87076,12 @@ var require_api_client = __commonJS({
           p.delete(key);
           values.forEach((value2, i) => {
             remember(ctx, value2);
-            p.append(key, secretRef(key, ctx, `${location}/${key}/${i}`));
+            p.append(key, secretRef(key, ctx, `${location2}/${key}/${i}`));
           });
         }
         return { kind: "form", value: p.toString().replace(/%7B%7B([^%]+)%7D%7D/gi, "{{$1}}"), bytes: size, contentType };
       }
-      ctx.gaps.push({ kind: "unstructured-body", location, reason: "Text body omitted; explicitly supply reviewed text when preparing a request" });
+      ctx.gaps.push({ kind: "unstructured-body", location: location2, reason: "Text body omitted; explicitly supply reviewed text when preparing a request" });
       return { kind: "unavailable", contentType, bytes: size, reason: "Unstructured body needs explicit review" };
     }
     function normalize(entry, source = {}, { resolve: resolve2 = R().resolve } = {}) {
@@ -86732,6 +87106,7 @@ var require_api_client = __commonJS({
         ctx.gaps.push({ kind: "route-attribution-unavailable", reason: "Cached passport endpoints could not be read" });
       }
       const exchange = { schema: "dt.api-exchange", version: 1, id: id(), at: (/* @__PURE__ */ new Date()).toISOString(), source: { ...Number.isInteger(entry.sequence) ? { sequence: entry.sequence } : {}, kind: String(source.kind || "import").slice(0, 80), ...source.session ? { session: String(source.session) } : {}, ...source.site ? { site: String(source.site) } : {}, ...source.note ? { note: String(source.note).slice(0, 1e3) } : {} }, request: { method, url, headers: cleanHeaders(requestHeaders, ctx, "request/headers"), body: requestBody }, response: { status: Number.isInteger(Number(res.status ?? entry.status)) && Number(res.status ?? entry.status) >= 100 && Number(res.status ?? entry.status) <= 599 ? Number(res.status ?? entry.status) : null, statusText: String(res.statusText || "").slice(0, 100), headers: cleanHeaders(responseHeaders, ctx, "response/headers"), body: responseBody }, timing: { durationMs: Number.isFinite(Number(entry.time ?? entry.timing?.durationMs ?? res.ms)) && Number(entry.time ?? entry.timing?.durationMs ?? res.ms) >= 0 ? Number(entry.time ?? entry.timing?.durationMs ?? res.ms) : null }, route, params: ctx.params, redactions: ctx.redactions, gaps: ctx.gaps };
+      if (exchange.response.headers["x-dt-mock"] === "synthetic") exchange.source.mock = true;
       if (entry.error) exchange.gaps.push({ kind: "network-error", reason: "Response capture failed; request metadata retained" });
       return scrubEchoes(exchange, ctx);
     }
@@ -86755,7 +87130,7 @@ var require_api_client = __commonJS({
       } catch {
         return [];
       }
-      return files.filter((f) => /^[a-f0-9]{24}\.json$/.test(f)).map((f) => readJson(path3.join(scopeDirectory(), f))).filter(Boolean).filter((e) => `${e.request.method} ${e.request.url} ${e.response.status} ${e.route.candidates.map((c) => c.service).join(" ")}`.toLowerCase().includes(String(q).toLowerCase())).sort((a, b) => b.at.localeCompare(a.at)).slice(0, Math.max(1, Math.min(Number(limit) || 50, KEEP))).map((e) => ({ id: e.id, at: e.at, method: e.request.method, url: e.request.url, status: e.response.status, ms: e.timing.durationMs, route: e.route, gaps: e.gaps.length }));
+      return files.filter((f) => /^[a-f0-9]{24}\.json$/.test(f)).map((f) => readJson(path3.join(scopeDirectory(), f))).filter(Boolean).filter((e) => `${e.request.method} ${e.request.url} ${e.response.status} ${e.route.candidates.map((c) => c.service).join(" ")}`.toLowerCase().includes(String(q).toLowerCase())).sort((a, b) => b.at.localeCompare(a.at)).slice(0, Math.max(1, Math.min(Number(limit) || 50, KEEP))).map((e) => ({ id: e.id, at: e.at, ...e.source?.mock ? { mock: true } : {}, method: e.request.method, url: e.request.url, status: e.response.status, ms: e.timing.durationMs, route: e.route, gaps: e.gaps.length }));
     }
     function importExchanges(input, source = {}) {
       bounded(input);
@@ -86779,10 +87154,11 @@ var require_api_client = __commonJS({
       }
       const exchanges = entries.map((e) => normalize(e, source, { resolve: resolve2 }));
       exchanges.forEach(persist);
+      const observed = exchanges.filter((e) => !e.source.mock);
       try {
-        R().learn(exchanges.map((e) => ({ method: e.request.method, url: e.request.url, status: e.response.status })), `exchange:${source.kind || "import"}`);
+        if (observed.length) R().learn(observed.map((e) => ({ method: e.request.method, url: e.request.url, status: e.response.status })), `exchange:${source.kind || "import"}`);
       } catch {
-        for (const e of exchanges) {
+        for (const e of observed) {
           e.gaps.push({ kind: "route-index-update-failed", reason: "Exchanges retained; route index could not be rebuilt" });
           persist(e);
         }
@@ -87062,6 +87438,15 @@ var require_api_client = __commonJS({
             if (Number.isFinite(length) && length > 0 && length <= MAX_BODY && (!h["content-encoding"] || h["content-encoding"] === "identity") && /json|text|xml|x-www-form-urlencoded/i.test(type)) {
               const text = resultText((await call("browser_network_request", { index: item.index, part: side + "-body" })).text);
               e[side].body = bytes(text) <= MAX_BODY ? text : { kind: "unsupported", reason: "Body exceeds capture limit", bytes: bytes(text) };
+            } else if (side === "response" && s.buffered && e.response.status && /json/i.test(type)) {
+              const P = require_browser_page();
+              let text;
+              try {
+                const args = { method: item.method, url: item.url, status: e.response.status, limit: MAX_BODY };
+                text = toolJson(await call(s.codeTool, { code: P.code(P.buffered, args) })).text;
+              } catch {
+              }
+              e.response.body = typeof text === "string" && bytes(text) <= MAX_BODY ? text : { kind: "unavailable", reason: "No unique, completed JSON body within the Chromium buffer budget" };
             } else e[side].body = { kind: /image|audio|video|octet-stream|multipart/i.test(type) ? "unsupported" : "unavailable", reason: "Content length unknown, compressed or too large; use a bounded HAR body instead" };
           }
         } catch {
@@ -87088,9 +87473,17 @@ var require_api_client = __commonJS({
       const browser = require_browser_mcp().session({ timeout: timeoutMs || 3e4 }), key = id(), lifecycle = require_state_machine2().create(require_lifecycles().browserLease);
       try {
         const tools = await browser.tools();
-        const native = tools.some((t) => t.name === "browser_network_request"), codeTool = tools.some((t) => t.name === "browser_run_code") ? "browser_run_code" : null;
+        const native = tools.some((t) => t.name === "browser_network_request"), codeTool = tools.find((t) => ["browser_run_code", "browser_run_code_unsafe"].includes(t.name))?.name;
         const detailed = native || !!codeTool;
         if (!native && codeTool) await browser.call(codeTool, { code: captureInstall });
+        let buffered = false;
+        if (native && codeTool) {
+          const P = require_browser_page();
+          try {
+            buffered = !!toolJson(await browser.call(codeTool, { code: P.code(P.enableBuffer, MAX_BODY) })).enabled;
+          } catch {
+          }
+        }
         const target = url || (site ? require_config().siteUrl(link ? `${site}.${link}` : site, params) : null);
         let page;
         if (target) {
@@ -87099,10 +87492,10 @@ var require_api_client = __commonJS({
           page = (await browser.call("browser_navigate", { url: target })).text;
         }
         lifecycle.to("ready");
-        const state = { lifecycle, owner: require_access().owner(), browser, used: Date.now(), detailed, native, codeTool, tools, seen: /* @__PURE__ */ new Set(), site };
+        const state = { lifecycle, owner: require_access().owner(), browser, used: Date.now(), detailed, native, codeTool, buffered, tools, seen: /* @__PURE__ */ new Set(), site, history: [], pages: /* @__PURE__ */ new Map(), rules: [] };
         sessions.set(key, state);
         armSession(key, state);
-        return { session: key, adapter: native ? "native-network" : codeTool ? "fixed-listener" : "network-list", mode: detailed ? "exchanges" : "metadata-only", ...page ? { page } : {}, next: "Inspect the UI with api_browser_action, then call api_browser_capture. This isolated session keeps browser cookies in the browser." };
+        return { session: key, inspector: require_browser_inspector().link({ session: key }), interactive: !!codeTool, adapter: native ? "native-network" : codeTool ? "fixed-listener" : "network-list", mode: detailed ? "exchanges" : "metadata-only", ...page ? { page } : {}, next: "Use api_browser_inspect for fields, services and URLs, api_browser_action to interact, or api_browser_capture for traffic. This isolated session keeps browser cookies in the browser." };
       } catch (e) {
         lifecycle.to("failed");
         lifecycle.to("closing");
@@ -87116,9 +87509,11 @@ var require_api_client = __commonJS({
     }
     async function browserAction({ session, action = "snapshot", args = {}, describe = false } = {}) {
       const s = await sessionGet(session);
-      const allowed = ["snapshot", "navigate", "click", "type", "fill_form", "press_key", "select_option", "hover", "wait_for", "take_screenshot", "navigate_back", "network_requests"];
+      const allowed = ["snapshot", "navigate", "click", "type", "fill_form", "press_key", "select_option", "hover", "wait_for", "take_screenshot", "navigate_back", "network_requests", "point", "insert", "scroll"];
+      const remote = ["point", "insert", "scroll"];
       action = action.replace(/^browser_/, "");
       if (!allowed.includes(action)) throw new Error(`unsupported browser action; choose ${allowed.join(", ")}`);
+      if (remote.includes(action)) return require_browser_inspector().input(s, action, args, describe);
       if (describe) {
         const def = s.tools.find((t) => t.name === `browser_${action}`);
         return { action, available: !!def, inputSchema: def?.inputSchema || { type: "object" }, description: def?.description || "" };
@@ -87127,7 +87522,11 @@ var require_api_client = __commonJS({
         const target = new URL(args.url);
         if (!/^https?:$/.test(target.protocol) || target.username || target.password) throw new Error("browser URL must use http(s) without inline credentials");
       }
-      if (["navigate", "navigate_back"].includes(action)) s.seen.clear();
+      if (action === "navigate") s.seen.clear();
+      if (["navigate", "navigate_back"].includes(action)) {
+        s.history = [];
+        s.documentId = null;
+      }
       return s.browser.call(`browser_${action}`, args, { includeImages: action === "take_screenshot" });
     }
     async function browserCapture({ session, source } = {}) {
@@ -87147,6 +87546,11 @@ var require_api_client = __commonJS({
           if (result2.pending) captureGaps.push({ kind: "pending-responses", count: result2.pending });
         } else entries = R().parseNetwork((await s.browser.call("browser_network_requests", {})).text).map((e) => ({ ...e, metadataOnly: true }));
         const result = importExchanges(entries, { kind: "playwright-mcp", session, site: s.site, note: source });
+        s.history.push(...result.exchanges.map((e) => e.id));
+        if (s.history.length > 100) {
+          s.history = s.history.slice(-100);
+          captureGaps.push({ kind: "inspector-history-limit" });
+        }
         return { ...result, gaps: captureGaps, session, mode: s.detailed ? "exchanges" : "metadata-only" };
       } finally {
         if (s.lifecycle.is("capturing")) s.lifecycle.to("ready");
@@ -87170,7 +87574,7 @@ var require_api_client = __commonJS({
       const client = `${require_results().publicUrl()}/api-client?exchange=${encodeURIComponent(e.id)}&story=${encodeURIComponent(require_access().owner().storyId)}`;
       return { ...e, client, view: require_results().saveView("api-exchange", e, { title: `${e.request.method} ${e.route.path || "API exchange"}`, client }) };
     }
-    module2.exports = { normalize, importExchanges, get, list, prepare, replay, save, browserOpen, browserAction, browserCapture, browserClose, browserRecipe, show, MAX_BODY, DIR, captureInstall, captureRead, nativeList, nativeDetails };
+    module2.exports = { sessionGet, toolJson, normalize, importExchanges, get, list, prepare, replay, save, browserOpen, browserAction, browserCapture, browserClose, browserRecipe, show, MAX_BODY, DIR, captureInstall, captureRead, nativeList, nativeDetails };
   }
 });
 
@@ -88396,13 +88800,17 @@ var require_ui_trace = __commonJS({
       return r.data;
     }
     function publicExchange(e) {
-      return { id: e.id, at: e.at, request: { method: e.request.method, url: e.request.url }, response: { status: e.response.status }, route: e.route, gaps: e.gaps };
+      return { id: e.id, at: e.at, ...e.source?.mock ? { source: { mock: true } } : {}, request: { method: e.request.method, url: e.request.url }, response: { status: e.response.status }, route: e.route, gaps: e.gaps };
     }
     function staticAsset(e) {
       if (arr(e.route?.candidates).length || !["GET", "HEAD"].includes(e.request.method)) return false;
       return /\.(?:css|m?js|map|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|otf|eot|mp4|webm)$/i.test(new URL(e.request.url).pathname) || /^(?:image\/|font\/|text\/css|(?:application|text)\/(?:javascript|ecmascript))/i.test(e.response?.headers?.["content-type"] || "");
     }
-    async function graph({ recipe, env, state = {}, exchanges = [], gaps = [] }, deps = {}) {
+    var observeSql;
+    function installSqlObserver(fn) {
+      observeSql = fn;
+    }
+    async function graph({ recipe, env, state = {}, exchanges = [], gaps = [], responsePointer }, deps = {}) {
       const definition = recipe.definition, nodes = [], edges = [], groups = [], all = /* @__PURE__ */ new Map(), edgeIds = /* @__PURE__ */ new Set(), expanded = /* @__PURE__ */ new Set(), queue = [], catalog = /* @__PURE__ */ new Map();
       gaps = [...gaps];
       const gap = (kind, detail, extra = {}) => {
@@ -88444,7 +88852,8 @@ var require_ui_trace = __commonJS({
       for (const e of exchanges.slice(0, 50)) {
         const id = "request:" + e.id;
         node({ id, kind: "request", name: e.request.method + " " + (e.route?.path || new URL(e.request.url).pathname), exchange: e.id, url: e.request.url, status: e.response.status, route: e.route });
-        edge("ui", id, "HTTP " + (e.response.status || "pending"), "observed", { exchange: e.id, at: e.at }, { kind: "browser-request" });
+        if (e.source?.mock) gap("synthetic-response", "A mock supplied this response. The handler path is hypothetical.", { request: id });
+        edge("ui", id, (e.source?.mock ? "Mock " : "HTTP ") + (e.response.status || "pending"), e.source?.mock ? "declared" : "observed", { exchange: e.id, at: e.at }, { kind: "browser-request" });
         const corrections = manualRoutes(e.request.url, e.request.method).candidates, candidates = corrections.length ? corrections : arr(e.route?.candidates);
         if (corrections.length) gap("declared-route", "Handler attribution was supplied by a reviewed recipe binding", { request: id });
         if (!candidates.length) gap("route-unresolved", "No cached handler matches this observed request", { request: id });
@@ -88605,6 +89014,28 @@ var require_ui_trace = __commonJS({
         }
         for (const entry of map.entries) edge(sid, service + ":" + entry, "retained entry", bound ? "declared" : "static", { analysis: selected.id, selector, ...bound ? { reason: bound.reason || "Recipe-selected handler binding; runtime dispatch is unverified" } : {} }, { kind: "entry-binding" });
         for (const { id, from: from2, to, ...e } of map.edges) edge(service + ":" + from2, service + ":" + to, e.polarity || e.kind, "static", e.evidence, e);
+        const observer = deps.observeSql || observeSql;
+        if (observer && typeof responsePointer === "string" && item.certainty === "static" && item.evidence.kind === "route-pattern") {
+          const exchange = exchanges.find((e) => e.id === item.evidence.exchange);
+          if (exchange?.source?.kind === "playwright-mcp" && !exchange.source.mock && exchange.response.status === 200) {
+            const hit = await observer({ exchange, service, repo, sha, env, responsePointer });
+            if (hit) {
+              const calls = map.nodes.filter((n) => n.kind === "call" && n.file === hit.file && n.repo === repo && n.sha === sha);
+              const sites = calls.filter((n) => n.line === hit.line && n.code === hit.call);
+              const reads = calls.filter((n) => n.code === hit.readCall && n.method === sites[0]?.method);
+              if (sites.length !== 1 || reads.length !== 1) gap("sql-site-unresolved", "No unique Joern calls for statement execution and column read", { service });
+              else {
+                const id = "sql:" + exchange.id, site = service + ":" + sites[0].id, readSite = service + ":" + reads[0].id;
+                const observation = { ...hit, analysis: selected.id, repo, sha, responsePointer, site, readSite, readLine: reads[0].line, exchangeId: exchange.id };
+                node({ id, kind: "sql", name: "Executed SQL \xB7 " + hit.column, summary: hit.table, observation });
+                edge(site, id, "JDBC execution site", "static", { repo, sha, file: hit.file, line: hit.line, analysis: selected.id }, { kind: "sql-site" });
+                edge(id, readSite, "Column read", "static", { file: hit.file, line: reads[0].line, column: hit.column }, { kind: "sql-read" });
+                edge(item.from, id, "Request ID", "observed", { requestId: hit.requestId }, { kind: "sql-correlation" });
+                dbTarget(id, { db: hit.db, table: hit.table, access: "SELECT" }, "static", { statement: hit.statement }, [hit.column]);
+              }
+            } else gap("sql-observation-missing", "No completed statement correlated with the selected field", { service });
+          }
+        }
         for (const n of map.nodes) {
           const from2 = service + ":" + n.id;
           for (const call of arr(p?.effective?.dbCalls).filter((c) => c.file === n.file && c.line === n.line)) dbTarget(from2, { db: call.db, function: call.function || call.name || call.call, access: "function / procedure call" }, "static", { repo, sha, file: n.file, line: n.line });
@@ -88635,11 +89066,13 @@ var require_ui_trace = __commonJS({
       for (const t of definition.transports) if (!edges.some((e) => e.kind === "handler-candidate" && atSource(e.from, t) && e.to === "service:" + t.target_service)) gap("transport-binding-unmatched", "Declared transport binding did not match the exact returned source state", { service: t.service, file: t.file, line: t.line });
       for (const b of arr(definition.databases)) if (!edges.some((e) => e.kind === "database-boundary" && atSource(e.from, b) && all.get(e.to)?.db === b.db && all.get(e.to)?.object === b.object)) gap("database-binding-unmatched", "Declared database binding did not match the exact source state and catalog object", { service: b.service, file: b.file, line: b.line });
       for (const [index, link] of arr(definition.database_links).entries()) if (!matchedDbLinks.has(index)) gap("database-link-unmatched", "Reviewed database link source was not reached or its signature did not match", { object: link.db + ":" + link.object });
-      return { protocol: "dt.ui-trace/v1", id: recipe.id, revision: recipe.revision, title: definition.title, description: definition.description, env, at: (/* @__PURE__ */ new Date()).toISOString(), definition, state, exchanges: exchanges.slice(0, 50).map(publicExchange), nodes, edges, groups, gaps, proof: { runtime: "browser-requests-only", distributedExecution: "unknown", feasibility: "unknown", fieldValues: "unverified", complete: false }, counts: { requests: exchanges.slice(0, 50).length, services: nodes.filter((n) => n.kind === "service").length, states: new Set(groups.flatMap((g) => g.members)).size, tables: nodes.filter((n) => n.kind === "table").length, routines: nodes.filter((n) => ["function", "procedure"].includes(n.kind)).length, fields: nodes.filter((n) => n.kind === "column").length, connections: edges.length, handlerCandidates: dangling } };
+      return { protocol: "dt.ui-trace/v1", id: recipe.id, revision: recipe.revision, title: definition.title, description: definition.description, env, at: (/* @__PURE__ */ new Date()).toISOString(), definition, state, exchanges: exchanges.slice(0, 50).map(publicExchange), nodes, edges, groups, gaps, proof: { runtime: nodes.some((n) => n.kind === "sql" && n.observation) ? "browser-requests-and-correlated-sql" : "browser-requests-only", distributedExecution: "unknown", feasibility: "unknown", fieldValues: "unverified", complete: false }, counts: { requests: exchanges.slice(0, 50).length, services: nodes.filter((n) => n.kind === "service").length, states: new Set(groups.flatMap((g) => g.members)).size, tables: nodes.filter((n) => n.kind === "table").length, routines: nodes.filter((n) => ["function", "procedure"].includes(n.kind)).length, fields: nodes.filter((n) => n.kind === "column").length, connections: edges.length, handlerCandidates: dangling } };
     }
     function present(model) {
       const view = require_results().saveView("ui-trace", model, { title: model.title, env: model.env, story: A.owner().storyId });
       const result = view.split("/").pop(), preview = { id: model.id, revision: model.revision, counts: model.counts, proof: model.proof, gaps: model.gaps.slice(0, 8).map((g) => Object.fromEntries(["kind", "detail", "service", "object", "column"].filter((k) => g[k] !== void 0).map((k) => [k, String(g[k]).slice(0, k === "detail" ? 350 : 120)]))), gapsTotal: model.gaps.length, view, workbench: require_results().publicUrl() + "/ui-trace?result=" + result + "&story=" + encodeURIComponent(A.owner().storyId), next: "Open the UI trace to expand service paths, inspect evidence, edit the replay recipe or run an explicit read-only field query." };
+      const sql = model.nodes.find((n) => n.kind === "sql" && n.observation);
+      if (sql) preview.executedSql = { node: sql.id, ...sql.observation };
       while (preview.gaps.length && Buffer.byteLength(JSON.stringify(preview)) > 7900) preview.gaps.pop();
       preview.previewTruncated = preview.gaps.length < model.gaps.length || model.gaps.some((g) => String(g.detail || "").length > 350);
       return preview;
@@ -88649,13 +89082,22 @@ var require_ui_trace = __commonJS({
       const recipe = get(args.id, args.revision), env = args.env || C.envNames()[0];
       A.checkEnv(env);
       C.getEnv(env);
-      let state = {}, exchanges = [], gaps = [];
+      let state = {}, exchanges = [], gaps = [], responsePointer = args.response_pointer;
       if (args.previous) {
         const old = retained(args.previous);
         if (old.id !== recipe.id) throw error("Previous result belongs to a different recipe");
         state = old.state;
         exchanges = old.exchanges;
         gaps.push({ kind: "retained-browser-state", detail: "Screenshot and HTTP observations are retained from " + old.at + "; code/catalog evidence is collected again" });
+        const sql = old.nodes.find((n) => n.kind === "sql")?.observation;
+        if (sql && observeSql && !args.capture && !args.exchange_ids?.length && exchanges.length === 1 && exchanges[0].id === sql.exchangeId) {
+          try {
+            exchanges = [require_api_client().get(sql.exchangeId)];
+            responsePointer ??= sql.responsePointer;
+          } catch {
+            gaps.push({ kind: "exchange-expired", detail: "Original exchange unavailable for SQL correlation" });
+          }
+        }
       }
       if (args.capture) {
         log("Replaying UI recipe in an isolated browser");
@@ -88665,8 +89107,14 @@ var require_ui_trace = __commonJS({
         gaps = r.gaps;
       }
       if (args.exchange_ids?.length) exchanges = args.exchange_ids.map((id) => require_api_client().get(id));
+      if (args.browser_capture) {
+        if (args.capture || args.previous || !exchanges.length) throw error("Use browser_capture with exchange_ids only");
+        const page = await require_tools().call("api_browser_inspect", { saved: args.browser_capture, details: true, image: true }, { source: "ui-trace" });
+        if (page.url !== recipe.definition.recipe.url || !exchanges.every((e) => page.network.some((n) => n.id === e.id))) throw error("Saved page does not match recipe URL and exchanges");
+        state = { url: page.url, capturedAt: page.at, image: page.image, inspection: page.inspector };
+      }
       log("Joining requests to retained Joern paths and catalog fields");
-      const model = await graph({ recipe, env, state, exchanges, gaps });
+      const model = await graph({ recipe, env, state, exchanges, gaps, responsePointer });
       E.check();
       return present(model);
     }
@@ -88691,7 +89139,7 @@ var require_ui_trace = __commonJS({
       if (!columns) return null;
       return { env, db: node.db, sql: `SELECT ${columns} FROM ${parts.map(quote).join(".")} WHERE FALSE LIMIT 20` };
     }
-    module2.exports = { validate, save, edit, get, list, retained, graph, present, collect, run, queryDraft };
+    module2.exports = { installSqlObserver, validate, save, edit, get, list, retained, graph, present, collect, run, queryDraft };
   }
 });
 
@@ -90236,14 +90684,14 @@ var require_automation_flow = __commonJS({
         }
         return output;
       }
-      async function visit(node, location, scope) {
+      async function visit(node, location2, scope) {
         check();
-        let cp = r.checkpoints[location];
+        let cp = r.checkpoints[location2];
         if (cp?.state === "done") return cp.result;
-        if (cp && ["running", "uncertain", "failed"].includes(cp.state) && ["tool", "model"].includes(node.type)) fail("Resolve uncertain/failed leaf " + location + " before resuming", "DT_FLOW_UNCERTAIN", 409);
+        if (cp && ["running", "uncertain", "failed"].includes(cp.state) && ["tool", "model"].includes(node.type)) fail("Resolve uncertain/failed leaf " + location2 + " before resuming", "DT_FLOW_UNCERTAIN", 409);
         if (!cp) {
           if (Object.keys(r.checkpoints).length >= limit.maxSteps) fail("Flow step budget exceeded", "DT_FLOW_LIMIT");
-          cp = r.checkpoints[location] = bind({ path: location, type: node.type, state: "pending" }, checkpointLifecycle);
+          cp = r.checkpoints[location2] = bind({ path: location2, type: node.type, state: "pending" }, checkpointLifecycle);
         }
         if (node.type === "wait") {
           const ms = integer(fill(node.ms, scope), void 0, 0, limit.maxWaitMs, "wait ms");
@@ -90260,7 +90708,7 @@ var require_automation_flow = __commonJS({
         if (node.type === "loop") {
           let latest = {}, iterations = 0;
           for (let i = 0; i < node.iterations; i++) {
-            latest = await sequence(node.nodes, location + "/" + i, { ...scope, iteration: i, results: { ...scope.results, ...latest } });
+            latest = await sequence(node.nodes, location2 + "/" + i, { ...scope, iteration: i, results: { ...scope.results, ...latest } });
             iterations++;
             if (node.until && JSON.stringify(valueAt({ ...scope, iteration: i, results: { ...scope.results, ...latest } }, node.until.ref)) === JSON.stringify(node.until.equals)) break;
           }
@@ -90275,7 +90723,7 @@ var require_automation_flow = __commonJS({
           async function worker() {
             while (!failure && cursor < node.branches.length) {
               const branch = node.branches[cursor++];
-              const child = E.start({ kind: "flow-branch", title: branch.id }, () => sequence(branch.nodes, location + "/" + branch.id, scope));
+              const child = E.start({ kind: "flow-branch", title: branch.id }, () => sequence(branch.nodes, location2 + "/" + branch.id, scope));
               children.add(child);
               try {
                 outputs[branch.id] = await child.promise;
@@ -90393,13 +90841,13 @@ var require_automation_flow = __commonJS({
         throw error;
       }
     }
-    function resolve2({ run, path: location, action, result: supplied, acknowledge_uncertain = false, reason } = {}) {
+    function resolve2({ run, path: location2, action, result: supplied, acknowledge_uncertain = false, reason } = {}) {
       if (!["complete", "retry", "skip"].includes(action) || typeof reason !== "string" || !reason.trim() || reason.length > 2e3) fail("Resolve needs complete/retry/skip and an audit reason");
       const s = store();
       return s.update("run-" + D.key(run), () => {
         const r = runRecord(run);
         if (isLive(r)) fail("Stop the active run before resolving a leaf", "STATE_CONFLICT", 409);
-        const cp = r.checkpoints[location];
+        const cp = r.checkpoints[location2];
         if (!cp || !["running", "uncertain", "failed"].includes(cp.state) || !["tool", "model"].includes(cp.type)) fail("Choose an unresolved tool/model checkpoint");
         if (!acknowledge_uncertain) fail("Resolution requires acknowledge_uncertain=true; verify the external effect before choosing retry", "DT_FLOW_UNCERTAIN", 409);
         cp.resolutions ||= [];
@@ -90771,7 +91219,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "7848c928f0af5e2a65935ba70643f32b00bcb94c645422dbdbc8e3ea67a14985";
+      if (true) return "996c2ac75c149a94bf7ebee42753c2834cad85395854718a781492647a2b5a09";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -91261,6 +91709,8 @@ var require_handbook_content = __commonJS({
         ], { examples: [example("ui_trace_list", {}, "Find saved UI states", "Task-private recipe identities; no browser, parse or SQL is run."), example("ui_trace_edit", { id: "order-status", expected_revision: "{{revisionKey}}", patch: { title: "Reviewed order path" } }, "Correct an existing diagram definition", "Requires the current recipe revision; does not execute UI or SQL.")] }),
         section("capture", "Observe UI traffic, then reuse it", [
           "browser_sites/site_url discover configured pages. api_browser_open starts an isolated Playwright session and installs capture before navigation; api_browser_action inspects or interacts with it; api_browser_capture drains bounded exchanges. UI actions can mutate the application, so keep their scope intentional. api_browser_close releases the session.",
+          "Open Browser in API explorer or follow the inspector link from api_browser_open. Interact signs in to the same isolated page. Trace fields shows possible JSON paths, services and retained Joern evidence. In code mode use api_browser_inspect with session and q. Pass details=true for direct URLs and traffic. Save capture retains visible data and a PNG for this story. api_browser_screenshot also supports fullPage.",
+          "In Network choose Edit as mock, change the JSON, apply and repeat the action. api_browser_mock replaces exact method and URL rules for future fetch/XHR calls. Check hits. Other traffic is live. Pass rules=[] to clear.",
           "Import HAR/network text with api_exchange_import when appropriate. Network listings can lack bodies/headers and retain metadata-only gaps. Static and observed API routes can have several candidate handlers; inspect ambiguity rather than selecting a convenient one. routes_learn/discover add evidence but do not prove a handler implementation was exercised.",
           "api_request_prepare binds named path/query/header/JSON-body parameters. api_request_replay explicitly executes; api_request_save stores a normal script with parameter names and assertions. Named bearer references apply to explicit explorer replays; saved scripts retain the parameter-based credential contract. Never save cookies or captured credential defaults. Add independent assertions before promoting the request into a collection."
         ], { examples: [example("api_exchange_list", { limit: 10 }, "Reopen captured traffic", "Saved sanitized exchanges in the current story, not another user\u2019s browser session.")] })
@@ -91683,6 +92133,10 @@ var require_tool_profiles = __commonJS({
       "api_browser_open",
       "api_browser_action",
       "api_browser_capture",
+      "api_browser_inspect",
+      "api_browser_screenshot",
+      "api_browser_mock",
+      "api_browser_trace",
       "api_browser_close",
       "api_client_catalog",
       "api_exchange_list",
@@ -97601,8 +98055,8 @@ var require_data_lineage_build = __commonJS({
     var { fileStamp } = require_util2();
     var FORMAT = 2;
     var columnLimit = () => Math.max(128, Math.min(5e4, Number(process.env.DT_DATA_INDEX_COLUMNS_PER_TABLE) || 4096));
-    var location = (file, line) => ({ file: file || null, line: line || 1 });
-    var evidenceSource = (r) => ({ repo: r.repo, indexKey: r.indexKey, revisionKey: r.revisionKey, revision: r.revision, sourceDigest: r.sourceDigest, ...location(r.file, r.line) });
+    var location2 = (file, line) => ({ file: file || null, line: line || 1 });
+    var evidenceSource = (r) => ({ repo: r.repo, indexKey: r.indexKey, revisionKey: r.revisionKey, revision: r.revision, sourceDigest: r.sourceDigest, ...location2(r.file, r.line) });
     var normRoute = (p) => String(p).replace(/\{[^}]*\}|:[\w]+/g, "{}").replace(/\/+$/, "") || "/";
     var testPath = (rel) => /(^|\/)src\/(test|it|integrationTest)\/|(^|\/)tests?\//i.test(rel || "");
     function settings(env) {
@@ -97679,18 +98133,18 @@ var require_data_lineage_build = __commonJS({
         c.impl = [.../* @__PURE__ */ new Set([...c.impl || [], ...(declaration?.impl || []).map(qualify)])];
         const unsupportedAccessors = /@Accessors\s*\(|AccessLevel\.NONE|lombok\.accessors\./.test(syntax.clean);
         const typeHeader = syntax.clean.split("\n").slice(Math.max(0, c.line - 12), c.line).join("\n"), rootMapping = c.annos.includes("RequestMapping") ? [...typeHeader.matchAll(/@RequestMapping\s*\(([^)]*)\)/g)].at(-1) : null, rootArgs = X.annoArgs(rootMapping?.[1] || ""), routePrefixes = (rootArgs.path || rootArgs.value || [""]).filter((v) => typeof v === "string");
-        put(sym({ kind: "class", symbol: c.id, legacy: c.id, name: c.name, role: c.role, annos: c.annos, routePrefixes, lombok: c.lombok, unsupportedAccessors, table: c.table, ext: c.ext, impl: c.impl, ...location(c.file, c.line), test: !!c.test }));
+        put(sym({ kind: "class", symbol: c.id, legacy: c.id, name: c.name, role: c.role, annos: c.annos, routePrefixes, lombok: c.lombok, unsupportedAccessors, table: c.table, ext: c.ext, impl: c.impl, ...location2(c.file, c.line), test: !!c.test }));
         if (unsupportedAccessors) w.gap({ kind: "custom-accessor-configuration", repo: ctx.repo, file: c.file, note: "Generated accessor inference is disabled for custom Accessors/AccessLevel.NONE configuration." });
         for (const m of c.methods) {
           const own = declaration?.methods.find((x) => ID.signature(x) === ID.signature(m));
           if (unsupportedAccessors && own?.implicit) continue;
-          const methodId = put(sym({ symbol: m.symbol || `${c.id}#${ID.signature(m)}`, legacy: `${c.id}#${m.name}`, name: `${c.name}#${m.name}`, classSymbol: c.id, signature: ID.signature(m), params: m.params, ret: m.ret, annos: m.annos, mods: m.mods, abstract: m.abstract, role: c.role, generated: !!own?.implicit, startLine: m.startLine, endLine: m.endLine, ...location(c.file, m.line), test: !!c.test }));
+          const methodId = put(sym({ symbol: m.symbol || `${c.id}#${ID.signature(m)}`, legacy: `${c.id}#${m.name}`, name: `${c.name}#${m.name}`, classSymbol: c.id, signature: ID.signature(m), params: m.params, ret: m.ret, annos: m.annos, mods: m.mods, abstract: m.abstract, role: c.role, generated: !!own?.implicit, startLine: m.startLine, endLine: m.endLine, ...location2(c.file, m.line), test: !!c.test }));
           if (own?.body && !c.test) {
             const body = syntax.text.slice(own.body[0], own.body[1] + 1), shadow = new Set(m.params?.map((p) => p.name));
             const originalBody = syntax.clean.slice(own.body[0], own.body[1] + 1);
             for (const call of body.matchAll(/\b(this|super)\s*\.\s*([\w$]+)\s*\.\s*([\w$]+)\s*\(/g)) {
               const args = X.balanced(originalBody, call.index + call[0].lastIndexOf("(")).inner;
-              w.raw({ type: "receiver-call", from: m.symbol || `${c.id}#${ID.signature(m)}`, owner: call[1] === "super" ? c.ext[0] : c.id, receiver: call[2], method: call[3], relation: "calls", arity: args.trim() ? X.splitTop(args).length : 0, ...ctx, ...location(c.file, syntax.text.slice(0, own.body[0] + call.index).split("\n").length) });
+              w.raw({ type: "receiver-call", from: m.symbol || `${c.id}#${ID.signature(m)}`, owner: call[1] === "super" ? c.ext[0] : c.id, receiver: call[2], method: call[3], relation: "calls", arity: args.trim() ? X.splitTop(args).length : 0, ...ctx, ...location2(c.file, syntax.text.slice(0, own.body[0] + call.index).split("\n").length) });
             }
             for (const call of body.matchAll(/(?<![\w$.])(?:(this|super)\s*\.\s*)?([a-z_$][\w$]*)\s*\(/g)) {
               const name = call[2];
@@ -97698,19 +98152,19 @@ var require_data_lineage_build = __commonJS({
               const args = X.balanced(originalBody, call.index + call[0].lastIndexOf("(")).inner;
               const to = call[1] === "super" ? c.ext[0] : c.id;
               if (!to) continue;
-              w.raw({ type: "edge", from: m.symbol || `${c.id}#${ID.signature(m)}`, to: `${to}#${name}`, relation: "calls", arity: args.trim() ? X.splitTop(args).length : 0, ...ctx, ...location(c.file, syntax.text.slice(0, own.body[0] + call.index).split("\n").length) });
+              w.raw({ type: "edge", from: m.symbol || `${c.id}#${ID.signature(m)}`, to: `${to}#${name}`, relation: "calls", arity: args.trim() ? X.splitTop(args).length : 0, ...ctx, ...location2(c.file, syntax.text.slice(0, own.body[0] + call.index).split("\n").length) });
             }
             for (const field of c.fields) for (const hit of body.matchAll(new RegExp(`\\b(this\\s*\\.\\s*)?${field.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "g"))) {
               if (!hit[1] && shadow.has(field.name)) continue;
               const suffix = body.slice(hit.index + hit[0].length), write = /^\s*(?:=(?!=)|[+*/%-]=|\+\+|--)/.test(suffix);
               if (/^\s*\(/.test(suffix)) continue;
-              w.raw({ type: "field-access", node: methodId, field: `${c.id}.${field.name}`, access: write ? "object-write" : "object-read", ...ctx, ...location(c.file, syntax.text.slice(0, own.body[0] + hit.index).split("\n").length) });
+              w.raw({ type: "field-access", node: methodId, field: `${c.id}.${field.name}`, access: write ? "object-write" : "object-read", ...ctx, ...location2(c.file, syntax.text.slice(0, own.body[0] + hit.index).split("\n").length) });
             }
           }
         }
-        for (const f of c.fields) put(sym({ kind: "field", symbol: `${c.id}.${f.name}`, legacy: `${c.id}.${f.name}`, name: `${c.name}.${f.name}`, field: f.name, type: f.type, resolvedType: f.typeId || qualify(require_codegraph().baseType(f.type)), annos: f.annos, final: f.final, column: f.column, classSymbol: c.id, ...location(c.file, f.line), test: !!c.test }));
+        for (const f of c.fields) put(sym({ kind: "field", symbol: `${c.id}.${f.name}`, legacy: `${c.id}.${f.name}`, name: `${c.name}.${f.name}`, field: f.name, type: f.type, resolvedType: f.typeId || qualify(require_codegraph().baseType(f.type)), annos: f.annos, final: f.final, column: f.column, classSymbol: c.id, ...location2(c.file, f.line), test: !!c.test }));
       }
-      const all = [...nodes.values()], at = (file, line) => all.filter((n) => n.kind === "method" && n.file === file && (n.startLine || n.line) <= line && line <= (n.endLine || n.line)).sort((a, b) => a.endLine - a.line - (b.endLine - b.line))[0] || all.filter((n) => n.kind === "method" && n.file === file && n.line >= line && n.line - line <= 8).sort((a, b) => a.line - b.line)[0] || all.find((n) => n.kind === "class" && n.file === file) || sym({ kind: "file", symbol: `file:${file}`, legacy: `file:${file}`, name: file, ...location(file, line) });
+      const all = [...nodes.values()], at = (file, line) => all.filter((n) => n.kind === "method" && n.file === file && (n.startLine || n.line) <= line && line <= (n.endLine || n.line)).sort((a, b) => a.endLine - a.line - (b.endLine - b.line))[0] || all.filter((n) => n.kind === "method" && n.file === file && n.line >= line && n.line - line <= 8).sort((a, b) => a.line - b.line)[0] || all.find((n) => n.kind === "class" && n.file === file) || sym({ kind: "file", symbol: `file:${file}`, legacy: `file:${file}`, name: file, ...location2(file, line) });
       for (const [from, to, relation, where, arity, types, fromSymbol] of g.preciseEdges || g.edges || []) {
         if (["member", "uses", "injects"].includes(relation)) continue;
         const loc = String(where || "").match(/^(.*):(\d+)$/);
@@ -97719,7 +98173,7 @@ var require_data_lineage_build = __commonJS({
           const field = to.split(".").at(-1), line = parsed(loc?.[1]).clean.split("\n")[Number(loc?.[2]) - 1] || "";
           if (!new RegExp(`\\.\\s*${field}\\b(?!\\s*\\()`).test(line)) continue;
         }
-        w.raw({ type: "edge", from: fromSymbol || from, to, relation, arity, types, ...ctx, ...location(loc?.[1], Number(loc?.[2])) });
+        w.raw({ type: "edge", from: fromSymbol || from, to, relation, arity, types, ...ctx, ...location2(loc?.[1], Number(loc?.[2])) });
       }
       const readFiles = [];
       for (const f of idx.list || []) {
@@ -97746,9 +98200,9 @@ var require_data_lineage_build = __commonJS({
           if (/\b(select|insert|update|delete|merge|execute|call)\b/i.test(lit.value)) {
             if (lit.value.length > 256 * 1024) w.gap({ kind: "sql-fragment-budget", repo: ctx.repo, file: f.path, line: line2, characters: lit.value.length, limit: 256 * 1024 });
             if (lit.dynamic) w.gap({ kind: "mybatis-dynamic-sql", repo: ctx.repo, file: f.path, line: line2, note: "Dynamic branches/includes are candidates, not an executable query expansion." });
-            w.raw({ type: "sql", node: n.id, sql: lit.value.slice(0, 256 * 1024), ...ctx, ...location(f.path, line2), lineMapping: /\.(sql|xml)$/.test(f.path) || clean.startsWith('"""', lit.index) && clean.indexOf('"""', lit.index + 3) + 3 === lit.end ? "source-lines" : "literal-start", mybatis: lit.mybatis, namespace: lit.namespace, mapperMethod: lit.method, dynamic: lit.dynamic });
-          } else if (/\.get(?:String|Int|Long|Object|Date|Timestamp|Boolean|BigDecimal|Double|Float|Short|Bytes)\s*\(\s*$/.test(before) && /^[\w$]+$/.test(lit.value)) w.raw({ type: "rowmapper", node: n.id, column: lit.value, ...ctx, ...location(f.path, line2) });
-          else if (/(?:withProcedureName|withFunctionName)\s*\(\s*$|@(?:Procedure|NamedStoredProcedureQuery)\s*\([^)]*(?:procedureName|procedure|name)\s*=\s*$/.test(before)) w.raw({ type: "dbcall", node: n.id, name: lit.value, ...ctx, ...location(f.path, line2) });
+            w.raw({ type: "sql", node: n.id, sql: lit.value.slice(0, 256 * 1024), ...ctx, ...location2(f.path, line2), lineMapping: /\.(sql|xml)$/.test(f.path) || clean.startsWith('"""', lit.index) && clean.indexOf('"""', lit.index + 3) + 3 === lit.end ? "source-lines" : "literal-start", mybatis: lit.mybatis, namespace: lit.namespace, mapperMethod: lit.method, dynamic: lit.dynamic });
+          } else if (/\.get(?:String|Int|Long|Object|Date|Timestamp|Boolean|BigDecimal|Double|Float|Short|Bytes)\s*\(\s*$/.test(before) && /^[\w$]+$/.test(lit.value)) w.raw({ type: "rowmapper", node: n.id, column: lit.value, ...ctx, ...location2(f.path, line2) });
+          else if (/(?:withProcedureName|withFunctionName)\s*\(\s*$|@(?:Procedure|NamedStoredProcedureQuery)\s*\([^)]*(?:procedureName|procedure|name)\s*=\s*$/.test(before)) w.raw({ type: "dbcall", node: n.id, name: lit.value, ...ctx, ...location2(f.path, line2) });
         }
       }
       const sourceConfig = X.loadConfig(readFiles, { profile: env }), config = sourceConfig.merged;
@@ -97790,7 +98244,7 @@ var require_data_lineage_build = __commonJS({
       }
       for (const c of g.classes || []) if (c.table && nodes.has(c.id)) {
         const persisted = c.annos.includes("Entity");
-        if (persisted) w.raw({ type: "entity", classSymbol: c.id, table: c.table, ...ctx, ...location(c.file, c.line) });
+        if (persisted) w.raw({ type: "entity", classSymbol: c.id, table: c.table, ...ctx, ...location2(c.file, c.line) });
         const overrides = /* @__PURE__ */ new Map(), source = readFiles.find((f) => f.path === c.file)?.text || "";
         for (const m of c.methods || []) {
           const name = m.name.match(/^(get|is)([A-Z][\w$]*)$/);
@@ -97804,14 +98258,14 @@ var require_data_lineage_build = __commonJS({
             w.gap({ kind: "embedded-column-mapping", repo: ctx.repo, file: c.file, line: f.line, note: "Embedded naming/attribute overrides need reviewed mappings." });
             continue;
           }
-          w.raw({ type: persisted ? "column-map" : "inherited-column-map", symbol: `${c.id}.${f.name}`, classSymbol: c.id, table: persisted ? c.table : null, column: overrides.get(f.name) || f.column, ...ctx, ...location(c.file, f.line) });
+          w.raw({ type: persisted ? "column-map" : "inherited-column-map", symbol: `${c.id}.${f.name}`, classSymbol: c.id, table: persisted ? c.table : null, column: overrides.get(f.name) || f.column, ...ctx, ...location2(c.file, f.line) });
         }
       }
       for (const c of g.classes || []) if (c.role === "repository" && nodes.has(c.id)) {
         const source = readFiles.find((f) => f.path === c.file)?.text || "";
         const head = X.stripComments(source).slice(0, Math.min(source.length, 24e3));
         const entity = head.match(/(?:\bextends|:)\s*[\w.]*\w*Repository\s*<\s*([\w$.]+)/)?.[1];
-        if (entity || c.kind === "interface" && c.ext?.some((s) => /Repository$/.test(s))) w.raw({ type: "repository", classSymbol: c.id, entity, ...ctx, ...location(c.file, c.line) });
+        if (entity || c.kind === "interface" && c.ext?.some((s) => /Repository$/.test(s))) w.raw({ type: "repository", classSymbol: c.id, entity, ...ctx, ...location2(c.file, c.line) });
       }
       for (const error of g.errors || []) w.gap({ kind: "source-parse-error", repo: ctx.repo, ...error });
       return { ...w.stats(), ms: Date.now() - started, files: idx.list.length, ...ctx };
@@ -97849,8 +98303,8 @@ var require_data_lineage_build = __commonJS({
       w.node({ id, kind: "service", name: p.service, env, ...ctx });
       w.raw({ type: "context", ...ctx, dbs: (p.db?.datasources || []).map((d) => d.db).filter(Boolean), libs: [] });
       const e = p.effective || {};
-      for (const t of e.tables || []) if (t.table) w.raw({ type: "access-db", node: id, name: t.table, access: ["read", "write", "function"].includes(t.access) ? t.access : "mapping", ...ctx, ...location(t.file, t.line) });
-      for (const c of e.dbCalls || []) if (c.name) w.raw({ type: "dbcall", node: id, name: c.name, ...ctx, ...location(c.file, c.line) });
+      for (const t of e.tables || []) if (t.table) w.raw({ type: "access-db", node: id, name: t.table, access: ["read", "write", "function"].includes(t.access) ? t.access : "mapping", ...ctx, ...location2(t.file, t.line) });
+      for (const c of e.dbCalls || []) if (c.name) w.raw({ type: "dbcall", node: id, name: c.name, ...ctx, ...location2(c.file, c.line) });
       for (const [kind, items] of [["http-ingress", e.endpoints], ["http-egress", e.calls || e.feign], ["kafka-consume", e.consumes || e.kafka?.consumes], ["kafka-produce", e.produces || e.kafka?.produces], ["es", e.es]]) for (const port of items || []) {
         const cluster = (e.ports || []).find((p2) => p2.env === env && p2.boundary?.topic === port.topic)?.boundary?.cluster;
         w.raw({ type: "port", node: id, kind, ...ctx, ...port, ...cluster ? { cluster } : {}, candidate: true, access: "mapping" });
@@ -97895,7 +98349,7 @@ var require_data_lineage_build = __commonJS({
         const targets = data(kind, name, r), candidate = targets.length !== 1;
         if (!targets.length) w.gap({ kind: "unresolved-database-object", name, repo: r.repo, db: r.db, file: r.file, line: r.line });
         if (candidate && targets.length) w.gap({ kind: "ambiguous-database-object", name, repo: r.repo, candidates: targets.map((n) => n.id) });
-        for (const t of targets) w.edge({ src, dst: t.id, relation: extra.relation || "access", access, proof: extra.proof || "sql", ...location(r.file, r.line), repo: r.repo, revision: r.revision, evidenceSource: evidenceSource(r), source: r.source || "code", candidate, ...extra });
+        for (const t of targets) w.edge({ src, dst: t.id, relation: extra.relation || "access", access, proof: extra.proof || "sql", ...location2(r.file, r.line), repo: r.repo, revision: r.revision, evidenceSource: evidenceSource(r), source: r.source || "code", candidate, ...extra });
         return targets;
       };
       function inherits(c, base, seen = /* @__PURE__ */ new Set()) {
@@ -97976,7 +98430,7 @@ var require_data_lineage_build = __commonJS({
         const match = n.legacy?.match(/#(get|set|is)([A-Z][\w$]*)$/);
         if (!match || !n.generated) return;
         const field = match[2][0].toLowerCase() + match[2].slice(1);
-        for (const f of candidates(`${n.classSymbol}.${field}`, n.indexKey, "field")) w.edge({ src: n.id, dst: f.id, relation: match[1] === "set" ? "object-write" : "object-read", access: match[1] === "set" ? "object-write" : "object-read", proof: n.generated ? "generated-accessor" : "accessor", repo: r.repo || n.repo, evidenceSource: evidenceSource(r), ...location(r.file, r.line), persistenceVerified: false });
+        for (const f of candidates(`${n.classSymbol}.${field}`, n.indexKey, "field")) w.edge({ src: n.id, dst: f.id, relation: match[1] === "set" ? "object-write" : "object-read", access: match[1] === "set" ? "object-write" : "object-read", proof: n.generated ? "generated-accessor" : "accessor", repo: r.repo || n.repo, evidenceSource: evidenceSource(r), ...location2(r.file, r.line), persistenceVerified: false });
       };
       const operation = (n, r) => {
         if (n.kind !== "method" || !n.classSymbol) return;
@@ -97987,17 +98441,17 @@ var require_data_lineage_build = __commonJS({
         if (!access) return;
         if (n.annos?.some((a) => ["Query", "Procedure", "Modifying"].includes(a))) return;
         for (const t of entity.tables) {
-          w.edge({ src: n.id, dst: t.id, relation: "repository-operation", access, proof: "orm-operation", candidate: true, repo: r.repo || n.repo, evidenceSource: evidenceSource(r), ...location(r.file, r.line), note: "Generated persistence operation; exact selected/dirty columns require runtime verification." });
+          w.edge({ src: n.id, dst: t.id, relation: "repository-operation", access, proof: "orm-operation", candidate: true, repo: r.repo || n.repo, evidenceSource: evidenceSource(r), ...location2(r.file, r.line), note: "Generated persistence operation; exact selected/dirty columns require runtime verification." });
           for (const row of db.prepare("SELECT n.payload FROM nodes n JOIN active_segments a ON a.id=n.segment WHERE n.kind='column' AND n.parent=?").iterate(t.id)) {
             const column = JSON.parse(row.payload);
-            w.edge({ src: n.id, dst: column.id, relation: "repository-operation", access, proof: "orm-operation", candidate: true, repo: r.repo || n.repo, evidenceSource: evidenceSource(r), ...location(r.file, r.line), note: "Entity columns are candidates; projections, dirty checking, converters and callbacks are not evaluated." });
+            w.edge({ src: n.id, dst: column.id, relation: "repository-operation", access, proof: "orm-operation", candidate: true, repo: r.repo || n.repo, evidenceSource: evidenceSource(r), ...location2(r.file, r.line), note: "Entity columns are candidates; projections, dirty checking, converters and callbacks are not evaluated." });
           }
           const criteria = name.split("By")[1]?.split("OrderBy")[0];
           if (criteria) for (const property of criteria.split(/And|Or/).map((p) => p.replace(/(?:IsNotNull|IsNull|NotNull|Null|GreaterThanEqual|LessThanEqual|GreaterThan|LessThan|Between|StartingWith|EndingWith|Containing|IgnoreCase|Equals|Like|NotIn|In|True|False|Not|Is)$/, ""))) {
             const field = property[0]?.toLowerCase() + property.slice(1), fs4 = candidates(`${entity.entity.symbol}.${field}`, entity.entity.indexKey, "field");
             for (const f of fs4) for (const row of db.prepare("SELECT e.payload FROM edges e JOIN active_segments a ON a.id=e.segment WHERE e.src=? AND e.relation='maps-column'").iterate(f.id)) {
               const mapping = JSON.parse(row.payload);
-              w.edge({ src: n.id, dst: mapping.dst, relation: "derived-query-predicate", access: "predicate", proof: "derived-property", candidate: true, repo: r.repo || n.repo, evidenceSource: evidenceSource(r), ...location(r.file, r.line), note: "Spring Data property-name derivation; custom implementations and query lookup configuration require verification." });
+              w.edge({ src: n.id, dst: mapping.dst, relation: "derived-query-predicate", access: "predicate", proof: "derived-property", candidate: true, repo: r.repo || n.repo, evidenceSource: evidenceSource(r), ...location2(r.file, r.line), note: "Spring Data property-name derivation; custom implementations and query lookup configuration require verification." });
             }
           }
         }
@@ -98039,18 +98493,18 @@ var require_data_lineage_build = __commonJS({
           r.type = "edge";
           r.to = fields[0].resolvedType.replace(/^ext:/, "") + "#" + r.method;
         }
-        if (r.type === "field-access") for (const f of candidates(r.field, r.indexKey, "field")) w.edge({ src: r.node, dst: f.id, relation: r.access, access: r.access, proof: "source-field", repo: r.repo, evidenceSource: evidenceSource(r), ...location(r.file, r.line), persistenceVerified: false });
+        if (r.type === "field-access") for (const f of candidates(r.field, r.indexKey, "field")) w.edge({ src: r.node, dst: f.id, relation: r.access, access: r.access, proof: "source-field", repo: r.repo, evidenceSource: evidenceSource(r), ...location2(r.file, r.line), persistenceVerified: false });
         else if (r.type === "edge") {
           if (/^(endpoint|topic|es|table|column|pgfn):/.test(r.from) || /^(endpoint|topic|es|table|column|pgfn):/.test(r.to)) continue;
           if (["entity", "column", "repository"].includes(r.relation)) continue;
           const from = method(r.from, r), to = method(r.to.replace(/^ext:/, ""), r, r.arity, r.types);
           if (!from.length || !to.length) {
-            if (r.relation === "calls" && !/^(java\.|javax\.|jakarta\.|org\.springframework\.|org\.apache\.kafka\.|org\.elasticsearch\.)/.test(r.to.replace(/^ext:/, ""))) w.gap({ kind: "unresolved-call", repo: r.repo, from: r.from, to: r.to, ...location(r.file, r.line) });
+            if (r.relation === "calls" && !/^(java\.|javax\.|jakarta\.|org\.springframework\.|org\.apache\.kafka\.|org\.elasticsearch\.)/.test(r.to.replace(/^ext:/, ""))) w.gap({ kind: "unresolved-call", repo: r.repo, from: r.from, to: r.to, ...location2(r.file, r.line) });
             continue;
           }
           for (const a of from) for (const b of to) {
             const object = ["reads", "writes"].includes(r.relation);
-            w.edge({ src: a.id, dst: b.id, relation: object ? r.relation === "writes" ? "object-write" : "object-read" : r.relation, access: object ? r.relation === "writes" ? "object-write" : "object-read" : void 0, proof: "source", candidate: from.length > 1 || to.length > 1, ...location(r.file, r.line), repo: r.repo, revision: r.revision, evidenceSource: evidenceSource(r), persistenceVerified: object ? false : void 0 });
+            w.edge({ src: a.id, dst: b.id, relation: object ? r.relation === "writes" ? "object-write" : "object-read" : r.relation, access: object ? r.relation === "writes" ? "object-write" : "object-read" : void 0, proof: "source", candidate: from.length > 1 || to.length > 1, ...location2(r.file, r.line), repo: r.repo, revision: r.revision, evidenceSource: evidenceSource(r), persistenceVerified: object ? false : void 0 });
             accessor(b, r);
             operation(b, r);
           }
@@ -98082,7 +98536,7 @@ var require_data_lineage_build = __commonJS({
         } else if (r.type === "rowmapper") {
           const dbs = contexts.get(r.indexKey)?.dbs || [];
           const columns = db.prepare("SELECT n.payload FROM nodes n JOIN active_segments a ON a.id=n.segment WHERE n.kind='column' AND n.leaf=? LIMIT 101").all(ID.norm(r.column)).map((row2) => JSON.parse(row2.payload)).filter((n) => !dbs.length || dbs.includes(n.db) || dbs.includes(input.cats.find((c) => c.db === n.db)?.database));
-          for (const c of columns.slice(0, 100)) w.edge({ src: r.node, dst: c.id, relation: "resultset-label", access: "object-read", proof: "row-mapper-label", candidate: true, repo: r.repo, evidenceSource: evidenceSource(r), ...location(r.file, r.line), note: "ResultSet column label; relation/projection/alias binding must be verified against the supplying query." });
+          for (const c of columns.slice(0, 100)) w.edge({ src: r.node, dst: c.id, relation: "resultset-label", access: "object-read", proof: "row-mapper-label", candidate: true, repo: r.repo, evidenceSource: evidenceSource(r), ...location2(r.file, r.line), note: "ResultSet column label; relation/projection/alias binding must be verified against the supplying query." });
           if (columns.length > 100) w.gap({ kind: "resultset-label-budget", column: r.column, repo: r.repo });
         } else if (r.type === "access-db") emitData(r.node, r.access === "function" ? "pgfn" : "table", r.name, r.access === "function" ? "call" : r.access, r, { proof: "passport", candidate: true, note: "Service-level passport finding; method-specific reachability requires indexed source." });
         else if (r.type === "dbcall") emitData(r.node, "pgfn", r.name, "call", r, { relation: "calls-function" });
@@ -98101,7 +98555,7 @@ var require_data_lineage_build = __commonJS({
         for (const parentName of [...c.ext || [], ...c.impl || []]) for (const parent of candidates(parentName, c.indexKey, "class")) for (const base of methods(parent)) {
           if (base.mods?.some((m) => ["static", "private", "final"].includes(m))) continue;
           const erased = (t) => String(t).replace(/<.*>/, "").split(".").at(-1);
-          for (const override of own.filter((m) => m.legacy.split("#")[1] === base.legacy.split("#")[1] && m.params?.length === base.params?.length && base.params.every((p, i) => /^[A-Z]$/.test(p.type) || erased(p.type) === erased(m.params[i].type)))) w.edge({ src: base.id, dst: override.id, relation: "dispatch", proof: "source-override", candidate: true, receiver: c.symbol, service: c.service, repo: c.repo, ...location(c.file, override.line), condition: `The concrete receiver must select ${c.symbol}; generic/bean dispatch requires verification.` });
+          for (const override of own.filter((m) => m.legacy.split("#")[1] === base.legacy.split("#")[1] && m.params?.length === base.params?.length && base.params.every((p, i) => /^[A-Z]$/.test(p.type) || erased(p.type) === erased(m.params[i].type)))) w.edge({ src: base.id, dst: override.id, relation: "dispatch", proof: "source-override", candidate: true, receiver: c.symbol, service: c.service, repo: c.repo, ...location2(c.file, override.line), condition: `The concrete receiver must select ${c.symbol}; generic/bean dispatch requires verification.` });
         }
       }
       const httpNodes = /* @__PURE__ */ new Map();
@@ -98117,10 +98571,10 @@ var require_data_lineage_build = __commonJS({
           if (target && !/^[?$]/.test(target) && !p.inheritedOnly) {
             const id = `http:${encodeURIComponent(input.env)}:${encodeURIComponent(target)}:${p.method}:${normRoute(p.path)}`;
             if (p.kind === "http-ingress" || !httpNodes.has(id)) {
-              w.node({ id, kind: "endpoint", name: `${p.method} ${p.path}`, service: target, env: input.env, route: p.path, method: p.method, repo: p.repo, revision: p.revision, revisionKey: p.revisionKey, sourceDigest: p.sourceDigest, sha: p.sha, ...location(p.file, p.line) });
+              w.node({ id, kind: "endpoint", name: `${p.method} ${p.path}`, service: target, env: input.env, route: p.path, method: p.method, repo: p.repo, revision: p.revision, revisionKey: p.revisionKey, sourceDigest: p.sourceDigest, sha: p.sha, ...location2(p.file, p.line) });
               httpNodes.set(id, p.kind);
             }
-            w.edge({ src: p.kind === "http-ingress" ? id : p.node, dst: p.kind === "http-ingress" ? p.node : id, relation: p.kind, proof: p.source === "passport" ? "passport-route" : "source-route", candidate: !!p.candidate, ...location(p.file, p.line), repo: p.repo });
+            w.edge({ src: p.kind === "http-ingress" ? id : p.node, dst: p.kind === "http-ingress" ? p.node : id, relation: p.kind, proof: p.source === "passport" ? "passport-route" : "source-route", candidate: !!p.candidate, ...location2(p.file, p.line), repo: p.repo });
           } else if (service && !p.inheritedOnly) w.gap({ kind: "http-service-unknown", repo: p.repo, file: p.file, line: p.line });
           if (p.kind === "http-ingress" && (!service || p.inheritedOnly)) {
             const methodNode = node(p.node), className = methodNode?.classSymbol;
@@ -98129,9 +98583,9 @@ var require_data_lineage_build = __commonJS({
               if (!c.service || !c.annos?.some((a) => ["RestController", "Controller"].includes(a)) || !inherits(c, className)) continue;
               const route = c.routePrefixes?.some(Boolean) ? ("/" + c.routePrefixes[0] + "/" + (p.methodPath || p.path)).replace(/\/+/g, "/") : p.path;
               const inherited = `http:${encodeURIComponent(input.env)}:${encodeURIComponent(c.service)}:${p.method}:${normRoute(route)}`;
-              w.node({ id: inherited, kind: "endpoint", name: `${p.method} ${route}`, service: c.service, env: input.env, repo: p.repo, revision: p.revision, revisionKey: p.revisionKey, sourceDigest: p.sourceDigest, sha: p.sha, inheritedFrom: p.repo, registration: { repo: c.repo, file: c.file, line: c.line, revision: c.revision, revisionKey: c.revisionKey }, ...location(p.file, p.line) });
+              w.node({ id: inherited, kind: "endpoint", name: `${p.method} ${route}`, service: c.service, env: input.env, repo: p.repo, revision: p.revision, revisionKey: p.revisionKey, sourceDigest: p.sourceDigest, sha: p.sha, inheritedFrom: p.repo, registration: { repo: c.repo, file: c.file, line: c.line, revision: c.revision, revisionKey: c.revisionKey }, ...location2(p.file, p.line) });
               httpNodes.set(inherited, "http-ingress");
-              w.edge({ src: inherited, dst: p.node, relation: "inherited-http-ingress", proof: "source-inheritance", candidate: true, note: "Spring registration/bean selection requires runtime verification.", repo: c.repo, ...location(p.file, p.line) });
+              w.edge({ src: inherited, dst: p.node, relation: "inherited-http-ingress", proof: "source-inheritance", candidate: true, note: "Spring registration/bean selection requires runtime verification.", repo: c.repo, ...location2(p.file, p.line) });
             }
           }
         } else if (p.kind.startsWith("kafka")) {
@@ -98141,12 +98595,12 @@ var require_data_lineage_build = __commonJS({
           }
           const cluster = p.cluster || `unknown@${p.indexKey}`, id = `topic:${encodeURIComponent(input.env)}:${encodeURIComponent(cluster)}:${encodeURIComponent(p.topic)}`;
           w.node({ id, kind: "topic", name: p.topic, topic: p.topic, cluster: p.cluster || null, env: input.env });
-          w.edge({ src: p.kind === "kafka-consume" ? id : p.node, dst: p.kind === "kafka-consume" ? p.node : id, relation: p.kind, access: p.kind === "kafka-consume" ? "read" : "write", proof: "source-topic", candidate: !p.cluster || p.profiled, repo: p.repo, ...location(p.file, p.line), note: "Topic routing does not prove payload field equivalence, runtime profile activation or delivery." });
+          w.edge({ src: p.kind === "kafka-consume" ? id : p.node, dst: p.kind === "kafka-consume" ? p.node : id, relation: p.kind, access: p.kind === "kafka-consume" ? "read" : "write", proof: "source-topic", candidate: !p.cluster || p.profiled, repo: p.repo, ...location2(p.file, p.line), note: "Topic routing does not prove payload field equivalence, runtime profile activation or delivery." });
           if (!p.cluster) w.gap({ kind: "kafka-cluster-unknown", repo: p.repo, topic: p.topic, note: "Unknown clusters are kept separate; add a reviewed link to cross them." });
         } else if (p.kind === "es" && p.index && !/^[?(]|\$\{|#\{/.test(p.index)) {
           const id = `es:${encodeURIComponent(input.env)}:${encodeURIComponent(p.cluster || "unknown@" + p.indexKey)}:${encodeURIComponent(p.index)}`;
           w.node({ id, kind: "es", name: p.index, index: p.index, cluster: p.cluster || null, env: input.env });
-          w.edge({ src: p.node, dst: id, relation: "elasticsearch", access: p.access, proof: "source-index", candidate: p.access === "mapping" || !p.cluster, repo: p.repo, ...location(p.file, p.line), note: "Index access; document/field mappings and delivery need verification." });
+          w.edge({ src: p.node, dst: id, relation: "elasticsearch", access: p.access, proof: "source-index", candidate: p.access === "mapping" || !p.cluster, repo: p.repo, ...location2(p.file, p.line), note: "Index access; document/field mappings and delivery need verification." });
           if (!p.cluster) w.gap({ kind: "elasticsearch-cluster-unknown", repo: p.repo, index: p.index, note: "Unknown ES clusters are scoped to the source repository." });
         }
       }
@@ -99930,7 +100384,7 @@ var require_workflow_guides = __commonJS({
         {
           id: "ui-api-collection",
           title: "Turn UI traffic into a reusable API check",
-          terms: "browser playwright ui network request response api routes discover client json pretty scripts collections reuse save",
+          terms: "browser playwright ui network request response api routes discover client json pretty scripts collections reuse save screenshot fields direct urls intercept mock",
           required: [
             "reviewed site URL",
             "interaction scope",
@@ -99943,14 +100397,18 @@ var require_workflow_guides = __commonJS({
               tools: [
                 "api_browser_open",
                 "api_browser_action",
+                "api_browser_inspect",
+                "api_browser_screenshot",
                 "api_browser_capture",
                 "routes_discover"
               ]
             },
             {
               id: "inspect",
-              goal: "Inspect attributed routes and request/response JSON in the interactive client",
+              goal: "Inspect candidate field sources and JSON. Trace a selected exchange or preview a mock when requested.",
               tools: [
+                "api_browser_trace",
+                "api_browser_mock",
                 "api_exchange_get",
                 "api_request_prepare",
                 "api_routes"
@@ -99969,6 +100427,7 @@ var require_workflow_guides = __commonJS({
             }
           ],
           boundaries: [
+            "Value matches are candidates. Mock responses are synthetic and unmatched traffic stays live.",
             "Captured credentials remain placeholders. Replaying a mutation requires the user's intended action scope."
           ]
         },
@@ -100792,14 +101251,14 @@ var require_collections = __commonJS({
       const selected = scopes.filter((s) => selectedScopes.has(s.id));
       return { version: 1, collection, seed: String(seed), cases, skipped, scopes: selected, definitions, hash: digest({ cases, scopes: selected, definitions }), counts: { cases: cases.length, scripts: new Set(cases.map((c) => c.script)).size, scopes: selected.length, skipped: skipped.length }, next: "collection_validate before collection_run" };
     }
-    function templateErrors(value, known, location, errors) {
-      if (Array.isArray(value)) return value.forEach((v, i) => templateErrors(v, known, `${location}[${i}]`, errors));
-      if (value && typeof value === "object") return Object.entries(value).forEach(([k, v]) => templateErrors(v, known, `${location}.${k}`, errors));
+    function templateErrors(value, known, location2, errors) {
+      if (Array.isArray(value)) return value.forEach((v, i) => templateErrors(v, known, `${location2}[${i}]`, errors));
+      if (value && typeof value === "object") return Object.entries(value).forEach(([k, v]) => templateErrors(v, known, `${location2}.${k}`, errors));
       if (typeof value !== "string") return;
       for (const m of value.matchAll(/\{\{([^}]+)\}\}/g)) {
         const expr = m[1].trim(), root = expr.split(".")[0];
         if (/^(uuid|now|timestamp|date(?::.*)?|rand:\d+|hex:\d+|link:.*)$/.test(expr)) continue;
-        if (!known.has(root)) errors.push({ location, kind: "template", expression: expr, error: `variable ${root} is not declared before use; declare hook-produced vars explicitly` });
+        if (!known.has(root)) errors.push({ location: location2, kind: "template", expression: expr, error: `variable ${root} is not declared before use; declare hook-produced vars explicitly` });
       }
     }
     async function validate(collectionOrPlan, options = {}, { schemas } = {}) {
@@ -101391,7 +101850,7 @@ var require_tools_scenario_runtime = __commonJS({
           return { ...result, viewError: e.message };
         }
       }
-      const location = { workspace: str("Writable workspace id"), package: str("Repository-relative path to scenario.json"), view: { ...bool("Include an interactive result view; default true"), default: true } };
+      const location2 = { workspace: str("Writable workspace id"), package: str("Repository-relative path to scenario.json"), view: { ...bool("Include an interactive result view; default true"), default: true } };
       async function background(kind, a, fn) {
         const Jobs = require_jobs();
         let job = a.job ? Jobs.find(a.job) : null;
@@ -101437,7 +101896,7 @@ var require_tools_scenario_runtime = __commonJS({
         {
           name: "scenario_package",
           description: "Package a complete passport scenario: captured reads, bound action inputs, independent expectations, optional PG/Kafka fixture files, and a reviewed runtime profile. Writes portable versioned test resources and returns their path/hash. Full data stays in the default visualization; include_artifact=true returns it for transfer. No application execution.",
-          input: { workspace: location.workspace, name: str("Scenario name"), inventory: obj("scenario_inventory result"), state: obj("Complete scenario_state_capture result"), actions: obj("scenario_actions result"), expectations: obj("scenario_expectations result"), fixture_path: str("Optional exported related-data fixture directory"), profile: str("Repository-relative reviewed runtime profile JSON"), directory: str("Optional resource directory"), overwrite: bool("Replace existing package"), include_artifact: { ...bool("Return full portable data in tool output; default false to keep model context small"), default: false }, view: location.view },
+          input: { workspace: location2.workspace, name: str("Scenario name"), inventory: obj("scenario_inventory result"), state: obj("Complete scenario_state_capture result"), actions: obj("scenario_actions result"), expectations: obj("scenario_expectations result"), fixture_path: str("Optional exported related-data fixture directory"), profile: str("Repository-relative reviewed runtime profile JSON"), directory: str("Optional resource directory"), overwrite: bool("Replace existing package"), include_artifact: { ...bool("Return full portable data in tool output; default false to keep model context small"), default: false }, view: location2.view },
           required: ["workspace", "inventory", "state", "actions", "expectations"],
           run: (a) => {
             const artifact = P().create({ ...a, fixturePath: a.fixture_path }), saved = P().importPackage(a.workspace, artifact, a), result = { ...saved, summary: P().verify(artifact), ...a.include_artifact ? { artifact } : {} };
@@ -101447,67 +101906,67 @@ var require_tools_scenario_runtime = __commonJS({
         {
           name: "scenario_import",
           description: "Verify and write a portable scenario into [module/]src/test/resources/dt-scenarios/<name>. Import writes data and hashed resources; it never installs or runs commands. The referenced runtime profile must already exist in the reviewed workspace.",
-          input: { workspace: location.workspace, artifact: obj("Versioned portable scenario artifact"), directory: str("Optional repository-relative resource directory"), overwrite: bool("Replace existing scenario resources"), view: location.view },
+          input: { workspace: location2.workspace, artifact: obj("Versioned portable scenario artifact"), directory: str("Optional repository-relative resource directory"), overwrite: bool("Replace existing scenario resources"), view: location2.view },
           required: ["workspace", "artifact"],
           run: (a) => shown(P().importPackage(a.workspace, a.artifact, a), "Imported scenario", a.view)
         },
         {
           name: "scenario_verify",
           description: "Independently verify a scenario package version, content hashes, complete state/action/expectation bindings, resource hashes and proof level. No execution or network access.",
-          input: { ...location, artifact: obj("Or inline portable artifact") },
+          input: { ...location2, artifact: obj("Or inline portable artifact") },
           run: (a) => shown(P().verify(source(a)), "Scenario integrity", a.view)
         },
         {
           name: "scenario_diff",
           description: "Explain semantic changes between two verified portable scenarios: reads, inputs, expected effects, runtime profile and resource fingerprints. Expectations remain independent of observed output.",
-          input: { before: obj("Previous portable artifact"), after: obj("Current portable artifact"), view: location.view },
+          input: { before: obj("Previous portable artifact"), after: obj("Current portable artifact"), view: location2.view },
           required: ["before", "after"],
           run: (a) => shown(P().diff(a.before, a.after), "Scenario changes", a.view)
         },
         {
           name: "scenario_explain",
           description: "Show how every captured dependency connects to scenario actions and independently bound effects, including provenance, proof boundaries and the next execution stages.",
-          input: { ...location, artifact: obj("Or inline portable artifact") },
+          input: { ...location2, artifact: obj("Or inline portable artifact") },
           run: (a) => shown(P().explain(source(a)), "Scenario contract", a.view)
         },
         {
           name: "scenario_preflight",
           description: "Check a scenario against its reviewed runtime profile before starting anything. Node containers support HTTP/config/files with network disabled; other dependencies require explicit project test adapters. Unsupported brokers, codecs or observers are blocking gaps.",
-          input: location,
+          input: location2,
           required: ["workspace", "package"],
           run: async (a) => shown(await R().probe(a.workspace, a.package), "Scenario preflight", a.view)
         },
         {
           name: "scenario_start",
           description: "Start the unchanged Node service in a private Docker network-none container, arrange exact HTTP fixtures/config/files, wait for readiness and return a leased session. No host ports, sockets, environment credentials or live HTTP fallback. Poll with job if still running. Use scenario_stop when finished.",
-          input: { ...location, job: str("Poll a scenario_start job; workspace/package may be omitted"), ttl_ms: { type: "integer", default: 3e5, minimum: 1e3, maximum: 36e5 } },
+          input: { ...location2, job: str("Poll a scenario_start job; workspace/package may be omitted"), ttl_ms: { type: "integer", default: 3e5, minimum: 1e3, maximum: 36e5 } },
           run: (a) => background("scenario-start", a, () => R().start(a.workspace, a.package, { ttlMs: a.ttl_ms }))
         },
         {
           name: "scenario_act",
           description: "Invoke one bound HTTP action on an isolated scenario session and record its actual response. Inputs come from the verified package; each action runs once per clean session.",
-          input: { session: str("scenario_start session id"), action: str("Bound action id"), view: location.view },
+          input: { session: str("scenario_start session id"), action: str("Bound action id"), view: location2.view },
           required: ["session", "action"],
           run: async (a) => shown(await R().act(a.session, a.action), "Scenario action", a.view)
         },
         {
           name: "scenario_observe",
           description: "Independently collect real response, HTTP calls and file effects from a scenario session, polling until the deadline and then checking an explicit quiet window. Unexpected HTTP calls/files fail. Captured evidence and assertion results are retained for separate inspection.",
-          input: { session: str("Scenario session id"), deadline_ms: { type: "integer", minimum: 0, maximum: 3e4 }, quiet_ms: { type: "integer", minimum: 0, maximum: 1e4 }, view: location.view },
+          input: { session: str("Scenario session id"), deadline_ms: { type: "integer", minimum: 0, maximum: 3e4 }, quiet_ms: { type: "integer", minimum: 0, maximum: 1e4 }, view: location2.view },
           required: ["session"],
           run: async (a) => shown(await R().observe(a.session, { deadlineMs: a.deadline_ms, quietMs: a.quiet_ms }), "Observed scenario effects", a.view)
         },
         {
           name: "scenario_assert",
           description: "Recheck independently collected scenario observations against the package expectations. Does not accept model-supplied observations or alter expected values. Keeps process proof distinct from build/test proof.",
-          input: { session: str("Observed scenario session id"), view: location.view },
+          input: { session: str("Observed scenario session id"), view: location2.view },
           required: ["session"],
           run: (a) => shown(R().check(a.session), "Scenario assertions", a.view)
         },
         {
           name: "scenario_inspect",
           description: "List retained scenario sessions, including leases and cleanup failures. With session, inspect actual actions, result, timeline, logs, phase timings and proof boundaries. Expired failures remain inspectable without recapturing live state.",
-          input: { session: str("Optional scenario session id; omit to list retained sessions"), view: location.view },
+          input: { session: str("Optional scenario session id; omit to list retained sessions"), view: location2.view },
           run: async (a) => shown(await R().inspect(a.session), "Scenario evidence", a.view)
         },
         {
@@ -101521,7 +101980,7 @@ var require_tools_scenario_runtime = __commonJS({
         {
           name: "scenario_run",
           description: "Workspace alone runs automatic JVM regression checks against Git HEAD with temporary test sources. Supply package for a verified scenario. The node-container adapter arranges isolated reads, starts the actual service, invokes actions, independently observes effects and always stops. The test-run adapter runs reviewed real project tests with verified multi-DB fixtures and checks the independent observation report. Poll with job if still running; proof levels and unsupported boundaries remain explicit.",
-          input: { ...location, joern: bool("Require Java semantic indexing in automatic mode"), job: str("Poll a scenario_run job; workspace/package may be omitted"), deadline_ms: { type: "integer", minimum: 0, maximum: 3e4 }, quiet_ms: { type: "integer", minimum: 0, maximum: 1e4 } },
+          input: { ...location2, joern: bool("Require Java semantic indexing in automatic mode"), job: str("Poll a scenario_run job; workspace/package may be omitted"), deadline_ms: { type: "integer", minimum: 0, maximum: 3e4 }, quiet_ms: { type: "integer", minimum: 0, maximum: 1e4 } },
           run: (a) => background("scenario-run", a, () => !a.package ? automatic(a) : R().run(a.workspace, a.package, { deadlineMs: a.deadline_ms, quietMs: a.quiet_ms }))
         }
       ].map((t) => ({ ...t, group: "code" }));
@@ -101543,7 +102002,7 @@ var require_tools_api_client = __commonJS({
         { name: "api_auth_profiles", logArgs: [], group: "api", description: "List named bearer profiles and matching URL scopes without exposing token values. Selection is optional; references resolve on the server only when explicitly sending a request.", input: { url: str("Request URL to match configured scopes") }, run: (a) => require_api_auth().list(a) },
         { name: "api_exchange_import", logArgs: [], group: "api", description: "Import a HAR, structured request/response exchanges, or browser_network_requests text. Stores bounded sanitized v1 exchanges, removes cookies/credentials, and learns API routes with passport handler candidates. Network text has metadata-only gaps; no requests are replayed. Returns an interactive exchange view by default.", input: { data: { description: "HAR log.entries, exchange object/list, or network text; max 4 MiB and 100 entries" }, source: str("Provenance note, without credentials") }, required: ["data"], run: (a) => {
           const r = C().importExchanges(a.data, { kind: "agent-import", note: a.source });
-          return { ...r, exchanges: r.exchanges.map((e) => ({ id: e.id, method: e.request.method, url: e.request.url, status: e.response.status, route: e.route, gaps: e.gaps })), ...r.count ? (() => {
+          return { ...r, exchanges: r.exchanges.map((e) => ({ id: e.id, ...e.source.mock ? { mock: true } : {}, method: e.request.method, url: e.request.url, status: e.response.status, route: e.route, gaps: e.gaps })), ...r.count ? (() => {
             const shown = decorated(r.exchanges[0]);
             return { view: shown.view, client: shown.client };
           })() : {} };
@@ -101560,11 +102019,11 @@ var require_tools_api_client = __commonJS({
           }
         } },
         { name: "api_request_save", logArgs: ["id", "exchange"], group: "api", description: "Save a prepared/captured request as a reusable normal script in collection/name. Preserves route/source provenance, typed params, assertions, captures and supplied hooks. Collection vars/before/after/finally work through the existing script engine. Does not execute. Cookies are omitted and secrets become required runtime placeholders. Existing script requires overwrite=true.", input: { id: str("collection/request id"), prepared: obj("Prepared contract"), exchange: str("Or exchange id"), request: obj("Or explicit reviewed request"), bindings: obj("Explicit parameter locations"), description: str("What it does and when to use it"), tool: { type: "boolean", default: false, description: "Expose the saved request as an individual tool" }, overwrite: { type: "boolean", default: false }, assertions: { type: "array", items: obj("Script assertion") }, capture: obj('Capture names to response paths, e.g. {orderId:"json.id"}'), before: str("Existing script step before hook"), after: str("Existing script step after hook"), finally: str("Existing script step finally hook") }, required: ["id"], run: (a) => C().save(a) },
-        { name: "api_browser_open", logArgs: ["site", "link"], group: "browser", description: "Open an isolated Playwright MCP session with bounded network exchange capture enabled BEFORE navigation. Use browser site/link or URL. Cookies remain only in the browser. Uses native per-request network inspection when available, then a fixed browser_run_code adapter on older endpoints; missing both reports metadata-only mode. Returns session id; inspect UI with api_browser_action, then api_browser_capture. Idle sessions expire in 15 minutes.", input: { site: str("Configured browser site"), link: str("Site link"), params: obj("Link params"), url: str("Or explicit http(s) URL") }, run: (a) => C().browserOpen(a) },
-        { name: "api_browser_action", logArgs: ["session", "action"], group: "browser", description: "Inspect or interact with the UI in an existing capture session. Supports snapshot, navigate, click, type, fill_form, press_key, select_option, hover, wait_for, take_screenshot, navigate_back and network_requests with endpoint Playwright MCP args. describe=true returns the action schema without acting; legacy ref maps to target when the discovered schema requires it. UI actions may mutate application state; use intentionally. No browser credentials are exported.", input: { session: str("api_browser_open session"), action: str("Playwright action without browser_ prefix"), args: obj("Standard action args"), describe: { type: "boolean", default: false, description: "Inspect this action schema without executing" } }, required: ["session"], run: (a) => C().browserAction(a) },
+        { name: "api_browser_open", logArgs: ["site", "link"], group: "browser", description: "Open an isolated Playwright MCP session with bounded network exchange capture enabled BEFORE navigation. Use browser site/link or URL. Cookies remain only in the browser. Uses native per-request network inspection when available, then a fixed browser_run_code adapter on older endpoints; missing both reports metadata-only mode. Returns session id and interactive inspector link. Use api_browser_inspect for field sources, URLs and screenshots, api_browser_mock for interception. Idle sessions expire in 15 minutes.", input: { site: str("Configured browser site"), link: str("Site link"), params: obj("Link params"), url: str("Or explicit http(s) URL") }, run: (a) => C().browserOpen(a) },
+        { name: "api_browser_action", logArgs: ["session", "action"], group: "browser", description: "Inspect or interact with the UI in an existing capture session. Supports snapshot, navigate, click, type, fill_form, press_key, select_option, hover, wait_for, take_screenshot, navigate_back and network_requests with endpoint Playwright MCP args. Also point {x,y} clicks viewport coordinates, insert {text} types into focus, scroll {delta} moves vertically. describe=true returns the action schema without acting; legacy ref maps to target when the discovered schema requires it. UI actions may mutate application state; use intentionally. No browser credentials are exported.", input: { session: str("api_browser_open session"), action: str("Playwright action without browser_ prefix"), args: obj("Standard action args"), describe: { type: "boolean", default: false, description: "Inspect this action schema without executing" } }, required: ["session"], run: (a) => C().browserAction(a) },
         { name: "api_browser_capture", logArgs: ["session"], group: "browser", description: "Drain captured exchanges from a browser session, learn routes, retain provenance and return ids + interactive response view. Does not replay requests. Reports missing bodies, response still pending, unsupported content and capture overflow explicitly. Session stays open for the next UI action.", input: { session: str("Capture session id"), source: str("What UI action these exchanges explain") }, required: ["session"], run: async (a) => {
           const r = await C().browserCapture(a);
-          return { ...r, exchanges: r.exchanges.map((e) => ({ id: e.id, method: e.request.method, url: e.request.url, status: e.response.status, route: e.route, gaps: e.gaps })), ...r.count ? (() => {
+          return { ...r, exchanges: r.exchanges.map((e) => ({ id: e.id, ...e.source.mock ? { mock: true } : {}, method: e.request.method, url: e.request.url, status: e.response.status, route: e.route, gaps: e.gaps })), ...r.count ? (() => {
             const shown = decorated(r.exchanges[0]);
             return { view: shown.view, client: shown.client };
           })() : {} };
@@ -102209,6 +102668,75 @@ var require_tools_kafka_actions = __commonJS({
   }
 });
 
+// lib/tools-browser.js
+var require_tools_browser = __commonJS({
+  "lib/tools-browser.js"(exports2, module2) {
+    var inspector = () => require_browser_inspector();
+    async function trace2({ exchange, pointer, url, env, saved: shot }) {
+      const T = require_tools();
+      const page = inspector().direct(url);
+      if (!page) throw Error("Use a page URL without credentials");
+      require_access().checkEnv(env);
+      if (shot) {
+        const inspection = await T.call("api_browser_inspect", { saved: shot, limit: 400 }, { source: "browser-trace" });
+        if (inspection.url !== page || !inspection.fields.some((f) => f.matches.some((m) => m.exchange === exchange && m.pointer === pointer))) throw Error("Field is absent from this capture");
+      }
+      const e = await T.call("api_exchange_get", { exchange }, { source: "browser-trace" });
+      let value = e.response.body.value;
+      if (e.response.body.kind !== "json" || pointer && (!pointer.startsWith("/") || /~(?![01])/.test(pointer))) throw Error("Select a JSON response pointer");
+      for (const part of pointer.split("/").slice(1)) {
+        const key = part.replaceAll("~1", "/").replaceAll("~0", "~");
+        if (!value || typeof value !== "object" || !Object.hasOwn(value, key)) throw Error("Response pointer unavailable");
+        value = value[key];
+      }
+      if (value == null || typeof value === "object" || value === "[redacted]") throw Error("Choose a visible scalar response field");
+      const id = "field-" + require("node:crypto").randomBytes(10).toString("hex");
+      const definition = {
+        title: ((e.source.mock ? "Mock \xB7 " : "") + e.request.method + " " + (pointer || "JSON root") + " \xB7 " + (e.route.path || "API")).slice(0, 160),
+        description: `Candidate response field ${pointer} from exchange ${exchange}. ${e.source.mock ? "Synthetic response. " : ""}Value matching and static handler paths do not prove execution or a database column. Replay starts at the page URL without login or mocks.`,
+        recipe: { url: page, steps: [] }
+      };
+      const saved = await T.call("ui_trace_save", { id, expected_revision: null, definition }, { source: "browser-trace" });
+      const result = await T.call("ui_trace", { id, revision: saved.revision, exchange_ids: [exchange], response_pointer: pointer, env, ...shot ? { browser_capture: shot } : {}, waitMs: 1e3 }, { source: "browser-trace" });
+      return { ...result, id, exchange, pointer, ...result.state === "running" ? { next: "Poll ui_trace with job" } : {} };
+    }
+    module2.exports = ({ str, int, env }) => {
+      const session = str("api_browser_open session");
+      const image = { type: "boolean", description: "Include PNG base64 for display. Omit for compact evidence." };
+      return [
+        {
+          name: "api_browser_inspect",
+          description: "Find the service behind a visible UI field. On an open session collect visible values, CSS rectangles, matching sanitized JSON pointers, exchange IDs and candidate handlers. Drains traffic. details=true includes the direct URL map and request log. save=true writes a private PNG and inspection for later use. Screenshots and visible values may contain personal data. Pass saved instead of session to reopen offline.",
+          codeHint: "Open with tools.api_browser_open({url}). Join fields[].matches[].exchange to network[].id for handlers. Return inspector link. Use api_browser_trace or api_browser_mock.",
+          input: { session, saved: str("Saved screenshot id"), q: str("Visible text or response pointer substring"), offset: { ...int("First field", 0), minimum: 0 }, limit: { ...int("Visible fields", 20), minimum: 1, maximum: 400 }, details: { type: "boolean" }, save: { type: "boolean" }, image },
+          run: (a) => inspector().inspect(a)
+        },
+        {
+          name: "api_browser_screenshot",
+          description: "Save a real PNG from this isolated browser to a generated private file. Returns file, id and viewer link. Up to 3 MiB, newest 50 per story. Use api_browser_inspect(save=true) to also retain field evidence.",
+          input: { session, fullPage: { type: "boolean" }, image },
+          required: ["session"],
+          run: (a) => inspector().screenshot(a)
+        },
+        {
+          name: "api_browser_mock",
+          description: "Replace all session interception rules for future fetch/XHR. Exact URL including query, method defaults GET. Supply json for a synthetic response (no upstream request), or block:true to abort. Edit a captured api_exchange_get response.body.value to preview changes. [] clears. Unmatched traffic stays live. Verify hits with api_browser_inspect.",
+          input: { session, rules: { type: "array", maxItems: 20, items: { type: "object", additionalProperties: false, properties: { method: { type: "string", enum: ["GET", "POST", "PUT", "PATCH", "DELETE"] }, url: str("Absolute HTTP(S) URL"), json: { description: "Replacement JSON response" }, status: int("HTTP status", 200), block: { type: "boolean" } }, required: ["url"] } } },
+          required: ["session", "rules"],
+          run: (a) => inspector().mock(a)
+        },
+        {
+          name: "api_browser_trace",
+          description: "Trace one api_browser_inspect match into retained Joern service paths and Postgres evidence. Pass match.exchange, match.pointer and inspected page url. Saves an editable UI trace recipe with this starting URL. No browser replay, SQL execution or parsing. Poll ui_trace({job}) if running. Matching is a hypothesis.",
+          input: { exchange: str("Exchange id"), saved: str("Optional saved inspection containing this match. Attach its screenshot to the graph."), pointer: { ...str("JSON pointer such as /orders/0/total"), maxLength: 512 }, url: str("Inspected page URL, without credentials"), env },
+          required: ["exchange", "url"],
+          run: (a) => trace2({ pointer: "", ...a })
+        }
+      ].map((t) => ({ ...t, group: "browser", origin: "built-in", strictInput: true, logArgs: ["session", "saved", "exchange"] }));
+    };
+  }
+});
+
 // lib/tools-ui-trace.js
 var require_tools_ui_trace = __commonJS({
   "lib/tools-ui-trace.js"(exports2, module2) {
@@ -102219,7 +102747,7 @@ var require_tools_ui_trace = __commonJS({
         { name: "ui_trace_save", logArgs: ["id"], description: 'Save a versioned task-private UI-to-database diagram recipe without executing it. recipe={url,steps:[{action:"fill",selector:"[name=email]",value:"{{email}}"},{action:"click",role:"button",name:"Search"}]}. Actions: navigate/fill/click/select/check/press/wait. Credentials are runtime parameters. Reviewed service, transport, database and field bindings retain reasons. Use ui_trace_edit for partial edits.', input: { id: str("Recipe id"), expected_revision: { type: ["string", "null"], description: "null for new; current revision to update" }, definition: object("title, description, recipe:{url,steps}; optional services, fields, transports, databases and database_links arrays. Read the handbook for reviewed binding shapes.") }, required: ["id", "expected_revision", "definition"], run: (a) => U().save(a) },
         { name: "ui_trace_edit", logArgs: ["id"], description: "Manually correct a saved UI diagram with optimistic revision checking. patch replaces only supplied definition fields; omitted fields stay intact, [] removes a binding array. Allows title/description/recipe/services/fields/transports/databases/database_links. Corrections remain declared evidence; observed traffic cannot be rewritten. Rebuild with ui_trace previous=<result id>, capture=false to update the inline graph without replay.", input: { id: str("Recipe id"), expected_revision: str("Current recipe revision from ui_trace_list"), patch: object("Partial definition. databases:[{service,repo,sha,file,line,db,object,signature?,columns?,reason}]; database_links:[{db,object,signature?,target_db,target_object,target_signature?,columns?,access?,reason}]. services:[{service,analysis,entry,path?,method?,reason?}], fields:[{service,repo,sha,file,line,db,object,column,signature?,reason}], transports:[{service,repo,sha,file,line,target_service,method,path,reason}].") }, required: ["id", "expected_revision", "patch"], run: (a) => U().edit(a) },
         { name: "ui_trace_list", description: "Discover saved UI-to-Postgres diagram recipes in this task. Pass id to read replay steps and exact static bindings; no browser, indexing or SQL is run.", input: { q: str("Title/id search"), id: str("Read exact recipe"), revision: str("Optional immutable recipe revision") }, run: (a) => a.id ? U().get(a.id, a.revision) : U().list(a) },
-        { name: "ui_trace", description: "Diagram a reproducible UI state through observed API requests, multiple grouped service Joern paths and PostgreSQL procedure/function dependencies to tables/fields. capture=true EXPLICITLY replays UI, including form mutations, and takes its screenshot. Default only joins retained evidence (previous result or exchange_ids); no browser or SQL. Exact retained analyses; no implicit parsing. Compact preview and interactive inline graph. Correct missing paths with ui_trace_edit. Observe job or cancel with job_cancel.", input: { id: str("Saved UI recipe id"), revision: str("Pinned recipe revision"), env, capture: { type: "boolean", default: false }, params: object("Runtime replay values; not retained in recipes, logs or jobs"), previous: str("Retained UI trace result id to reuse screenshot/traffic"), exchange_ids: { type: "array", maxItems: 50, items: { type: "string" } }, job: str("Observe existing owned job"), waitMs: { ...int("Observation wait", 0), minimum: 0, maximum: 3e4 } }, logArgs: ["id", "job", "capture"], run: (a) => U().run(a) }
+        { name: "ui_trace", description: "Diagram a reproducible UI state through observed API requests, multiple grouped service Joern paths and PostgreSQL procedure/function dependencies to tables/fields. capture=true EXPLICITLY replays UI, including form mutations, and takes its screenshot. Default only joins retained evidence (previous result or exchange_ids); no browser or SQL. Exact retained analyses; no implicit parsing. Compact preview and interactive inline graph. Correct missing paths with ui_trace_edit. Observe job or cancel with job_cancel.", input: { id: str("Saved UI recipe id"), revision: str("Pinned recipe revision"), env, capture: { type: "boolean", default: false }, params: object("Runtime replay values; not retained in recipes, logs or jobs"), previous: str("Retained UI trace result id to reuse screenshot/traffic"), response_pointer: { ...str("Selected response JSON pointer for an installed SQL observer"), maxLength: 512 }, browser_capture: str("Optional saved api_browser_inspect id containing the selected exchange_ids. Attach its viewport without replay."), exchange_ids: { type: "array", maxItems: 50, items: { type: "string" } }, job: str("Observe existing owned job"), waitMs: { ...int("Observation wait", 0), minimum: 0, maximum: 3e4 } }, logArgs: ["id", "job", "capture"], run: (a) => U().run(a) }
       ].map((t) => ({ ...t, group: "browser", origin: "built-in", strictInput: true }));
     };
   }
@@ -103472,6 +104000,7 @@ var require_tools = __commonJS({
     TOOLS.push(...require_tools_api_client()({ str, int, env }).map((t) => ({ ...t, origin: "built-in" })));
     TOOLS.push(...require_tools_mapping_debugger()({ str }));
     TOOLS.push(...require_tools_kafka_actions()({ str, int, env }).map((t) => ({ ...t, origin: "built-in" })));
+    TOOLS.push(...require_tools_browser()({ str, int, env }));
     TOOLS.push(...require_tools_ui_trace()({ str, int, env }));
     var ctx = { tabular, clip, getEnv: (e) => require_config().getEnv(e), pg: () => require_pg(), http: require_util2().http, limit };
     var PARAM_TYPES = /* @__PURE__ */ new Set(["string", "integer", "number", "boolean"]);
@@ -110404,9 +110933,9 @@ var require_websocket = __commonJS({
         emitErrorAndClose(websocket, err);
       });
       req.on("response", (res) => {
-        const location = res.headers.location;
+        const location2 = res.headers.location;
         const statusCode = res.statusCode;
-        if (location && opts.followRedirects && statusCode >= 300 && statusCode < 400) {
+        if (location2 && opts.followRedirects && statusCode >= 300 && statusCode < 400) {
           if (++websocket._redirects > opts.maxRedirects) {
             abortHandshake(websocket, req, "Maximum redirects exceeded");
             return;
@@ -110414,9 +110943,9 @@ var require_websocket = __commonJS({
           req.abort();
           let addr;
           try {
-            addr = new URL2(location, address);
+            addr = new URL2(location2, address);
           } catch (e) {
-            const err = new SyntaxError(`Invalid URL: ${location}`);
+            const err = new SyntaxError(`Invalid URL: ${location2}`);
             emitErrorAndClose(websocket, err);
             return;
           }
@@ -111599,6 +112128,7 @@ var require_server2 = __commonJS({
         send(res, 200, await require_grafana().data(url.pathname.split("/").pop(), args));
       }],
       ["GET", "/api/capabilities", true, async (req, res, url) => send(res, 200, await require_capability_map().graph({ env: url.searchParams.get("env") || void 0 }))],
+      ["GET", "/browser", true, page("browser.html")],
       ["GET", "/ui-trace", true, page("ui-trace.html")],
       ["GET", "/handbook", true, page("handbook.html")],
       ["GET", "/api/handbook", true, async (req, res) => send(res, 200, await require_handbook().catalog())],

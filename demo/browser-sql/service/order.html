@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Dispatch desk</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#142d34;background:#f4f6f5;font:24px/1.5 system-ui}
+header{background:#123a42;color:white;padding:28px 8%;display:flex;align-items:center;gap:36px}
+strong{font-size:30px;margin-right:auto}a{color:inherit;text-underline-offset:7px}
+main{width:84%;margin:55px auto}h1{font-size:52px;letter-spacing:-.03em;margin:0}
+dl{background:white;border:1px solid #d5dfdd;padding:0 40px;margin:30px 0}
+div{display:grid;grid-template-columns:34% 1fr;align-items:center;padding:35px 0}
+div+div{border-top:1px solid #d5dfdd}dt{color:#405e62}dd{font-size:36px;font-weight:600;margin:0}
+#status{color:#00634e}p{color:#405e62}a[aria-current]{font-weight:bold}
+</style></head>
+<body><header><strong>Dispatch desk</strong><a href="/orders/42">Order 42</a><a href="/orders/73">Order 73</a></header>
+<main><h1>Shipment details</h1>
+<dl><div><dt>Order status</dt><dd id="status">Loading…</dd></div>
+<div><dt>Carrier</dt><dd id="carrier"></dd></div>
+<div><dt>Destination</dt><dd id="destination"></dd></div></dl>
+<p>Choose a highlighted value, then select Trace to database.</p></main>
+<script>
+document.querySelector('a[href="'+location.pathname+'"]').setAttribute('aria-current','page');
+fetch('/api'+location.pathname).then(r=>r.json()).then(data=>{
+  for(const key of ['status','carrier','destination'])document.getElementById(key).textContent=data[key];
+}).catch(()=>document.getElementById('status').textContent='Lookup failed');
+</script></body></html>

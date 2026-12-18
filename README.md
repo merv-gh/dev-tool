@@ -843,6 +843,61 @@ Every tool call is logged: MCP, OpenAPI (Open WebUI), the HTTP API, the CLI, and
 
 Each pattern comes as a ready script. **Save as script…** opens it in the editor; the agent can save one with `script_save`. Calls already made by scripts are not suggested again.
 
+## Browser inspector
+
+Try the [interactive PostgreSQL and Joern demo](demo/browser-sql/README.md) with `sh demo/browser-sql/start.sh`. Click **In transit** and **Trace to database** to see a real JDBC request, its logged SQL and bind, and the Joern call sites. Run with `--verify` to test the clicks and save screenshots. Only the demo installs the local PostgreSQL log observer.
+
+Start the Compose `browser` profile or set `DT_BROWSER_MCP`. Open **Browser** in API explorer or visit [/browser](http://127.0.0.1:4000/browser). Use a persistent dt server for multiple calls. Each standalone CLI invocation has its own process and cannot resume another process's browser session.
+
+1. Enter a URL. Choose **Interact** to click in the remote viewport, insert text into the focused control and sign in. The address bar, Back and direct links reuse that isolated session. **Inspect again** refreshes the screenshot and drains new traffic without navigating. The preview updates after actions. End the session to discard cookies, or let it expire after 15 idle minutes.
+2. Choose **Trace fields**. Blue outlines have a candidate, amber has alternatives, dashed outlines have no match. Select a rectangle or filter the field list. Inspect the sanitized exchange, response JSON pointer and cached service handlers. **Trace to database** saves an editable starting URL and joins that exchange to existing Joern analyses and the Postgres catalog. Save the capture first to include the image. Replay starts fresh and requires its own login steps.
+3. **URL map** exports the last 30 inspected page URLs with their service candidates and up to 150 direct links each. Discovered links are not followed automatically. Credential-like URLs are omitted. Use **Network** to see request details and open API explorer for headers, request and response bodies, timing and missing evidence.
+4. Choose **Edit as mock**, edit the sanitized JSON and **Apply rules**. You can also add a response for a new endpoint in **Mocks**. Use **Go** or repeat the triggering action. Check the hit count and the synthetic response marker. **Clear all** restores live traffic for subsequent requests.
+
+Rules replace the entire set for one session (20 rules, 128 KiB). They match future fetch/XHR calls by exact method and absolute URL including the query. A match returns JSON or aborts the request. Unmatched calls, redirects, preflight and service-worker traffic can still reach live systems. Only use authorized test pages. Screenshots, visible text, URLs and logs can contain personal data. Keep passwords out of scripts, mock bodies and code. Use configured Playwright secret names with the **type** action or sign in via the inspector.
+
+### Code mode
+
+Use these calls in the `code` tool. All browser tools use the current principal and story. To keep the page open, return the session and inspector link.
+
+```js
+const {session, inspector} = await tools.api_browser_open({site:"shop", link:"order", params:{orderId:42}});
+const page = await tools.api_browser_inspect({session, q:"total", save:true});
+return {session, inspector, url:page.url, fields:page.fields, network:page.network, screenshot:page.screenshot};
+```
+
+For a selected candidate, pass its exact exchange ID and JSON pointer. Poll a running job with `tools.ui_trace({job})`. A saved capture can be reopened after the session closes.
+
+```js
+const page = await tools.api_browser_inspect({saved:"CAPTURE_ID", q:"/order/total"});
+const matches = page.fields.flatMap(f => f.matches);
+if (matches.length !== 1) return {matches, network:page.network};
+const {exchange,pointer} = matches[0];
+return await tools.api_browser_trace({exchange,pointer,url:page.url,saved:page.saved});
+```
+
+To intercept the first load, open a blank session and install rules before navigation. Change the example URLs to those of the test app.
+
+```js
+const {session,inspector} = await tools.api_browser_open({});
+try {
+  await tools.api_browser_mock({session,rules:[
+    {method:"GET",url:"https://shop.example/api/orders/42",json:{order:{state:"Refunded",total:25}}},
+    {method:"POST",url:"https://shop.example/api/submit",block:true}
+  ]});
+  await tools.api_browser_action({session,action:"navigate",args:{url:"https://shop.example/orders/42"}});
+  const page = await tools.api_browser_inspect({session,details:true,save:true});
+  return {rules:page.rules,pages:page.pages,requests:page.network,saved:page.screenshot.inspector};
+} finally {
+  await tools.api_browser_close({session});
+}
+```
+
+- `api_browser_screenshot({session,fullPage:true})` saves just the PNG. `api_browser_inspect({session,save:true})` saves the viewport PNG and field evidence. Add `image:true` to receive base64. The newest 50 captures per story live under `cache/browser-shots`, with generated file names and a 3 MiB PNG limit. Exchange bodies expire independently after 500 exchanges. Keep the trace result for later work.
+- Matching uses case-insensitive text, tokens and numbers in the latest 100 sanitized exchanges for a page. Each visible value has a rectangle in CSS pixels and up to eight matches. Use `q`, `offset` and `limit` to page through up to 400 visible values. The inspector reads main-document text and ordinary controls, including open shadow roots. Scroll for other values. Canvas, embedded frames, transformations, duplicate values and changing layouts can prevent accurate attribution.
+- The configured Playwright MCP needs the fixed adapters via `browser_run_code` or `browser_run_code_unsafe` for interaction, matching and interception. Never expose the MCP endpoint to untrusted clients. Native Chromium can recover unique compressed JSON responses within a bounded buffer. Check `gaps` and the exchange for missing bodies. Screenshots require image responses.
+- Matching suggests a source. Static service and database paths require retained analysis for the exact passport revision. They do not prove a specific SQL statement ran or supplied the selected value. Tracing runs no SQL.
+
 ## API routes
 
 `api_routes` lists each service's HTTP routes from two sides:
@@ -884,7 +939,7 @@ Secrets (`.env`) are never shown or edited there.
 | confluence | `confluence_search`, `confluence_page`, `docs_search`, `docs_page`, `docs_verify`, `feature`, `diagram` |
 | passport | `passport`, `passports`, `who_uses` |
 | code | `code_index`, `code_search`, `code_symbols`, `code_read`, `impact`, `ddl_snapshot`, `workspace_open`, `workspace_list`, `workspace_read`, `workspace_write`, `workspace_patch`, `workspace_drop`, `test_data`, `test_context`, `test_run` |
-| browser | `browser_sites`, `site_url` (plus the Playwright MCP tools when the `browser` profile runs) |
+| browser | `browser_sites`, `site_url`, `api_browser_open`, `api_browser_action`, `api_browser_inspect`, `api_browser_trace`, `api_browser_screenshot`, `api_browser_mock`, `api_browser_capture`, `api_browser_close` (plus the Playwright MCP tools when the `browser` profile runs) |
 | api | `api_routes`, `routes_learn`, `routes_discover` |
 | scripts | `code`, `script_list`, `script_get`, `script_save`, `script_run`, `script_collection`, `js_run`, plus each script or collection exposed as a tool |
 | files | `files_stores`, `files_list`, `files_search`, `files_read`, `files_write`, `files_copy`, `files_browse`, `files_show` |

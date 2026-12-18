@@ -1,0 +1,43 @@
+:root{color-scheme:light dark;--match:#1371d4;--many:#b56900;--missing:#728097}
+body{display:flex;flex-direction:column;height:100dvh;font-variant-numeric:tabular-nums}
+header,#address,.tools,#keyboard,#legend,#status,#receipt{padding:10px 18px;margin:0}
+header,#address,.tools,#keyboard,nav{background:var(--panel);border-bottom:1px solid var(--line)}
+header{gap:20px!important;min-height:56px}h1{margin:0;font-size:18px;letter-spacing:-.025em}
+input,button{min-height:32px}button:disabled{opacity:.55;cursor:default}
+.primary{color:var(--on-accent);background:var(--accent);border-color:var(--accent)}
+button[aria-pressed=true]{color:var(--accent);border-color:var(--accent);background:var(--accent-soft)}
+#url,#typing{flex:1;min-width:120px}
+main{flex:1;display:grid;grid-template-columns:minmax(0,1fr) clamp(350px,30vw,510px);min-height:0}
+section,aside{min-width:0;overflow:auto}section{display:flex;flex-direction:column}
+aside{background:var(--panel);border-left:1px solid var(--line)}
+nav{display:flex;position:sticky;top:0;z-index:1}
+nav button,nav button[aria-pressed=true]{border:0;border-bottom:2px solid transparent;background:none;border-radius:0;flex:1;padding:15px 6px;font-weight:600}
+nav button[aria-pressed=true]{border-color:var(--accent)}nav button:hover,.item:hover{background:var(--hover)}
+#stage{padding:18px;flex:auto;background:var(--soft);min-height:200px;overflow:auto}
+#start{max-width:49ch;margin:12vh auto 0;line-height:1.6}#start h2{font-size:20px;text-transform:none;color:var(--fg);letter-spacing:-.02em}
+#viewport{position:relative;min-width:0;box-shadow:0 2px 9px #0001}
+img{width:100%;display:block}
+#boxes{position:absolute;inset:0}
+.box{position:absolute;min-height:0;padding:0;border:1.5px solid var(--match);background:#2482fa12;border-radius:2px}
+.box.many{border-color:var(--many);background:#ffb6001a}.box.none{border:1px dashed var(--missing);background:none}
+.box:hover,.box.active{outline:2px solid var(--accent);outline-offset:2px;background:#568aff40;z-index:1}
+#legend{gap:16px;font-size:12px}
+#legend span:nth-child(-n+3)::before{content:'';display:inline-block;width:11px;height:8px;margin-right:5px;border:1.5px solid var(--match)}
+#legend span:nth-child(2)::before{border-color:var(--many)}#legend span:nth-child(3)::before{border:1px dashed var(--missing)}
+#panel,#editor{padding:12px 18px;overflow-wrap:anywhere}
+#panel:empty,#receipt:empty,[hidden]{display:none!important}
+#panel h2,#editor h2{margin-top:5px}h3{font-size:16px;margin:6px 0}
+#panel p,#editor p{line-height:1.55}
+.item{display:block;width:100%;white-space:normal;overflow-wrap:anywhere;text-align:left;background:none;border:0;border-radius:0;border-bottom:1px solid var(--line);padding:10px 4px}
+.item small{display:block;color:var(--muted);font-size:12px;margin:3px 0}
+article{border-top:1px solid var(--line);margin-top:12px;padding:12px 0}
+article .row{margin:10px 0}article code{display:block;color:var(--accent)}
+textarea,#filter{width:100%}textarea{margin:6px 0 10px;padding:10px;font:12px/1.6 ui-monospace,monospace;color:var(--fg);background:var(--bg);border:1px solid var(--line);resize:vertical}
+#status{border-top:1px solid var(--line);overflow-wrap:anywhere}.error{color:var(--bad)}
+#receipt{background:var(--good-bg)}#receipt a{color:var(--good)}
+#screen.live{cursor:crosshair}body[aria-busy=true] main{pointer-events:none}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}::selection{background:var(--accent-soft);color:var(--accent)}
+@media(max-width:850px){body{height:auto}main{display:block}aside{border-left:0;border-top:1px solid var(--line)}#stage{min-height:130px;padding:8px}#start{margin:10px auto}nav{position:static}header,#address,.tools,#keyboard,#legend,#status{padding:9px 10px;gap:6px!important}header span.spacer{display:none}header #state{order:2;flex-basis:50%}header #close{order:3;margin-left:auto}header h1{flex:auto}#url{flex-basis:60%}#refresh{flex:auto}}
+.sql-evidence{margin:16px 0;padding:14px;background:var(--good-bg);border-radius:8px}
+.sql-evidence pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
+.sql-evidence code{color:var(--good)}

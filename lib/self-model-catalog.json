@@ -1,7 +1,7 @@
 {
   "protocol": "dt.repo-source/v1",
   "repo": "dev-tool",
-  "sourceDigest": "7848c928f0af5e2a65935ba70643f32b00bcb94c645422dbdbc8e3ea67a14985",
+  "sourceDigest": "996c2ac75c149a94bf7ebee42753c2834cad85395854718a781492647a2b5a09",
   "machines": [
     {
       "id": "IO.atomic-file",
@@ -1475,7 +1475,7 @@
       "consumers": [
         {
           "file": "lib/tools.js",
-          "line": 1083,
+          "line": 1084,
           "snippet": "const activation=require('./state-machine').create(require('./lifecycles').registry,prior?'active':'missing');"
         }
       ],
@@ -4269,7 +4269,7 @@
       "consumers": [
         {
           "file": "lib/api-client.js",
-          "line": 178,
+          "line": 188,
           "snippet": "const lifecycle=require('./state-machine').create(require('./lifecycles').apiReplay); lifecycle.to('sending');"
         }
       ],
@@ -4321,7 +4321,7 @@
       "consumers": [
         {
           "file": "lib/api-client.js",
-          "line": 299,
+          "line": 317,
           "snippet": "const browser = require('./browser-mcp').session({ timeout: timeoutMs || 30000 }), key = id(),lifecycle=require('./state-machine').create(require('./lifecycles').browserLease);"
         }
       ],

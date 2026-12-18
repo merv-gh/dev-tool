@@ -134,3 +134,28 @@ test('deep procedure chains stop at the published budget and unresolved declarat
 test('manual database corrections validate identity and reason and remain private to the authenticated story',()=>{
  const d=recipe(),binding={...d.fields[0],columns:['status']};assert.throws(()=>U.validate({...d,databases:[{...binding,reason:''}]}),/Database bindings/);assert.throws(()=>U.validate({...d,database_links:[{db:'orders',object:'sales.a',target_db:'orders',target_object:'sales.b'}]}),/reason/);assert.throws(()=>U.validate({...d,databases:[{...binding,columns:['status',null]}]}),/field names/);assert.throws(()=>U.validate({...d,fields:[{...d.fields[0],signature:42}]}),/signatures/);assert.throws(()=>U.edit({id:'manual-route',patch:{title:'Missing revision'}}),/expected_revision/);A.run({multiUser:true,principalId:'other-user',storyId:'private',role:'user'},()=>assert.throws(()=>U.edit({id:'manual-route',expected_revision:'a'.repeat(64),patch:{title:'Foreign'}}),/unavailable/));
 });
+test('executed SQL requires a unique Joern site and a real browser exchange',async()=>{
+ const definition={...recipe(),fields:[]};
+ const browser={...exchange,source:{kind:'playwright-mcp'}};
+ const query=async()=>{
+   const result=structuredClone(flow);
+   result.flowMap.nodes.push({...result.flowMap.nodes[2],id:'read',line:15,code:'row.getString("status")'});
+   return result;
+ };
+ const inspect=(e,observeSql)=>U.graph({recipe:{definition},env:'dev',exchanges:[e],responsePointer:'/status'},dependencies({observeSql,query}));
+ const observation={file:'Orders.java',line:12,call:'updateStatus(id, status)',readCall:'row.getString("status")',requestId:'test',db:'orders',table:'sales.orders',column:'status',statement:'SELECT status FROM sales.orders'};
+ const model=await inspect(browser,()=>observation);
+ assert.equal(model.nodes.find(n=>n.kind==='sql').observation.site,'orders:save');
+ assert.equal(model.proof.runtime,'browser-requests-and-correlated-sql');
+ assert.equal(model.proof.fieldValues,'unverified');
+ assert.equal(model.edges.find(e=>e.kind==='sql-correlation').certainty,'observed');
+ assert.equal(model.counts.fields,1);
+ for(const source of [{kind:'playwright-mcp',mock:true},{kind:'import'}]){
+   const missing=await inspect({...exchange,source},()=>assert.fail('synthetic exchange must not consult runtime evidence'));
+   assert.equal(missing.proof.runtime,'browser-requests-only');
+   assert.equal(missing.counts.fields,0);
+ }
+ const wrong=await inspect(browser,()=>({...observation,line:3}));
+ assert.ok(wrong.gaps.some(g=>g.kind==='sql-site-unresolved'));
+ assert.equal(wrong.counts.fields,0);
+});

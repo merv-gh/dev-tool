@@ -4,6 +4,8 @@
   const $ = id => document.getElementById(id), SM = window.DTState;
   const dirty = new SM.Dirty(), edits = new SM.Revision(), navigation = new SM.Revision(), selection = new SM.Revision(), authVersion = new SM.Revision(), sending = new SM.Activity(), changingEnvironment = new SM.Activity();
   const query = new URLSearchParams(location.search), scope = { story: query.get('story') || 'default', principal: query.get('principal') || '' };
+  const browserLink=document.getElementById('browser-link');
+  if(browserLink) browserLink.href='/browser?'+new URLSearchParams({...scope,...(query.get('env')?{env:query.get('env')}:{})});
   const state = { mode: 'services', env: query.get('env') || '', services: [], group: null, route: null, exchange: null, response: null, session: null, params: {}, authChoice: null, script: null, scripts: [], raw: false, controller: null };
   const targetsRead=new SM.Revision();let consulConfigured=false,autoBase=null,targetId=null,requestClock,requestStarted=0;
   const expiredTarget=g=>g?.stale||!g?.observedAt||!Number.isFinite(Date.parse(g.observedAt))||Date.now()-Date.parse(g.observedAt)>15000;

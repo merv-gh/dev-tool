@@ -1,5 +1,7 @@
 # Demo
 
+For a standalone browser-to-SQL walkthrough, run `sh demo/browser-sql/start.sh`. The [interactive demo](browser-sql/README.md) runs its own Java service, Joern, Chromium and PostgreSQL on loopback.
+
 A fake environment for trying dt and for the README screenshots. Everything runs locally; the data is invented.
 
 | Part | What |
