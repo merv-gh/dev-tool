@@ -576,6 +576,13 @@ The passport now has **flows**: every entry point (endpoints, also the ones a li
 
 `impact` crosses the same line. Changing `OrderService#place` reaches `POST /process/{type}` served by the library.
 
+**Typed method inputs.** Use `test_inputs` with a retained Joern analysis and a Java or JavaScript method name. It builds argument tuples from types, fields and guard literals. Small finite domains are exhaustive. Larger ones support replayable sampling or ordered pages. [Examples, property checks and measured coverage](docs/typed-inputs.md).
+
+```sh
+node cli.js tool which_analyses_exist '{}'
+node cli.js tool test_inputs '{"analysis":"ID","method":"score","limit":32}'
+```
+
 **Entry-point test suggestions.** Run `test_suggest` on a workspace to list HTTP handlers, Kafka listeners, scheduled jobs and other detected consumers, including pinned starter code. Copy an exact entry into the second call.
 
 ```sh

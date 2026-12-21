@@ -34,6 +34,9 @@ test('real Joern service/library/TS flows, editable evidence, retained commits a
     const start=Date.now(),pending=await T.call('semantic_index',{service:'orders',env:'dev',waitMs:0});assert.equal(pending.state,'running');assert.ok(Date.now()-start<1500);
     java=await settle('semantic_index',{job:pending.job,waitMs:30000});assert.equal(java.ready,true,JSON.stringify(java));assert.equal(java.analyses.length,1);assert.equal(java.analyses[0].sources.length,3);
     for(const [repo,name] of [['P/orders','onOrder'],['P/ledger','persist'],['P/storage','write']])await javaMethod(repo,name);
+    const cases=await T.call('test_inputs',{analysis:java.analyses[0].id,method:'onOrder'});
+    assert.ok(cases.exhaustive && cases.guards.some(g=>g.expression.includes('id')));
+    assert.ok([-1,0,1].every(n=>cases.cases.some(([id])=>id===n)));
     const chain=await settle('semantic_query',{revisionSet:java.revisionSet,operation:'paths',from:{name:'onOrder',kind:'method'},to:{name:'write',kind:'method'},mode:'reachability',maxHops:12,waitMs:30000});assert.ok(chain.results.some(p=>p.nodes?.some(n=>n.repo==='P/ledger')&&p.nodes?.some(n=>n.repo==='P/storage')),JSON.stringify(chain));
   });
   await t.test('retained native query arguments and earlier setters expand in the branch inventory',async()=>{
@@ -109,6 +112,8 @@ test('real Joern service/library/TS flows, editable evidence, retained commits a
   });
   await t.test('TypeScript gets actual value-flow evidence despite unresolved dynamic call targets',async()=>{
     typescript=await settle('semantic_index',{revisionKey:js.revisionKey,waitMs:30000});assert.equal(typescript.ready,true,JSON.stringify(typescript));
+    const cases=await T.call('test_inputs',{analysis:typescript.analyses[0].id,method:'submit',types:{id:'String'}});
+    assert.ok(cases.exhaustive && cases.cases.some(([id])=>id==='') && cases.cases.some(([id])=>id==='a'));
     const flow=await settle('semantic_query',{revisionSet:typescript.revisionSet,operation:'slice',mode:'dataflow',from:{kind:'method',name:'submit'},to:{kind:'call',name:'fetch'},waitMs:30000});assert.ok(flow.results.some(p=>p.kind==='data-flow'&&p.nodes.length>=2),JSON.stringify(flow));
   });
   await t.test('manual topic/table ports are queryable, versioned, survive refresh and remain declared',async()=>{

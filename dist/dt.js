@@ -18316,7 +18316,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "7848c928f0af5e2a65935ba70643f32b00bcb94c645422dbdbc8e3ea67a14985",
+      sourceDigest: "2452b4e2ef872f723785339325fc54f8afc06e9cd24dfb699150e2192c760b43",
       machines: [
         {
           id: "IO.atomic-file",
@@ -51831,6 +51831,7 @@ var require_tool_search = __commonJS({
     var STOP = new Set("a an and are as at be before but by can do does every for from get how i if in into is it its me my of on or our show that the their then these this through to use was we what when where which who why with without you your".split(" "));
     var cache = /* @__PURE__ */ new Map();
     var INTENTS = [
+      [/\b(typed inputs?|test inputs?|input builder|property[ -]based|test_inputs)\b/, ["test_inputs", "which_analyses_exist"]],
       [/\b(jira|tickets?)\b/, ["jira_ticket", "jira_search", "jira_comments", "jira_links", "jira_prs", "jira_attachment"]],
       [/\b(missing library|internal librar(?:y|ies)|library_search|find artifact|submodules?|unresolved dependency|spring starters?)\b/, ["library_search", "library_bind", "bitbucket_repos", "bitbucket_files"]],
       [/\b(test suggestions?|suggest (?:entrypoint |integration )?tests?|test_suggest|entry ?point tests?|generate tests?|branch test cases)\b/, ["test_suggest", "test_context", "test_data"]],
@@ -64500,6 +64501,11 @@ var require_semantic_listing = __commonJS({
       fs3.mkdirSync(path3.dirname(target), { recursive: true, mode: 448 });
       fs3.writeFileSync(target, zlib2.gzipSync(bytes, { level: 1 }), { mode: 384 });
     }
+    function readSource(dir, name) {
+      const file = sourcePath(dir, name);
+      if (!fs3.lstatSync(file).isFile()) throw Error("Expected retained source file");
+      return zlib2.gunzipSync(fs3.readFileSync(file), { maxOutputLength: 2097152 });
+    }
     function listing(a, db, ports, locate, allowSource, testing) {
       const get = db.prepare("select raw from records where type='symbol' and id=?");
       const body = db.prepare("select raw from records where method=? and type in ('call','guard','fact') order by line, id limit 501");
@@ -64530,9 +64536,7 @@ var require_semantic_listing = __commonJS({
             return;
           }
           try {
-            const file = sourcePath(a.dir, m.file);
-            if (!fs3.lstatSync(file).isFile()) return;
-            const text = zlib2.gunzipSync(fs3.readFileSync(file), { maxOutputLength: 2097152 });
+            const text = readSource(a.dir, m.file);
             used += text.length;
             files.set(m.file, text.toString("utf8").split(/\r?\n/));
           } catch {
@@ -64584,7 +64588,7 @@ var require_semantic_listing = __commonJS({
       }
       return { methods, limited, excerpts: methods.some((m) => !m.lines) };
     }
-    module2.exports = { listing, retain };
+    module2.exports = { listing, retain, readSource };
   }
 });
 
@@ -65584,7 +65588,7 @@ var require_semantic_query = __commonJS({
   "lib/semantic-query.js"(exports2, module2) {
     var path3 = require("path");
     var { Worker } = require("worker_threads");
-    var OPERATIONS = ["symbols", "search", "ports", "callers", "callees", "neighborhood", "neighbors", "paths", "slice", "assertions", "compare", "flowmap", "trace", "snapshot"];
+    var OPERATIONS = ["symbols", "search", "ports", "callers", "callees", "neighborhood", "neighbors", "paths", "slice", "assertions", "compare", "flowmap", "trace", "snapshot", "inputs"];
     function validate(args, analyses) {
       if (!args || typeof args !== "object" || Array.isArray(args)) throw Error("Semantic query arguments must be an object");
       if (!OPERATIONS.includes(args.operation || "symbols")) throw Error("Unsupported semantic operation");
@@ -76680,6 +76684,59 @@ var require_entry_output = __commonJS({
   }
 });
 
+// lib/tools-inputs.js
+var require_tools_inputs = __commonJS({
+  "lib/tools-inputs.js"(exports2, module2) {
+    function run(args) {
+      const analysis = require_semantic_code().load(args.analysis);
+      let listingSource = false;
+      if (analysis.language === "java") {
+        try {
+          const enabled = require_tools().enabled(require_config().getTools());
+          const permissions = analysis.workspace ? ["code_read", "workspace_read"] : ["code_read"];
+          listingSource = permissions.every((name) => {
+            require_access().checkTool(name);
+            return enabled({ name, group: "code" });
+          });
+        } catch {
+        }
+      }
+      return require_semantic_query().query({ ...args, operation: "inputs", listingSource }, [{ ...analysis, ports: [] }]);
+    }
+    module2.exports = {
+      name: "test_inputs",
+      group: "semantic",
+      origin: "built-in",
+      strictInput: true,
+      description: "Build typed property-based test inputs for a Java or JavaScript method from retained Joern parameters and guards. Start with analysis (which_analyses_exist) and method. Returns ordered JSON argument arrays, field types and boundary values. Enumerates every combination in small finite domains, otherwise samples by seed. Set types for unknown JS fields and values to focus a test. Does not run the method or measure coverage.",
+      required: ["analysis", "method"],
+      input: {
+        analysis: { type: "string", minLength: 1, description: "Exact retained Joern analysis ID from semantic_index or which_analyses_exist." },
+        method: { type: "string", minLength: 1, maxLength: 1e3, description: "Exact method name, e.g. quote, or its Joern fullName." },
+        nodeId: { type: "string", minLength: 1, description: "Pick one overload by copying its nodeId from candidates." },
+        limit: { type: "integer", minimum: 1, maximum: 1024, default: 128, description: "Maximum number of distinct argument tuples." },
+        offset: { type: "string", pattern: "^(0|[1-9][0-9]*)$", maxLength: 4096, description: 'Pass "0" to enumerate even large domains in order. Repeat with nextOffset until null. Omit for automatic sampling.' },
+        seed: { type: "integer", minimum: 0, maximum: 4294967295, default: 42, description: "Reuse to replay a sample, change to explore other combinations." },
+        maxSize: { type: "integer", minimum: 0, maximum: 4, default: 2, description: "Maximum length of each array, list or set." },
+        includeNulls: { type: "boolean", default: false, description: "Include null for references and JS values, including collection elements." },
+        types: {
+          type: "object",
+          maxProperties: 64,
+          additionalProperties: { type: "string", minLength: 1, maxLength: 200 },
+          description: 'Type hints keyed by parameter or field path. Example {"order.items":"List<Item>","order.items[].qty":"int","tags":"Set<String>"}.'
+        },
+        values: {
+          type: "object",
+          maxProperties: 64,
+          additionalProperties: { type: "array", minItems: 1, maxItems: 64, items: { anyOf: [{ type: "string", maxLength: 256 }, { type: "number" }, { type: "boolean" }] } },
+          description: 'Replace a scalar domain, e.g. {"order.qty":[0,1,10],"tags[]":["vip","trial"]}. Use includeNulls to add null.'
+        }
+      },
+      run
+    };
+  }
+});
+
 // lib/tools-semantic.js
 var require_tools_semantic = __commonJS({
   "lib/tools-semantic.js"(exports2, module2) {
@@ -76715,7 +76772,7 @@ var require_tools_semantic = __commonJS({
       ].map((tool) => ({ ...tool, description: tool.description + (tool.name === "semantic_query" ? " compare+dataflow uses analyses=[before,after] and revision-neutral from/to. flowmap uses a whole-method/ingress from (no to), or discovers bound ingress ports; includes controls, changes, exits and assumptions." : ""), input: { ...response, ...tool.input }, run: async (a) => {
         const result = await tool.run(a);
         return a.all || a.format === "full" ? result : (tool.name === "semantic_trace" ? require_semantic_path_trace() : require_semantic_response()).compact(result, a.max_output_bytes || 16384);
-      }, group: "semantic", origin: "built-in", strictInput: true })).concat(require_semantic_navigation()({ str, int, env, present }));
+      }, group: "semantic", origin: "built-in", strictInput: true })).concat(require_tools_inputs(), require_semantic_navigation()({ str, int, env, present }));
     };
     module2.exports.present = present;
     module2.exports.jobView = (job) => {
@@ -90771,7 +90828,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "7848c928f0af5e2a65935ba70643f32b00bcb94c645422dbdbc8e3ea67a14985";
+      if (true) return "2452b4e2ef872f723785339325fc54f8afc06e9cd24dfb699150e2192c760b43";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -91738,7 +91795,7 @@ var require_tool_profiles = __commonJS({
       workbench: { description: "Clickable ticket/service/context exploration, saved actions, separate branch checkouts and retained deployment status. A small starting set for interactive task work.", includeCore: false, names: [...DISCOVERY, "workbench_open", "workbench_search", "workbench_inspect", "workbench_save", "context_find", "context_get", "context_read", "context_run", "consul_service", "workspace_list", "workspace_branches", "workspace_branch"] },
       ci: { description: "Pinned Jenkins builds, draft PR checks and review iteration with resumable waits and task checkpoints.", includeCore: false, prefixes: ["jenkins_", "bitbucket_pr_"], names: [...DISCOVERY, "workspace_patch", "workspace_push", "context_open", "context_read", "context_write", "chat_context_status", "chat_compaction_request"] },
       architecture: { description: "Shared architecture explanations, C4 and feature/data flows, environment observations and exports. Admins publish; everyone reads.", prefixes: ["ui_trace", "architecture_", "project_context_"], names: [...CORE, "semantic_query", "semantic_trace", "repo_model", "passport", "consul_service"] },
-      semantic: { description: "Entry-to-exit change paths, before/after branches, conditions, loops, stream callbacks and inherited library logic; whole-entry maps, exact revisions and editable passport ports.", includeCore: false, names: [...DISCOVERY, "which_analyses_exist", "what_happens_from", "entry_exits", "where_value_flows", "joern_service", "joern_compare", "semantic_capabilities", "semantic_index", "semantic_search", "semantic_query", "semantic_trace", "repo_model", "semantic_ports", "passport_adjustments", "passport_adjust", "passport", "code_search", "code_read", "job_cancel", "call_history"] },
+      semantic: { description: "Typed test inputs, entry-to-exit change paths, before/after branches, conditions, loops, stream callbacks and inherited library logic; whole-entry maps, exact revisions and editable passport ports.", includeCore: false, names: [...DISCOVERY, "which_analyses_exist", "what_happens_from", "entry_exits", "where_value_flows", "test_inputs", "joern_service", "joern_compare", "semantic_capabilities", "semantic_index", "semantic_search", "semantic_query", "semantic_trace", "repo_model", "semantic_ports", "passport_adjustments", "passport_adjust", "passport", "code_search", "code_read", "job_cancel", "call_history"] },
       map: { description: "Microservice map, saved feature flows and bounded graph exploration, with inspection tools and discovery for the rest.", includeCore: false, names: [...DISCOVERY, "map", "map_search", "map_neighbors", "map_path", "map_node", "map_adjustments", "map_adjust", "map_layers", "map_save", "map_ui_preview", "passport", "pg_table", "pg_query", "kafka_topic", "kafka_last", "logs_search", "es_search"] },
       tester: { description: "Testing by name: ready-made checks (service, environment, versions, table, trace, test data capture and reuse), test data and scratch databases, scenarios, API and UI capture, scripts and suites, tests in a workspace; tool_search reaches the rest.", includeCore: false, names: TESTER },
       jira: { description: "Read Jira issues, comments, links, related pull requests and attachments.", includeCore: false, groups: ["jira"] },
@@ -91747,7 +91804,7 @@ var require_tool_profiles = __commonJS({
       lean: { description: "Four discovery tools. Search the catalog capability, describe it, then execute; expand profiles on request.", includeCore: false, names: DISCOVERY },
       "lean-find": { description: "Five tools: cached catalog search plus discovery; expand capabilities on request.", includeCore: false, names: [...DISCOVERY, "find"] },
       investigate: { description: "Find services and data, inspect evidence, follow logs and visualize dependencies.", names: [...CORE, "mapping_debug", "passport", "passports", "pg_query", "pg_usage", "data_readers", "data_writers", "data_trace", "data_index", "es_search", "kafka_last", "logs_search", "logs_trace", "health", "overview", "impact", "code_search", "feature", "experiment_list", "experiment_run"] },
-      testing: { description: "Build reproducible fixtures, scenario contracts, collections and isolated test runs.", prefixes: ["service_env_", "fixture_", "scenario_", "collection_", "testdb_", "test_"], names: [...CORE, "workspace_coverage_plan", "workspace_coverage", "workspace_open", "workspace_read", "workspace_write", "workspace_delete", "workspace_patch", "script_search", "script_list", "script_get", "script_save", "script_delete", "script_run"] },
+      testing: { description: "Build reproducible fixtures, scenario contracts, collections and isolated test runs.", prefixes: ["service_env_", "fixture_", "scenario_", "collection_", "testdb_", "test_"], names: [...CORE, "which_analyses_exist", "workspace_coverage_plan", "workspace_coverage", "workspace_open", "workspace_read", "workspace_write", "workspace_delete", "workspace_patch", "script_search", "script_list", "script_get", "script_save", "script_delete", "script_run"] },
       develop: { description: "Inspect code, make a workspace change, compile and verify its behavior.", prefixes: ["service_env_", "workspace_", "code_", "test_", "semantic_", "joern_", "passport_adjust", "jenkins_", "bitbucket_pr_"], names: [...CORE, "change_investigate", "who_uses", "which_analyses_exist", "what_happens_from", "entry_exits", "where_value_flows", "service_debug", "passport", "repo_fetch", "impact", "experiment_save", "experiment_run", "experiment_compare"] },
       knowledge: { description: "Inspect source-neutral documentation, contracts, architecture and provenance.", prefixes: ["knowledge_", "docs_", "architecture_", "project_context_"], names: [...CORE, "feature", "passport", "who_uses"] },
       api: { description: "Explore API/UI traffic and run mixed collections across HTTP, UI, Postgres, Elasticsearch and Kafka.", groups: ["api", "browser"], prefixes: ["api_", "collection_"], names: [...CORE, "mapping_debug", "pg_query", "es_search", "kafka_checkpoint", "kafka_wait", "kafka_produce", "script_search", "script_list", "script_get", "script_run", "script_save", "script_delete", "script_transfer", "workflow_share", "pg_table", "pg_function", "script_collection", "routes_discover", "routes_learn"] },

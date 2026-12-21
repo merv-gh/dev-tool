@@ -1,6 +1,6 @@
 {
   "protocol": "dt.release-inventory/v1",
-  "sourceDigest": "7848c928f0af5e2a65935ba70643f32b00bcb94c645422dbdbc8e3ea67a14985",
+  "sourceDigest": "2452b4e2ef872f723785339325fc54f8afc06e9cd24dfb699150e2192c760b43",
   "tools": [
     {
       "name": "find",
@@ -3204,6 +3204,20 @@
       ]
     },
     {
+      "name": "test_inputs",
+      "group": "semantic",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/semantic.live.test.js",
+        "test/typed-inputs.test.js"
+      ],
+      "integrationReferences": [
+        "test/semantic.live.test.js"
+      ]
+    },
+    {
       "name": "which_analyses_exist",
       "group": "semantic",
       "origin": "built-in",
@@ -3751,6 +3765,7 @@
         "test/tool-contracts.test.js",
         "test/tool-output.test.js",
         "test/trace-discovery.test.js",
+        "test/typed-inputs.test.js",
         "test/webui-context.test.js",
         "test/workbench-discovery.test.js",
         "test/workflows.test.js"

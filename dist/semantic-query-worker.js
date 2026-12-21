@@ -1911,6 +1911,482 @@ var require_semantic_path_context = __commonJS({
   }
 });
 
+// lib/input-domains.js
+var require_input_domains = __commonJS({
+  "lib/input-domains.js"(exports2, module2) {
+    function scalar(values) {
+      return { size: BigInt(values.length), at: (i) => values[Number(i)], pick: (random) => random(values.length) };
+    }
+    function product(parts, assemble) {
+      const size = parts.reduce((n, p) => n * p.size, 1n);
+      return {
+        size,
+        at(i) {
+          return assemble(parts.map((p) => {
+            const value = p.at(i % p.size);
+            i /= p.size;
+            return value;
+          }));
+        },
+        pick(random) {
+          return parts.reduceRight((i, p) => i * p.size + p.pick(random), 0n);
+        }
+      };
+    }
+    function choose(n, k) {
+      let total = 1n;
+      for (let j = 0; j < k; j++) total = total * (n - BigInt(j)) / BigInt(j + 1);
+      return total;
+    }
+    function subset(element, k) {
+      const size = choose(element.size, k);
+      return {
+        size,
+        pick: (random) => random(size),
+        at(i) {
+          const result = [];
+          let end = element.size;
+          for (let count = k; count; count--) {
+            let start = BigInt(count - 1);
+            while (end - start > 1n) {
+              const mid = (start + end) / 2n;
+              if (choose(mid, count) <= i) start = mid;
+              else end = mid;
+            }
+            result.unshift(element.at(start));
+            i -= choose(start, count);
+            end = start;
+          }
+          return result;
+        }
+      };
+    }
+    function union(parts) {
+      const size = parts.reduce((n, p) => n + p.size, 0n);
+      return {
+        size,
+        at(i) {
+          for (const p of parts) {
+            if (i < p.size) return p.at(i);
+            i -= p.size;
+          }
+        },
+        pick(random) {
+          const index = Number(random(parts.length));
+          return parts.slice(0, index).reduce((i, p) => i + p.size, parts[index].pick(random));
+        }
+      };
+    }
+    function collection(element, set, maxSize) {
+      const parts = [];
+      for (let k = 0; k <= maxSize; k++) {
+        if (set && element.size < k) break;
+        parts.push(set ? subset(element, k) : product(Array(k).fill(element), (items) => items));
+      }
+      return union(parts);
+    }
+    function sample(domain, limit, seed, offset) {
+      function random(n) {
+        n = BigInt(n);
+        let r = 0n;
+        for (let m = n; m; m >>= 32n) {
+          seed = seed + 1831565813 | 0;
+          let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+          t ^= t + Math.imul(t ^ t >>> 7, 61 | t);
+          r = r << 32n | BigInt((t ^ t >>> 14) >>> 0);
+        }
+        return r % n;
+      }
+      const start = BigInt(offset ?? 0);
+      if (start >= domain.size) throw Error("offset must be smaller than combinations (" + domain.size + ")");
+      const sampling = offset == null && domain.size > limit;
+      const ranks = /* @__PURE__ */ new Set([start]);
+      if (sampling) {
+        for (let i = 0; i < limit * 8 && ranks.size < limit; i++) ranks.add(domain.pick(random));
+      }
+      for (let i = start; ranks.size < limit && i < domain.size; i++) ranks.add(i);
+      const cases = [];
+      let bytes = 0;
+      for (const rank of ranks) {
+        const tuple = domain.at(rank);
+        bytes += Buffer.byteLength(JSON.stringify(tuple)) + 1;
+        if (bytes > 1024 * 1024) break;
+        cases.push(tuple);
+      }
+      const next = start + BigInt(cases.length);
+      return {
+        strategy: sampling ? "sample" : "enumerate",
+        ...!sampling && { offset: start.toString(), nextOffset: next < domain.size ? next.toString() : null },
+        cases,
+        generated: cases.length,
+        combinations: domain.size.toString(),
+        exhaustive: domain.size === BigInt(cases.length),
+        byteLimitReached: cases.length < ranks.size
+      };
+    }
+    module2.exports = { scalar, product, collection, union, sample };
+  }
+});
+
+// lib/semantic-listing.js
+var require_semantic_listing = __commonJS({
+  "lib/semantic-listing.js"(exports2, module2) {
+    var fs = require("node:fs");
+    var path = require("node:path");
+    var crypto = require("node:crypto");
+    var zlib = require("node:zlib");
+    var sourcePath = (dir, file) => path.join(dir, "listing", crypto.createHash("sha256").update(file).digest("hex") + ".gz");
+    function retain(dir, file, bytes) {
+      const target = sourcePath(dir, file);
+      fs.mkdirSync(path.dirname(target), { recursive: true, mode: 448 });
+      fs.writeFileSync(target, zlib.gzipSync(bytes, { level: 1 }), { mode: 384 });
+    }
+    function readSource(dir, name) {
+      const file = sourcePath(dir, name);
+      if (!fs.lstatSync(file).isFile()) throw Error("Expected retained source file");
+      return zlib.gunzipSync(fs.readFileSync(file), { maxOutputLength: 2097152 });
+    }
+    function listing(a, db, ports, locate, allowSource, testing) {
+      const get = db.prepare("select raw from records where type='symbol' and id=?");
+      const body = db.prepare("select raw from records where method=? and type in ('call','guard','fact') order by line, id limit 501");
+      const parents = db.prepare("select c.method from targets t join records c on c.type='call' and c.id=t.call_id where t.target_id=? limit 65");
+      const entries = /* @__PURE__ */ new Set(), attached = /* @__PURE__ */ new Map(), pending = /* @__PURE__ */ new Set(), methods = [], files = /* @__PURE__ */ new Map();
+      let limited = false, size = 0, used = 0;
+      ports.forEach(({ method, detail }, index) => {
+        if (!attached.has(method)) attached.set(method, []);
+        attached.get(method).push(index);
+        if (["http-ingress", "kafka-consume", "scheduled"].includes(detail.type)) entries.add(method);
+      });
+      for (const id of attached.keys()) pending.add(id);
+      for (const id of pending) {
+        if (entries.has(id)) continue;
+        const incoming = parents.all(id);
+        if (incoming.length > 64) limited = true;
+        for (const p of incoming.slice(0, 64)) pending.add(p.method);
+        if (pending.size >= 512) {
+          limited = true;
+          break;
+        }
+      }
+      function source(m) {
+        if (!allowSource || !m.file || !Number.isInteger(m.line) || !Number.isInteger(m.endLine) || m.line < 1 || m.endLine < m.line) return;
+        if (!files.has(m.file)) {
+          if (used > 16e6) {
+            limited = true;
+            return;
+          }
+          try {
+            const text = readSource(a.dir, m.file);
+            used += text.length;
+            files.set(m.file, text.toString("utf8").split(/\r?\n/));
+          } catch {
+            files.set(m.file, null);
+          }
+        }
+        const lines = files.get(m.file);
+        if (!lines || lines.length < m.endLine) return;
+        const slice = lines.slice(m.line - 1, m.endLine);
+        if (slice.length > 600 || slice.join("\n").length > 64e3) {
+          limited = true;
+          return;
+        }
+        return slice;
+      }
+      for (const id of pending) {
+        if (methods.length >= 512 || size > 18e5) {
+          limited = true;
+          break;
+        }
+        const raw = get.get(id);
+        if (!raw) {
+          limited = true;
+          continue;
+        }
+        const m = JSON.parse(raw.raw), loc = locate(m), lines = source(m), calls = [], fragments = [];
+        const records = body.all(id);
+        if (records.length > 500) limited = true;
+        for (const item of records.slice(0, 500)) {
+          const r = JSON.parse(item.raw);
+          if (!r.line) continue;
+          if (r.type === "call") {
+            if (r.targetsTruncated || r.targets?.length > 20) limited = true;
+            for (const target of (r.targets || []).slice(0, 20)) {
+              if (pending.size >= 1024 && !pending.has(String(target))) {
+                limited = true;
+                continue;
+              }
+              pending.add(String(target));
+              calls.push({ target: String(target), line: r.line, args: testing ? r.arguments?.filter((a2) => a2.index > 0).map((a2) => ({ index: a2.index, code: a2.code })) : void 0, callback: r.callbackTargets?.includes(target) || void 0 });
+            }
+          }
+          const code = r.expression || r.code;
+          if ((!lines || testing) && code) fragments.push({ line: r.line, code: code.slice(0, 1200), kind: r.type === "guard" ? "guard" : r.kind, control: testing && r.type === "guard" ? r.kind : void 0 });
+        }
+        const method = { ...loc, id, params: testing ? m.parameters?.map((p) => ({ name: p.name, index: p.index })) : void 0, name: m.fullName || m.name, lines, fragments, calls, ports: attached.get(id) || [], entry: entries.has(id) };
+        size += Buffer.byteLength(JSON.stringify(method));
+        methods.push(method);
+      }
+      return { methods, limited, excerpts: methods.some((m) => !m.lines) };
+    }
+    module2.exports = { listing, retain, readSource };
+  }
+});
+
+// lib/input-types.js
+var require_input_types = __commonJS({
+  "lib/input-types.js"(exports2, module2) {
+    function declarations(a, db, method, params, warnings) {
+      const files = /* @__PURE__ */ new Map();
+      function read(file) {
+        if (!files.has(file)) {
+          if (files.size >= 12) return;
+          let parsed;
+          try {
+            const bytes = require_semantic_listing().readSource(a.dir, file);
+            if (bytes.length <= 512 * 1024) parsed = require_codegraph().parseFile(file, bytes.toString());
+          } catch {
+          }
+          files.set(file, parsed);
+          if (!parsed) warnings.add("Java declaration unavailable for " + file + ". Supply types for missing fields or erased generics.");
+        }
+        return files.get(file);
+      }
+      const main = read(method.file);
+      const matching = main?.classes.flatMap((c) => c.methods).filter((m) => m.name === method.name && method.line >= m.startLine && method.line <= m.line && m.params.length === params.length && m.params.every((p, i) => p.name === params[i].name));
+      const signature = matching?.length === 1 ? matching[0].params : [];
+      function lookup(type, context = main) {
+        const name = type.split(/[.$]/).pop();
+        const qualified = type.includes(".") ? type : context?.imports[name];
+        const matches = (c) => qualified ? c.id === qualified.replaceAll("$", ".") : c.name === name;
+        const local = context?.classes.filter(matches) || [];
+        if (local.length === 1) return { declaration: local[0], context };
+        const types = db.prepare("select raw from records where type='type' and name=? limit 33").all(name).map((row) => JSON.parse(row.raw));
+        if (types.length > 32) return;
+        const exact = types.filter((t) => t.fullName === (qualified || [context?.pkg, name].filter(Boolean).join(".")));
+        const candidates = exact.length || qualified ? exact : types;
+        if (candidates.length !== 1) return;
+        const source = read(candidates[0].file);
+        const found = source?.classes.filter(matches);
+        if (found?.length === 1) return { declaration: found[0], context: source };
+      }
+      return { signature, lookup };
+    }
+    var literal = /^(?:"([^"\\]{0,128})"|'([^'\\]{0,128})'|(-?\d+(?:\.\d+)?)[LlFfDd]?|(\btrue\b|\bfalse\b))/;
+    function guardHints(guards, params) {
+      const hints = /* @__PURE__ */ new Map();
+      function add(path, type, value) {
+        if (!hints.has(path)) hints.set(path, { type, values: /* @__PURE__ */ new Set() });
+        const h = hints.get(path);
+        if (value !== void 0 && h.values.size < 12) h.values.add(value);
+      }
+      for (const { expression } of guards) {
+        const text = expression.slice(0, 2e3).replace(/\.get([A-Z])(\w*)\(\)/g, (_, ch, rest) => "." + ch.toLowerCase() + rest).replace(/\.get\(\d+\)|\[\d+\]/g, "[]").replace(/\(\)/g, "").replaceAll("?.", ".");
+        for (const m of text.matchAll(/[A-Za-z_$][\w$]*(?:\[\]|\.[\w$]+)*/g)) {
+          let path = m[0];
+          const root = path.split(/[.\[]/, 1)[0];
+          if (!params.some((p) => root === p.name)) continue;
+          const tail = text.slice(m.index + path.length);
+          const member = path.match(/\.(contains|includes|has|equals)$/)?.[1];
+          const size = path.match(/\.(size|length|isEmpty)$/)?.[1];
+          if (size) {
+            add(path.slice(0, -size.length - 1), size === "size" ? "Set" : "List");
+            continue;
+          }
+          const op = tail.match(member ? /^\s*\(\s*/ : /^\s*(===?|!==?|<=?|>=?)\s*/);
+          if (!op) {
+            if (!member && /(?:^|&&|\|\||\()\s*!?\s*$/.test(text.slice(0, m.index)) && /^\s*(?:$|&&|\|\||\))/.test(tail)) add(path, "boolean");
+            continue;
+          }
+          if (member) path = path.slice(0, -member.length - 1);
+          if (member && member !== "equals") {
+            add(path, member === "has" ? "Set" : "List");
+            path += "[]";
+          }
+          const match = tail.slice(op[0].length).match(literal);
+          if (!match) continue;
+          if (match[3]) add(path, "Number", Number(match[3]));
+          else if (match[4]) add(path, "boolean", match[4] === "true");
+          else add(path, "String", match[1] ?? match[2]);
+        }
+      }
+      return hints;
+    }
+    var integers = /* @__PURE__ */ new Map([
+      ["byte", 128],
+      ["short", 32768],
+      ["int", 2147483648],
+      ["integer", 2147483648],
+      ["long", 2 ** 53]
+    ]);
+    function scalarValues(path, kind, hints, override) {
+      let defaults, valid;
+      if (kind === "boolean") {
+        defaults = [false, true];
+        valid = (v) => typeof v === "boolean";
+      } else if (["string", "char", "character", "charsequence"].includes(kind)) {
+        const char = kind === "char" || kind === "character";
+        defaults = char ? ["a", " ", "0"] : ["", "a", " ", "\xE9"];
+        valid = (v) => typeof v === "string" && (!char || v.length === 1);
+      } else if (integers.has(kind) || ["float", "double", "number", "bigdecimal"].includes(kind)) {
+        const bound = integers.get(kind);
+        defaults = bound ? [0, 1, -1, bound - 1, Math.max(-bound, Number.MIN_SAFE_INTEGER)] : [0, 1, -1, 0.5, -0.5];
+        valid = (v) => Number.isFinite(v) && (!bound || Number.isSafeInteger(v) && v >= -bound && v < bound) && (kind !== "float" || Number.isFinite(Math.fround(v)));
+        hints = hints.flatMap((v) => typeof v === "number" ? [v, v - 1, v + 1] : []);
+      } else return;
+      if (override && !override.every(valid)) throw Error("Invalid value for " + path + " (" + kind + ")");
+      return [...new Set(override || [...defaults, ...hints].filter(valid))];
+    }
+    module2.exports = { declarations, guardHints, scalarValues };
+  }
+});
+
+// lib/semantic-inputs.js
+var require_semantic_inputs = __commonJS({
+  "lib/semantic-inputs.js"(exports2, module2) {
+    var D = require_input_domains();
+    var { declarations, guardHints, scalarValues } = require_input_types();
+    function generate(a, db, origin, args) {
+      const { method, nodeId, types = {}, values = {}, seed = 42, limit = 128, maxSize = 2, includeNulls = false } = args;
+      const coverage = JSON.parse(db.prepare("select value from metadata where key='coverage'").get().value);
+      const base = { analysis: a.id, language: a.language, projectionTruncated: !!coverage.summary.truncated, gaps: [] };
+      const rows = db.prepare("select raw from records where type='symbol' and (name=? or full_name=?) and (? is null or id=?) order by file,line,id limit 21").all(method, method, nodeId ?? null, nodeId ?? null).map((row) => JSON.parse(row.raw));
+      function identify(m2) {
+        const { repo, sha, file } = origin(a, m2.file);
+        return { nodeId: String(m2.id), name: m2.name, fullName: m2.fullName, signature: m2.signature, repo, sha, file, line: m2.line };
+      }
+      if (rows.length !== 1) return {
+        ...base,
+        ready: false,
+        candidates: rows.slice(0, 20).map(identify),
+        candidatesTruncated: rows.length > 20,
+        hint: rows.length ? "Repeat with the nodeId of one candidate." : "Check the exact name and analysis with semantic_search."
+      };
+      const m = rows[0];
+      const params = (m.parameters || []).filter((p) => p.index > 0).sort((x, y) => x.index - y.index);
+      if (!m.parameters || m.parameters.length >= 100 || params.some((p, i) => !p.name || p.index !== i + 1) || new Set(params.map((p) => p.name)).size !== params.length)
+        throw Error("Joern parameter list missing, ambiguous or potentially truncated. Check the retained symbol.");
+      const guards = db.prepare("select raw from records where type='guard' and method=? order by line,id limit 65").all(String(m.id)).map((row) => JSON.parse(row.raw));
+      const warnings = /* @__PURE__ */ new Set(), unresolved = /* @__PURE__ */ new Set();
+      if (guards.length > 64) warnings.add("Used the first 64 Joern guards.");
+      if (base.projectionTruncated) warnings.add("Joern projection truncated. Some guards or types may be missing.");
+      const hints = guardHints(guards.slice(0, 64), params);
+      const java = a.language === "java";
+      if (java && !args.listingSource) warnings.add("Source access unavailable. Using Joern types and hints only.");
+      const source = java && args.listingSource ? declarations(a, db, m, params, warnings) : null;
+      const usedTypes = /* @__PURE__ */ new Set(), usedValues = /* @__PURE__ */ new Set();
+      const paths = [.../* @__PURE__ */ new Set([...Object.keys(types), ...Object.keys(values), ...hints.keys()])];
+      let nodes = 0, expanded = 0;
+      function build(path, declared, context, stack = [], weight = 1) {
+        if (++nodes > 128 || (expanded += weight) > 1024 || path.length > 512)
+          throw Error("Input shape exceeds the field budget. Reduce maxSize or simplify types.");
+        const hint = hints.get(path);
+        let type = declared, from = "declaration";
+        if (Object.hasOwn(types, path)) {
+          usedTypes.add(path);
+          type = types[path];
+          from = "types";
+        } else if (!type || /^(?:any|unknown|object|java.lang.Object|<unknown>|<empty>|<unresolvedNamespace>.*)$/i.test(type)) {
+          type = hint?.type;
+          from = "guard";
+          if (paths.some((p) => p.startsWith(path + "[]"))) type = hint?.type === "Set" ? "Set" : "List";
+          else if (paths.some((p) => p.startsWith(path + "."))) type = "Object";
+          if (!type && Object.hasOwn(values, path)) {
+            type = typeof values[path][0];
+            from = "values";
+          }
+          if (!type && !java) {
+            type = "any";
+            from = "fallback";
+            warnings.add("Unknown JS type at " + path + ". Supply types to replace mixed scalar examples.");
+          }
+        }
+        type = (type || "unknown").trim();
+        const meta = { path, type, from };
+        const nullable = includeNulls && !(java && /^(boolean|byte|short|int|long|float|double|char)$/.test(type));
+        const override = Object.hasOwn(values, path) ? values[path] : void 0;
+        const simple = type.split(".").pop().toLowerCase();
+        const array = type.endsWith("[]");
+        const collection = type.match(/^(?:[\w$.]+\.)?(List|ArrayList|Collection|Iterable|Set|HashSet|LinkedHashSet|Array)(?:<(.+)>)?$/i);
+        const scalars = !collection && !array && scalarValues(path, simple, [...hint?.values || []], override);
+        let domain;
+        if (scalars || !java && simple === "any") {
+          if (override) usedValues.add(path);
+          meta.kind = "scalar";
+          meta.values = scalars || [...new Set(override || [0, 1, -1, "", "a", false, true])];
+          domain = D.scalar(meta.values);
+        } else if (stack.length >= 6 || java && stack.includes(type)) {
+          warnings.add("Stopped recursive or deep input at " + path + " with null.");
+          meta.kind = "cutoff";
+          domain = D.scalar([null]);
+        } else if (array || collection) {
+          const set = !array && /set$/i.test(collection[1]);
+          const child = build(path + "[]", array ? type.slice(0, -2) : collection[2], context, [...stack, type], weight * Math.max(1, maxSize));
+          meta.kind = set ? "set" : "list";
+          meta.element = child.meta;
+          domain = D.collection(child.domain, set, maxSize);
+        } else {
+          const found = source?.lookup(type, context);
+          let fields = found?.declaration.fields.filter((f) => !f.static);
+          if (found) {
+            meta.className = found.declaration.id;
+            if (found.declaration.ext.length) warnings.add("Only declared fields included at " + path + ".");
+          } else {
+            const names = paths.filter((p) => p.startsWith(path + ".")).map((p) => p.slice(path.length + 1).split(/[.\[]/, 1)[0]);
+            fields = [...new Set(names)].filter((n) => /^[a-zA-Z_$][\w$]*$/.test(n)).map((name) => ({ name }));
+            if (fields.length) warnings.add("Inferred object shape at " + path + " from guards or hints. Check missing fields.");
+          }
+          if (!fields.length) unresolved.add(path);
+          const ancestors = [...stack, found?.declaration.name || type];
+          const children = fields.map((f) => build(path + "." + f.name, f.type, found?.context, ancestors, weight));
+          meta.kind = "object";
+          meta.fields = children.map((c) => c.meta);
+          domain = D.product(children.map((c) => c.domain), (items) => Object.fromEntries(items.map((v, i) => [fields[i].name, v])));
+        }
+        if (nullable && meta.kind !== "cutoff") {
+          meta.nullable = true;
+          domain = D.union([domain, D.scalar([null])]);
+        }
+        return { domain, meta };
+      }
+      const inputs = params.map((p, i) => {
+        const declaration = source?.signature[i]?.type;
+        const input = build(p.name, declaration || p.type);
+        if (!declaration && input.meta.from === "declaration") input.meta.from = "joern";
+        Object.assign(input.meta, { name: p.name, joernType: p.type, index: p.index });
+        return input;
+      });
+      for (const [options, used, name] of [[types, usedTypes, "types"], [values, usedValues, "values"]]) {
+        for (const path of Object.keys(options)) if (!used.has(path)) throw Error("Unused " + name + " path: " + path + ". Check parameter names and use [] for elements.");
+      }
+      const result = {
+        ...base,
+        method: identify(m),
+        parameters: inputs.map((i) => i.meta),
+        seed,
+        limit,
+        maxSize,
+        includeNulls,
+        guards: guards.slice(0, 64).map(({ line, expression }) => ({ line, expression })),
+        warnings: [...warnings],
+        unresolved: [...unresolved],
+        ready: !unresolved.size
+      };
+      if (unresolved.size) return { ...result, hint: 'Supply types for unresolved paths or their fields, e.g. {"order.qty":"int"}. Check source access and the retained revision.' };
+      const sampled = D.sample(D.product(inputs.map((i) => i.domain), (items) => items), limit, seed, args.offset);
+      return {
+        ...result,
+        ...sampled,
+        hints: [
+          "Each case is one argument array in parameter order. Convert set arrays to sets and objects to your DTOs before calling the method.",
+          "Assert a property for each case. Save failing tuples, then simplify fields or shorten collections to isolate the failure.",
+          sampled.exhaustive ? "All tuples in these finite domains were generated. Measure branch coverage separately." : sampled.strategy === "sample" ? 'Sample only. Change seed or pass offset "0" to enumerate all pages.' : sampled.nextOffset ? "Continue with nextOffset as offset and keep the same domains." : "Final page of the enumeration."
+        ]
+      };
+    }
+    module2.exports = { generate };
+  }
+});
+
 // lib/column-lineage.js
 var require_column_lineage = __commonJS({
   "lib/column-lineage.js"(exports2, module2) {
@@ -2416,107 +2892,6 @@ var require_semantic_effects = __commonJS({
       });
     }
     module2.exports = { summarize, statement, destination, branches };
-  }
-});
-
-// lib/semantic-listing.js
-var require_semantic_listing = __commonJS({
-  "lib/semantic-listing.js"(exports2, module2) {
-    var fs = require("node:fs");
-    var path = require("node:path");
-    var crypto = require("node:crypto");
-    var zlib = require("node:zlib");
-    var sourcePath = (dir, file) => path.join(dir, "listing", crypto.createHash("sha256").update(file).digest("hex") + ".gz");
-    function retain(dir, file, bytes) {
-      const target = sourcePath(dir, file);
-      fs.mkdirSync(path.dirname(target), { recursive: true, mode: 448 });
-      fs.writeFileSync(target, zlib.gzipSync(bytes, { level: 1 }), { mode: 384 });
-    }
-    function listing(a, db, ports, locate, allowSource, testing) {
-      const get = db.prepare("select raw from records where type='symbol' and id=?");
-      const body = db.prepare("select raw from records where method=? and type in ('call','guard','fact') order by line, id limit 501");
-      const parents = db.prepare("select c.method from targets t join records c on c.type='call' and c.id=t.call_id where t.target_id=? limit 65");
-      const entries = /* @__PURE__ */ new Set(), attached = /* @__PURE__ */ new Map(), pending = /* @__PURE__ */ new Set(), methods = [], files = /* @__PURE__ */ new Map();
-      let limited = false, size = 0, used = 0;
-      ports.forEach(({ method, detail }, index) => {
-        if (!attached.has(method)) attached.set(method, []);
-        attached.get(method).push(index);
-        if (["http-ingress", "kafka-consume", "scheduled"].includes(detail.type)) entries.add(method);
-      });
-      for (const id of attached.keys()) pending.add(id);
-      for (const id of pending) {
-        if (entries.has(id)) continue;
-        const incoming = parents.all(id);
-        if (incoming.length > 64) limited = true;
-        for (const p of incoming.slice(0, 64)) pending.add(p.method);
-        if (pending.size >= 512) {
-          limited = true;
-          break;
-        }
-      }
-      function source(m) {
-        if (!allowSource || !m.file || !Number.isInteger(m.line) || !Number.isInteger(m.endLine) || m.line < 1 || m.endLine < m.line) return;
-        if (!files.has(m.file)) {
-          if (used > 16e6) {
-            limited = true;
-            return;
-          }
-          try {
-            const file = sourcePath(a.dir, m.file);
-            if (!fs.lstatSync(file).isFile()) return;
-            const text = zlib.gunzipSync(fs.readFileSync(file), { maxOutputLength: 2097152 });
-            used += text.length;
-            files.set(m.file, text.toString("utf8").split(/\r?\n/));
-          } catch {
-            files.set(m.file, null);
-          }
-        }
-        const lines = files.get(m.file);
-        if (!lines || lines.length < m.endLine) return;
-        const slice = lines.slice(m.line - 1, m.endLine);
-        if (slice.length > 600 || slice.join("\n").length > 64e3) {
-          limited = true;
-          return;
-        }
-        return slice;
-      }
-      for (const id of pending) {
-        if (methods.length >= 512 || size > 18e5) {
-          limited = true;
-          break;
-        }
-        const raw = get.get(id);
-        if (!raw) {
-          limited = true;
-          continue;
-        }
-        const m = JSON.parse(raw.raw), loc = locate(m), lines = source(m), calls = [], fragments = [];
-        const records = body.all(id);
-        if (records.length > 500) limited = true;
-        for (const item of records.slice(0, 500)) {
-          const r = JSON.parse(item.raw);
-          if (!r.line) continue;
-          if (r.type === "call") {
-            if (r.targetsTruncated || r.targets?.length > 20) limited = true;
-            for (const target of (r.targets || []).slice(0, 20)) {
-              if (pending.size >= 1024 && !pending.has(String(target))) {
-                limited = true;
-                continue;
-              }
-              pending.add(String(target));
-              calls.push({ target: String(target), line: r.line, args: testing ? r.arguments?.filter((a2) => a2.index > 0).map((a2) => ({ index: a2.index, code: a2.code })) : void 0, callback: r.callbackTargets?.includes(target) || void 0 });
-            }
-          }
-          const code = r.expression || r.code;
-          if ((!lines || testing) && code) fragments.push({ line: r.line, code: code.slice(0, 1200), kind: r.type === "guard" ? "guard" : r.kind, control: testing && r.type === "guard" ? r.kind : void 0 });
-        }
-        const method = { ...loc, id, params: testing ? m.parameters?.map((p) => ({ name: p.name, index: p.index })) : void 0, name: m.fullName || m.name, lines, fragments, calls, ports: attached.get(id) || [], entry: entries.has(id) };
-        size += Buffer.byteLength(JSON.stringify(method));
-        methods.push(method);
-      }
-      return { methods, limited, excerpts: methods.some((m) => !m.lines) };
-    }
-    module2.exports = { listing, retain };
   }
 });
 
@@ -3536,6 +3911,7 @@ var require_semantic_query_engine = __commonJS({
       const databases = [];
       try {
         for (const a of analyses) databases.push(await index(a));
+        if (args.operation === "inputs") return require_semantic_inputs().generate(analyses[0], databases[0], origin, args);
         if (args.operation === "snapshot") return require_semantic_snapshot().snapshot(analyses, databases, origin, args);
         const graph = createGraph(analyses, databases, { ...options, budgetMs: args.budgetMs, receiver: args.from?.receiver }), operation = args.operation || "symbols", mode = args.mode || "reachability", limit = bounded(args.limit, 30, 1, 200), maxHops = bounded(args.maxHops, 8, 1, 100), maxPaths = bounded(args.maxPaths, 8, 1, 20), deadline = Date.now() + bounded(args.budgetMs, 5e3, 100, 3e4);
         const coverage = databases.map((db, i) => ({ analysisId: analyses[i].id, ...JSON.parse(db.prepare("select value from metadata where key=?").get("coverage").value) }));
