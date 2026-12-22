@@ -70,7 +70,8 @@ test('real entry traversal isolates rejection, keeps branch predicates, source a
     assert.equal(a.from.name,'submit');
     return {state:'running',operation:'flowmap',job:'j'};
   });
-  const queued=await call({analysis:'id',entry:'submit',waitMs:0});
+  const queued=await call({analysis:'id',entry:'submit',lens:'effects',waitMs:0});
+  assert.equal(queued.next.arguments.lens,'effects');
   assert.equal(queued.next.tool,'tla_path');
   const r=await call(queued.next.arguments),data=load(r);
   assert.equal(r.path,2);
@@ -83,6 +84,34 @@ test('real entry traversal isolates rejection, keeps branch predicates, source a
   assert.ok(r.truncated && r.gaps.includes('loop-bounded'));
   const other=await call({job:'j',path:1});
   assert.equal(other.outcome,'throw');
+  const [reject]=data.alternatives;
+  assert.equal(reject.path,1);
+  assert.equal(reject.outcome,'throw');
+  assert.deepEqual(reject.export,load(other).export);
+  assert.equal(reject.groups.some(g=>g.effects),false);
+  assert.equal(data.lens,'effects');
+  assert.equal(data.omittedPaths,0);
   assert.deepEqual(other.effects,[]);
   await assert.rejects(call({job:'j',path:3}),/Choose path/);
+});
+
+test('inline data links preserve occurrence identity, hints and independent upstream and downstream slices',async()=>{
+  const F=require('../web/tla-flow');
+  const g=F.graph({steps:Array.from({length:6},()=>({kind:'change'})),flow:{
+    parameters:[{name:'id',to:0},{name:'amount',to:1}],writes:[{name:'total',at:1},{name:'total',at:4}],
+    edges:[{from:0,to:2,via:'name'},{from:1,to:2,via:'Joern'},{from:2,to:3,via:'binding'},
+      {from:3,to:2,via:'callee'},{from:4,to:5,via:'expression'}],
+    fields:[{name:'invoice.total',at:3,via:'setter',expression:'total'}]
+  }});
+  assert.deepEqual([...F.slice(g,'s1').vertices.keys()],['p1','s1','s2','s3','f0']);
+  assert.deepEqual([...F.slice(g,'s4').vertices.keys()],['s4','s5']);
+  assert.deepEqual(F.slice(g,'s1').edges.map(e=>e.via).sort(),['Joern','binding','callee','parameter','setter']);
+  assert.equal(F.tracks(g).length,g.edges.length);
+  assert.equal(F.fork({siteIds:['s1','s2','s1']},{siteIds:['s1','s2','s3']}),2);
+  assert.equal(F.target({effects:[{kind:'kafka-produce',target:'{"topicExpression":"this.sentTopic"}'}]}),'this.sentTopic (expression)');
+  const demo=load(await call({demo:true,lens:'data'}));
+  assert.equal(demo.lens,'data');
+  assert.equal(F.graph(demo).edges.length,11);
+  assert.equal(F.graph(load(await call({steps:['a','b']}))).edges.length,0);
+  await assert.rejects(call({demo:true,lens:'unsupported'}),{code:'DT_ARGUMENT_INVALID'});
 });

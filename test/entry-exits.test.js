@@ -217,3 +217,15 @@ test('two invocations of one helper populate different nested receivers and keep
   assert.notEqual(fields[0].i,fields[1].i);
   assert.deepEqual(fields.map(f=>f.from.map(k=>r.sites[k].code)),[['fill(a, id)'],['fill(b, tax)']]);
 });
+
+test('diagram exposes all local dependencies including parameter uses and callee returns without changing ordinary reports',()=>{
+  const raw={flowMap:graph()};
+  assert.equal(report(raw).paths.at(-1).flow,undefined);
+  const r=report(raw,null,{diagram:true}),ok=r.paths.at(-1);
+  const site=i=>r.sites[ok.steps[i]];
+  assert.ok(ok.flow.edges.some(e=>e.via==='callee'&&site(e.from).kind==='return'&&site(e.to).code==='price(id)'));
+  assert.ok(ok.flow.edges.some(e=>e.via==='binding'&&site(e.to).method==='price'));
+  assert.ok(ok.flow.parameters.some(p=>p.name==='tax'&&site(p.to).kind==='change'));
+  assert.ok(ok.flow.writes.some(w=>w.name==='value'&&site(w.at).kind==='change'));
+  assert.deepEqual(r.paths[0].flow.edges,[]);
+});

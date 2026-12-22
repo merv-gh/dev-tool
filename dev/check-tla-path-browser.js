@@ -34,6 +34,14 @@ async function run(){
     try {await page.goto('http://127.0.0.1:'+host.address().port);} finally {host.close();}
     const frame=page.frameLocator('iframe'), stage=frame.locator('#tp-stage');
 
+    const mode=name=>frame.locator('[data-mode="'+name+'"]').click();
+    await frame.locator('.inline-result[open] #tp-plot svg').waitFor();
+    assert.equal(await frame.locator('[data-block]').count(),4);
+    await mode('data');
+    assert.equal(await frame.locator('#tp-field option').count(),6);
+    await mode('effects');
+    assert.equal(await frame.locator('#tp-plot [data-go]').count(),3);
+    await mode('map');
     await frame.locator('.inline-result[open] .ecs-canvas .shell').waitFor();
     await page.waitForTimeout(500);
     if(process.argv[2]) await frame.locator('.inline-result').screenshot({path:process.argv[2]});
@@ -74,6 +82,7 @@ async function run(){
     const embedded=await fetch(base+location.pathname+location.search);
     assert.ok(embedded.ok);
     await preview.locator('iframe').evaluate((iframe,html)=>{iframe.srcdoc=html;},await embedded.text());
+    await preview.frameLocator('iframe').locator('[data-mode="map"]').click();
     await preview.frameLocator('iframe').locator('#tp-stage [data-node-color]').nth(6).waitFor({timeout:5000});
     assert.deepEqual(errors,[]);
     console.log('Verified inline demo, code and package toggles, TLA+ download and narrow dark layout.');

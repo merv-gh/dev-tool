@@ -129,6 +129,57 @@ Run `node dev/check-tla-path-browser.js` with Playwright Chromium installed to
 exercise the OpenAPI response in a sandboxed iframe. Optional first and second
 arguments save collapsed and expanded PNGs. A third file path saves the standalone HTML demo.
 
+### Follow a branch through code
+
+Use **Play** to follow a possible path. **Back**, **Next**, the arrow keys
+and the scrubber select individual occurrences, including repeated calls.
+Space toggles playback when the document has focus. Select a different
+branch to jump to the first divergence and compare the external calls.
+The displayed code, assumptions, TLA+ module and JSON download follow the
+selected path. The coverage check always uses the entire retained report.
+
+| Initial `lens` | What the view shows |
+|---|---|
+| `control` (default) | Groups between external calls, guards and assumed outcomes. On paths longer than 25 steps playback skips the interior of folded groups. Expand a group to play every statement. |
+| `data` | Select a parameter, write or output field to trace producers and consumers. Solid edges are Joern links or callee returns. Dashed edges are hints from parameter names, expressions, bindings and field syntax. Select a step for the evidence labels. |
+| `effects` | One row per mapped call site, with separate service, database and Kafka lanes. Playback visits the calls in path order. Select a row to inspect the code and retained SQL. |
+| `map` | Pan and zoom on the ECS canvas. Open a node or package in the outline to inspect its contents. |
+
+The order demo has illustrative data links. A list of free-form steps supplies
+order only. On a Joern path the data view uses occurrence offsets within that
+path. It retains up to 4,096 links per path and reports omissions. Additional
+paths are embedded within a 3 MiB preview budget. For omitted alternatives
+request a specific `job` and `path`. Incomplete paths and unresolved calls are
+possible. An unresolved Kafka topic remains an expression. A call to a
+repository does not establish a commit, and a send does not prove delivery.
+
+### Run the shipping example
+
+With `DT_SEMANTIC_LIVE_URL` and `DT_SEMANTIC_LIVE_TOKEN` set for a Joern worker,
+run `node dev/tla-path-examples.js` to generate offline pages under
+`work/real-flows/` for the shipping fixture's `changeStatus` and `createFor`.
+Select the SENT branch of [ShipmentService](../test/fixtures/shipping-service/src/main/java/com/acme/ship/ShipmentService.java).
+It calls the publisher before saving the shipment. Compare the already
+delivered branch, which throws before the publish and save.
+
+Set `DT_TEST_MAVEN` to a Maven executable to generate two more pages with
+JaCoCo. This requires the fixture's dependencies and JaCoCo in the local
+Maven cache. The script uses a temporary checkout with the local dictionary
+source and a synthetic base that omits the delivered guard and SENT branch.
+The candidate restores the fixture's exact service implementation.
+[ShipmentFlowTest](../dev/tla/ShipmentFlowTest.java) uses real service and
+publisher code with a mock repository and Kafka template. It verifies call
+order, payload and absence of calls on the other branches. The SENT test alone
+covers two of four changed branches. All three tests cover four of four.
+Configure the pinned TLC runner to check both verdicts.
+
+To include the order and pricing pages, set `DT_FEATURE_DEMO` to
+`$PWD/work/real-flows` and run
+`node --test test/entry-exits.live.test.js test/feature-coverage.live.test.js`
+with the same worker and Maven settings. Then run
+`node dev/check-tla-examples.js` with Playwright Chromium to check all the
+pages offline. Add `--video` with FFmpeg installed for a recorded walkthrough.
+
 ### Check feature coverage
 
 Use the same checkout for the Git diff, Joern analysis and tests. For example,

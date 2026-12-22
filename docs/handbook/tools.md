@@ -4955,7 +4955,7 @@ Workflow: [Scripts, collections and long calculations](README.md#automation) · 
 ### code
 
 Enabled JavaScript API shapes (documentation only; do not paste type annotations):
-tools.tla_path({steps?:Array<string>, title?:string, demo?:boolean, analysis?:string, entry?:string, revisionSet?:string, signature?:string, job?:string, path?:integer, workspace?:string, report?:string, base?:string, tlc?:boolean, env?:string, waitMs?:integer, all?:boolean}) — Return view unchanged. Use job and path to select another branch.
+tools.tla_path({steps?:Array<string>, lens?:"control"|"data"|"effects"|"map", title?:string, demo?:boolean, analysis?:string, entry?:string, revisionSet?:string, signature?:string, job?:string, path?:integer, workspace?:string, report?:string, base?:string, tlc?:boolean, env?:string, waitMs?:integer, all?:boolean}) — Return view unchanged. Switch control, data, effects and retained branches inline. Use job and path for another export.
 tools.which_analyses_exist({env?:"dev", versions?:boolean, workspace?:string, repo?:string, sha?:string, all?:boolean}) — Returns {analyses:[{id,repo,sha,workspace}],total}; metadata only. Use only when the requested analysis identity is unknown.
 tools.entry_exits({env?:"dev", analysis?:string, revisionSet?:string, entry:string, signature?:string, job?:string, waitMs?:integer, all?:boolean}) — Use paths[].flow with sites by step ID. Copy view for SQL and data sources.
 tools.what_happens_from({env?:"dev", analysis:string, entry:string, parameter?:string, sink?:string, argument?:integer, assumptions?:Array<{expression:string, holds:boolean}>, job?:string, waitMs?:integer, all?:boolean}) — For a combined map AND value trace, use this tool with parameter,sink,argument,assumptions: summary contains BOTH mapView and traceView plus expression/statuses. Map-only (omit trace inputs) returns {summary,mapView}; summary has entry,decisionCount,changeCount,methodExitCount,externalCallBoundaryCount,nodeCount,controlEdgeCount,hasControlCycle,graphStructureComplete,mapComplete,behaviorVerified,mapView,proofLimits. Structural counts/cycles cover every retained graph row; they do not prove runtime behavior or full source coverage. With all:true, graph is flowMap:{nodes:[{id,kind}],edges:[{from,to,kind}]}, never entryMap.graph. Combined map/trace additionally returns entryMap,valueTrace and flat trace fields in summary. Return summary unchanged for summary questions. Poll with job only.
@@ -18989,7 +18989,7 @@ Workflow: [Code search, impact and Joern](README.md#joern) · Origin: built-in
 
 ### tla_path
 
-Draw an inline TLA+ process diagram with collapsible code between service, Kafka and Postgres effects. Use {"steps":["shop.api | validate","service: stock","postgres: save","kafka: paid","reply"]} or {"demo":true}. For a static path use analysis and entry, or an entry_exits job. Add workspace to check every changed JVM line against all retained paths and test_run coverage. Optional tlc:true checks the coverage invariant.
+Draw an inline TLA+ process diagram with collapsible code between service, Kafka and Postgres effects. Use {"steps":["shop.api | validate","service: stock","postgres: save","kafka: paid","reply"]} or {"demo":true}. For a static path use analysis and entry, or an entry_exits job. Switch control flow, data flow, side effects and branches in the view. Add workspace to check changed executable JVM lines against all retained paths and test_run coverage. Optional tlc:true checks the coverage invariant.
 
 Workflow: [Code search, impact and Joern](README.md#joern) · Origin: built-in
 
@@ -19009,6 +19009,16 @@ Workflow: [Code search, impact and Joern](README.md#joern) · Origin: built-in
         "maxLength": 2000
       },
       "description": "Ordered strings. Plain code or package | code. Prefix effects with service:, kafka: or postgres:."
+    },
+    "lens": {
+      "type": "string",
+      "enum": [
+        "control",
+        "data",
+        "effects",
+        "map"
+      ],
+      "description": "Initial diagram. Defaults to control. Data links need Joern or demo:true."
     },
     "title": {
       "type": "string",

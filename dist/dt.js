@@ -18316,7 +18316,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "6ec8a779dac0645405afed84f615e470f7e12e507bca5c05e53c05aa66f855da",
+      sourceDigest: "58a399a8a78ae4bcdcedb4c9afced577fa7331bc9d56afec353fc77e6c13cb9c",
       machines: [
         {
           id: "IO.atomic-file",
@@ -77186,6 +77186,11 @@ var require_tools_tla_path = __commonJS({
       "kafka: Publish orders.placed",
       "orders.api | Return 201 Created"
     ];
+    var demoFlow = {
+      parameters: [{ name: "cart", to: 0 }],
+      writes: [{ name: "total", at: 2 }, { name: "reservation", at: 3 }, { name: "order", at: 5 }, { name: "event", at: 7 }],
+      edges: [[0, 1], [0, 2], [0, 3], [2, 4], [3, 4], [4, 5], [5, 6], [5, 7], [7, 8], [5, 9]].map(([from, to]) => ({ from, to, via: "example" }))
+    };
     function declared(text2, i) {
       text2 = text2.trim();
       const match = /^(service|http|kafka|postgres|pg)\s*:\s*([\s\S]*)$/i.exec(text2);
@@ -77237,8 +77242,7 @@ var require_tools_tla_path = __commonJS({
       }
       return groups;
     }
-    function build(title, steps, context2) {
-      const groups = segment(steps);
+    function build(title, steps, context2, groups = segment(steps)) {
       if (groups.length > 399) throw invalid("Path exceeds 399 TLA+ actions. Select a shorter entry or path.");
       const states = [{ id: "Start" }], transitions = [];
       for (const [i, g] of groups.entries()) {
@@ -77265,7 +77269,36 @@ var require_tools_tla_path = __commonJS({
       const scores = paths.map((p) => (p.outcome === "incomplete" ? -1e3 : 0) + p.steps.filter((id) => atSite(sites[id]).length).length);
       const number = path3 || scores.indexOf(Math.max(...scores)) + 1;
       const selected = paths[number - 1];
-      return { path: number, pathCount: paths.length, outcome: selected.outcome, steps: selected.steps.map((id) => sites[id]) };
+      return {
+        path: number,
+        pathCount: paths.length,
+        outcome: selected.outcome,
+        steps: selected.steps.map((id) => sites[id]),
+        siteIds: selected.steps,
+        flow: selected.flow
+      };
+    }
+    function branches(data, report) {
+      let budget = Math.min(3 * 1024 * 1024, 19e6 - Buffer.byteLength(JSON.stringify(data)));
+      data.alternatives = [];
+      for (const [i, p] of report.paths.entries()) {
+        if (budget <= 0) break;
+        if (i + 1 === data.path) continue;
+        const steps = p.steps.map((id) => report.sites[id]), groups = segment(steps);
+        if (groups.length > 399) continue;
+        let branch;
+        try {
+          branch = build(data.title, steps, { path: i + 1, outcome: p.outcome, siteIds: p.steps, flow: p.flow }, groups);
+        } catch (e) {
+          if (e.code === "DT_ARGUMENT_INVALID" && e.message === "Model must fit 256 KiB") continue;
+          throw e;
+        }
+        const size = Buffer.byteLength(JSON.stringify(branch));
+        if (size > budget) break;
+        budget -= size;
+        data.alternatives.push(branch);
+      }
+      data.omittedPaths = report.paths.length - 1 - data.alternatives.length;
     }
     async function run(a) {
       const title = a.title?.trim();
@@ -77281,14 +77314,14 @@ var require_tools_tla_path = __commonJS({
         data = build(
           title || (a.demo ? "Place an order" : "Feature path"),
           (a.demo ? demo : a.steps).map(declared),
-          { origin: a.demo ? "Demo" : "Declared", path: 1, pathCount: 1 }
+          { origin: a.demo ? "Demo" : "Declared", path: 1, pathCount: 1, ...a.demo ? { flow: demoFlow } : {} }
         );
       } else {
         if (a.job ? a.entry || a.analysis || a.revisionSet || a.signature : !a.entry || !!a.analysis === !!a.revisionSet)
           throw invalid("Supply steps, demo:true, analysis + entry, revisionSet + entry, or job.");
-        const value = await require_entry_exits().queryEntry(a);
+        const value = await require_entry_exits().queryEntry(a, { diagram: true });
         if (["running", "queued"].includes(value.state))
-          return { ...value, next: { tool: "tla_path", arguments: { job: value.job, path: a.path, title, workspace: a.workspace, base: a.base, report: a.report, tlc: a.tlc } } };
+          return { ...value, next: { tool: "tla_path", arguments: { job: value.job, path: a.path, title, lens: a.lens, workspace: a.workspace, base: a.base, report: a.report, tlc: a.tlc } } };
         if (!value.report) return value;
         const { report, raw } = value, selected = select(report, a.path);
         if (!selected) return {
@@ -77311,7 +77344,9 @@ var require_tools_tla_path = __commonJS({
           unplaced: report.unplaced,
           assumptions: report.assumptions
         });
+        branches(data, report);
       }
+      if (a.lens) data.lens = a.lens;
       const { origin, path: path3, pathCount, outcome, job, truncated, gaps, groups } = data;
       const effects = groups.filter((g) => g.effects);
       const guards = data.steps.filter((s) => s.assume).map((s) => s.assume + " \xB7 " + String(s.code).slice(0, 100));
@@ -77353,10 +77388,11 @@ var require_tools_tla_path = __commonJS({
       group: "semantic",
       origin: "built-in",
       strictInput: true,
-      description: 'Draw an inline TLA+ process diagram with collapsible code between service, Kafka and Postgres effects. Use {"steps":["shop.api | validate","service: stock","postgres: save","kafka: paid","reply"]} or {"demo":true}. For a static path use analysis and entry, or an entry_exits job. Add workspace to check every changed JVM line against all retained paths and test_run coverage. Optional tlc:true checks the coverage invariant.',
-      codeHint: "Return view unchanged. Use job and path to select another branch.",
+      description: 'Draw an inline TLA+ process diagram with collapsible code between service, Kafka and Postgres effects. Use {"steps":["shop.api | validate","service: stock","postgres: save","kafka: paid","reply"]} or {"demo":true}. For a static path use analysis and entry, or an entry_exits job. Switch control flow, data flow, side effects and branches in the view. Add workspace to check changed executable JVM lines against all retained paths and test_run coverage. Optional tlc:true checks the coverage invariant.',
+      codeHint: "Return view unchanged. Switch control, data, effects and retained branches inline. Use job and path for another export.",
       input: {
         steps: { type: "array", minItems: 1, maxItems: 399, items: { type: "string", minLength: 1, maxLength: 2e3 }, description: "Ordered strings. Plain code or package | code. Prefix effects with service:, kafka: or postgres:." },
+        lens: { type: "string", enum: ["control", "data", "effects", "map"], description: "Initial diagram. Defaults to control. Data links need Joern or demo:true." },
         title: { ...text("Optional heading"), maxLength: 160 },
         demo: { type: "boolean", description: "Use the order demo alone." },
         analysis: text("ID from which_analyses_exist"),
@@ -77489,7 +77525,26 @@ var require_entry_exits = __commonJS({
       if (rest.startsWith("&&") && previous.truth === "false" && !rest.includes("||")) return "false";
     }
     var { outputWrites } = require_entry_output();
-    function report(raw, base) {
+    function diagramFlow(rows, result, sites) {
+      const edges = [], parameters = [], writes = [];
+      let omitted = 0;
+      const edge = (from, to, via) => {
+        if (edges.length < 4096) edges.push({ from, to, via });
+        else omitted++;
+      };
+      for (const [to, r] of rows.entries()) {
+        for (const [from, label] of r.parents) edge(from, to, label);
+        if (r.returned !== void 0 && rows[r.returned].node.kind === "return") edge(r.returned, to, "callee");
+        if (r.node.kind !== "entry" && r.parameters.length) {
+          if (r.frame.parent) edge(r.frame.at, to, "binding");
+          else for (const p of r.parameters) parameters.push({ name: p.name, to });
+        }
+        for (const change of r.node.changes || []) if (change.target) writes.push({ name: change.target, at: to });
+      }
+      const fields = (result.output || []).map(([id, k, at]) => ({ ...sites[id].fields[k], at }));
+      return { edges, parameters, writes, fields, omitted };
+    }
+    function report(raw, base, { diagram = false } = {}) {
       const m = raw.flowMap, methods = indexBy(m.methods, "id"), nodes = indexBy(m.nodes, "id"), ports = indexBy(m.ports || [], "id");
       const outgoing = (kind) => group(m.edges.filter((e) => e.kind === kind), "from");
       const control = outgoing("control"), calls = outgoing("call");
@@ -77608,6 +77663,7 @@ var require_entry_exits = __commonJS({
         });
         result.linkOffsets = links.map(([a, b]) => [a, b]);
         result.links = links.map(([a, b, label], i) => [steps[a], steps[b], label, i < returnLinks ? "exit" : "effect"]);
+        if (diagram) result.flow = diagramFlow(rows, result, sites);
         paths.push(result);
       }
       const queue = m.entries.map((id) => ({ id, frame: {}, rows: [] }));
@@ -77755,7 +77811,7 @@ var require_entry_exits = __commonJS({
       }
       return out2;
     }
-    async function queryEntry(a) {
+    async function queryEntry(a, options) {
       const S = require_semantic_code(), present = require_tools_semantic().present;
       if (!a.job && Boolean(a.analysis) === Boolean(a.revisionSet)) throw Error("Choose exactly one analysis or revisionSet from semantic_index.");
       const args = a.job ? { job: a.job } : {
@@ -77773,7 +77829,7 @@ var require_entry_exits = __commonJS({
       if (raw.operation && raw.operation !== "flowmap") throw Error("Use an entry flowmap job.");
       if (["running", "queued"].includes(raw.state)) return raw;
       if (!raw.flowMap || raw.error) return raw;
-      if (raw.flowMap.entries.length === 1) return { raw, report: report(raw, require_config().getPersonal().bitbucket.url) };
+      if (raw.flowMap.entries.length === 1) return { raw, report: report(raw, require_config().getPersonal().bitbucket.url, options) };
       const mapView = present(raw, { view: "semantic-flow-map", title: "Entry control and data graph" }).view;
       return {
         ready: false,
@@ -78686,7 +78742,7 @@ dt.diffLines = ${diffLines.toString()};
       const factory = exports3 && /\b(\w+) as createCanvas\b/.exec(exports3[1]);
       if (!factory) throw Error("Missing ECS Canvas createCanvas export");
       const namespace = 'const crypto = globalThis.crypto.randomUUID ? globalThis.crypto : {randomUUID: () => globalThis.crypto.getRandomValues(new Uint32Array(4)).join("-")};\n';
-      return "<style>" + fs3.readFileSync(path3.join(dir, "canvas.css"), "utf8") + '</style><script>dt.createCanvas = (() => { "use strict";\n' + namespace + js.slice(0, exports3.index) + "\nreturn " + factory[1] + "; })();</script>";
+      return "<script>" + fs3.readFileSync(path3.join(BUILTIN, "../tla-flow.js"), "utf8") + "</script><style>" + fs3.readFileSync(path3.join(dir, "canvas.css"), "utf8") + '</style><script>dt.createCanvas = (() => { "use strict";\n' + namespace + js.slice(0, exports3.index) + "\nreturn " + factory[1] + "; })();</script>";
     }
     function render(name, data, meta = {}, { embed = false, html, metaCsp = false, definition } = {}) {
       const v = definition || (html !== void 0 ? { name, html: parse(html).html } : get(name));
@@ -91256,7 +91312,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "6ec8a779dac0645405afed84f615e470f7e12e507bca5c05e53c05aa66f855da";
+      if (true) return "58a399a8a78ae4bcdcedb4c9afced577fa7331bc9d56afec353fc77e6c13cb9c";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -91631,7 +91687,7 @@ var require_handbook_content = __commonJS({
           "Inspect source hierarchy, path cards, guards, bypasses, coverage, ambiguity and feasibility. A guard\u2019s presence does not prove dominance on every path. \u201CNo path\u201D can mean unsupported analysis or a budget limit; consult gaps before declaring impossibility. Keep exact analysis IDs in task memory for repeatable review."
         ], { examples: [example("semantic_index", { versions: true }, "Select retained analyses", "Exact generation IDs; select one before searching symbols."), example("semantic_search", { service: "{{service}}", env: "{{env}}", query: "refund", limit: 12 }, "Search retained methods and boundaries", "Source locations or a missing-analysis/build suggestion.")], figure: figure("ux-joern-symbols.png", "Entry/exit selection with a synthetic retained projection; this screenshot is not evidence of a fresh Joern parse.") }),
         section("state-map", "Map entry decisions, data changes and exits", [
-          "To explain one path, call tla_path with the same analysis and entry or an entry_exits job. Expand code between calls to see package runs, assumed conditions and source lines. Download the matching TLA+ actions for the selected order.",
+          "To explain one path, call tla_path with the same analysis and entry or an entry_exits job. Switch between Control flow, Data flow and Side effects at the same step. Expand a group for the code or select a variable to trace its dependencies. Change paths to compare branches and download the selected TLA+ actions.",
           "For feature coverage, index work/<workspace> with semantic_index and collect test_run coverage=true. Pass workspace, revisionSet and entry to tla_path. Require coverage.ok to check changed lines against all retained paths and JaCoCo instructions and branches. Add tlc=true to verify the exported invariant.",
           "Use entry_exits with an analysis or revisionSet and the exact entry method name. Expand a path to inspect the input names, return expression, repository declarations and external calls in order. A method-scoped effect has no proven position on a branch.",
           "Choose Map entries to exits in Joern & service ports, select an exact retained entry symbol and Run investigation. No target symbol is needed. Without an explicit entry, only uniquely bound ingress passport ports become entries; a method with no callers is not assumed to be public.",

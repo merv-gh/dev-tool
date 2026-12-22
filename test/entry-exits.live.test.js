@@ -85,8 +85,22 @@ public interface Ledger {
   assert.deepEqual(order.groups.map(g=>g.type),['Code','Service','Code','Postgres','Code','Kafka','Code']);
   assert.ok(order.steps.some(s=>s.code.includes('amount + 1')));
   assert.equal(order.steps.at(-1).kind,'return');
+  assert.ok(order.flow.parameters.some(p=>p.name==='id'&&p.to===2));
+  assert.ok(order.flow.edges.some(e=>order.steps[e.from].code.includes('amount + 1')&&order.steps[e.to].code.includes('record')));
+  assert.equal(order.alternatives.length,1);
+  assert.equal(order.alternatives[0].outcome,'throw');
   const nested=await settle('entry_exits',{revisionSet:built.revisionSet,entry:'receipt'});
   if(keep)fs.writeFileSync(path.join(home,'nested.json'),JSON.stringify(nested));
+  if(process.env.DT_FEATURE_DEMO){
+    fs.mkdirSync(process.env.DT_FEATURE_DEMO,{recursive:true});
+    const receipt=await settle('tla_path',{job:nested.job});
+    const receiptData=require('../lib/results').load(new URL(receipt.view).pathname.split('/').pop()).data;
+    assert.ok(receiptData.flow.fields.some(f=>f.name==='billing.amount'));
+    for(const [name,data] of [['place',order],['quote',visual],['receipt',receiptData]]){
+      const html=require('../lib/views').render('tla-path',data,{title:data.title},{metaCsp:true});
+      fs.writeFileSync(path.join(process.env.DT_FEATURE_DEMO,name+'.html'),html);
+    }
+  }
   const M=require('../web/entry-paths');
   const paths=nested.paths.map(p=>({...p,evidence:M.analyze(p,nested.sites)}));
   assert.equal(paths.length,2);

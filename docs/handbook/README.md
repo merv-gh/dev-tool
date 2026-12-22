@@ -1173,7 +1173,7 @@ Entry/exit selection with a synthetic retained projection; this screenshot is no
 
 ### Map entry decisions, data changes and exits
 
-To explain one path, call tla_path with the same analysis and entry or an entry_exits job. Expand code between calls to see package runs, assumed conditions and source lines. Download the matching TLA+ actions for the selected order.
+To explain one path, call tla_path with the same analysis and entry or an entry_exits job. Switch between Control flow, Data flow and Side effects at the same step. Expand a group for the code or select a variable to trace its dependencies. Change paths to compare branches and download the selected TLA+ actions.
 
 For feature coverage, index work/<workspace> with semantic_index and collect test_run coverage=true. Pass workspace, revisionSet and entry to tla_path. Require coverage.ok to check changed lines against all retained paths and JaCoCo instructions and branches. Add tlc=true to verify the exported invariant.
 
