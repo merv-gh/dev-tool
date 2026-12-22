@@ -1,7 +1,7 @@
 {
   "protocol": "dt.repo-source/v1",
   "repo": "dev-tool",
-  "sourceDigest": "4702d483c7c3551fad1ec5a6414d836f78e57f5d29d9a63b470f5662b715f90c",
+  "sourceDigest": "6ec8a779dac0645405afed84f615e470f7e12e507bca5c05e53c05aa66f855da",
   "machines": [
     {
       "id": "IO.atomic-file",
@@ -3009,7 +3009,7 @@
       "consumers": [
         {
           "file": "lib/codeindex.js",
-          "line": 161,
+          "line": 166,
           "snippet": "const lifecycle = require('./state-machine').create(require('./lifecycles').publication);"
         },
         {

@@ -67,6 +67,14 @@ async function run(){
     await page.emulateMedia({colorScheme:'dark'});
     await stage.locator('.shell[data-theme=dark]').waitFor();
     assert.ok(await frame.locator('body').evaluate(el=>el.scrollWidth<=el.clientWidth));
+    // Admin previews can use a sandboxed srcdoc with no secure context.
+    const preview=await browser.newPage();
+    preview.on('pageerror',e=>errors.push(e.message));
+    await preview.setContent('<iframe sandbox="allow-scripts"></iframe>');
+    const embedded=await fetch(base+location.pathname+location.search);
+    assert.ok(embedded.ok);
+    await preview.locator('iframe').evaluate((iframe,html)=>{iframe.srcdoc=html;},await embedded.text());
+    await preview.frameLocator('iframe').locator('#tp-stage [data-node-color]').nth(6).waitFor({timeout:5000});
     assert.deepEqual(errors,[]);
     console.log('Verified inline demo, code and package toggles, TLA+ download and narrow dark layout.');
   } finally {await browser.close();}

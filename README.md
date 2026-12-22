@@ -318,7 +318,7 @@ Remote plugins are downloaded once into `cache/plugins/`; **Update plugins** on 
 
 Run `node cli.js tool tla_path '{"demo":true}'` for a checkout example. Open the returned `view` or call the tool from Open WebUI for an inline diagram. Expand any code group to see the sequence of packages and the code between external calls. Each group or call maps to one action in the downloadable TLA+ module.
 
-Use [a list of steps or a retained Joern entry](docs/logic-models.md#explain-a-feature-path) to draw your own path.
+Use [a list of steps or a retained Joern entry](docs/logic-models.md#explain-a-feature-path) to draw your own path. For a [checkable feature coverage report](docs/logic-models.md#check-feature-coverage), add `workspace` after running `test_run` with `coverage:true`. The diagram links changed lines to Joern paths, JaCoCo instructions and branches. Set `tlc:true` to run the exported invariant.
 
 ![Inline TLA+ order path with service, Postgres and Kafka calls](docs/screenshots/sample-tla-path.png)
 

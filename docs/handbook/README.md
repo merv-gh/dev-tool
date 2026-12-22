@@ -1175,6 +1175,8 @@ Entry/exit selection with a synthetic retained projection; this screenshot is no
 
 To explain one path, call tla_path with the same analysis and entry or an entry_exits job. Expand code between calls to see package runs, assumed conditions and source lines. Download the matching TLA+ actions for the selected order.
 
+For feature coverage, index work/<workspace> with semantic_index and collect test_run coverage=true. Pass workspace, revisionSet and entry to tla_path. Require coverage.ok to check changed lines against all retained paths and JaCoCo instructions and branches. Add tlc=true to verify the exported invariant.
+
 Use entry_exits with an analysis or revisionSet and the exact entry method name. Expand a path to inspect the input names, return expression, repository declarations and external calls in order. A method-scoped effect has no proven position on a branch.
 
 Choose Map entries to exits in Joern & service ports, select an exact retained entry symbol and Run investigation. No target symbol is needed. Without an explicit entry, only uniquely bound ingress passport ports become entries; a method with no callers is not assumed to be public.

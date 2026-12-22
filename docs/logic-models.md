@@ -128,3 +128,69 @@ tests. With the pinned checker configured, the demo test also runs TLC.
 Run `node dev/check-tla-path-browser.js` with Playwright Chromium installed to
 exercise the OpenAPI response in a sandboxed iframe. Optional first and second
 arguments save collapsed and expanded PNGs. A third file path saves the standalone HTML demo.
+
+### Check feature coverage
+
+Use the same checkout for the Git diff, Joern analysis and tests. For example,
+after editing a workspace, run these calls with its ID in place of `<ws>`.
+Wait for each job to finish and copy the revision set from `semantic_index`.
+
+```sh
+node cli.js tool semantic_index '{"repo":"work/<ws>","language":"java"}'
+node cli.js tool test_run '{"workspace":"<ws>","mode":"build","tests":["PriceTest"],"coverage":true}'
+node cli.js tool tla_path '{"workspace":"<ws>","revisionSet":"<set>","entry":"quote"}'
+```
+
+The last call reads the latest retained report. To pin one, use the
+`coverage.id` from `test_run` as `report`. The comparison defaults to the
+workspace base commit. For a custom comparison use the same commit in
+`test_run.coverage_base` and `tla_path.base`. Reuse the flow map after another
+test run with `{"workspace":"<ws>","job":"<job>","report":"<id>","path":2,"tlc":true}`.
+Keep the workspace when switching paths. Refresh both the analysis and test
+report after source edits.
+
+**Gate on `coverage.ok === true`.** Let D contain each distinct added or
+modified executable production JVM file and line in the diff, including new
+untracked sources. Let P contain the source locations of steps on complete
+retained entry paths, excluding synthetic entries and exits. Let I and B
+contain the lines with all instructions and all branches covered by the same
+JaCoCo run. A line with no branches meets B. The check is
+
+```text
+evidenceReady AND D ≠ ∅ AND D ⊆ (P ∩ I ∩ B)
+```
+
+- **satisfied** means the check holds. Changing the displayed path leaves D unchanged.
+- **violated** gives `coverage.firstGap` with a source location, path numbers
+  and failed conditions. A tested change outside the selected entry still fails.
+- **inconclusive** blocks approval for stale or missing evidence, failed tests,
+  unknown mappings, empty changes, deleted files or deletion-only hunks,
+  manual review items and truncated or incomplete traversal. Review `blockers`.
+  The check compares the base, workspace, source and test fingerprints, Joern
+  source digest and retained changed files. Unmeasured lines get no credit.
+
+Open the coverage summary to see the line numbers and counts across paths.
+Download `FeatureCoverage.tla`, `FeatureCoverage.cfg` and `Path.json`.
+Each TLA+ initial state checks one numbered line. State zero checks evidence
+and prevents an empty diff passing by default. Look up a counterexample's
+`obligation` in `coverage.rows` by `id`. Set `tlc:true` for the pinned TLC
+runner or run the exported pair with TLC. Without that option the tool
+evaluates the same finite condition locally.
+
+Joern supplies possible control flow. JaCoCo aggregates hits across tests.
+Even a satisfied check cannot establish a single end-to-end execution,
+assertion quality, Kafka delivery, remote responses or database persistence.
+Use behavior checks for expected effects. Unchanged code lies outside D.
+
+**Reproduce the two-branch demo** with a configured Joern worker
+(`DT_SEMANTIC_LIVE_URL`, `DT_SEMANTIC_LIVE_TOKEN`), `DT_TEST_MAVEN` pointing
+to Maven and cached fixture and JaCoCo dependencies. Configure the pinned TLC
+jar and digest to check both results with TLC.
+
+```sh
+DT_FEATURE_DEMO="$PWD/work/feature-coverage" node --test test/feature-coverage.live.test.js
+```
+
+Open `partial.html` for the positive case alone (1/3 changed lines fully
+covered, 1/2 branches) and `covered.html` for both cases (3/3 lines, 2/2
+branches). The test also edits the source and rejects the stale result.

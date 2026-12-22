@@ -109,7 +109,8 @@ const dtInline = {
       failed ||= d.fresh===false;
       summary = `${c.machines||0} source-backed machines · ${c.states||0} states · ${c.observations||0} observed events${d.fresh===false?' · stale source':''}`;
     } else if (view === 'tla-path') {
-      summary = [d.origin, 'TLA+', (d.steps?.length || 0)+' steps', (d.groups?.length || 0)+' actions', d.truncated?'bounded':null].filter(Boolean).join(' · ');
+      failed ||= d.coverage?.ok===false;
+      summary = [d.origin, 'TLA+', d.coverage && 'coverage '+d.coverage.status, (d.steps?.length || 0)+' steps', (d.groups?.length || 0)+' actions', d.truncated?'bounded':null].filter(Boolean).join(' · ');
     } else if (view === 'semantic-flow-map') {
       const counts=d.flowMap?.counts||{};
       failed ||= ['failed','interrupted'].includes(d.state);

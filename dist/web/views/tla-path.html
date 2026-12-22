@@ -19,12 +19,29 @@
 .tp pre{max-height:360px;overflow:auto;background:var(--soft);padding:10px}
 .tp .note{color:var(--ink);font-size:13px;margin:9px 0}.tp .gap{color:var(--warn)}
 .tp>.source{border-top:1px solid var(--line)}
+#tp-coverage{margin-bottom:12px;border:1px solid var(--line);border-radius:8px;font-size:13px}
+#tp-coverage summary{background:var(--soft)}
+#tp-coverage b,.tp .met{color:var(--add-fg)}
+#tp-coverage .gap,.tp .action .gap{color:var(--warn)}
+#tp-coverage>div{padding:0 12px}
+#tp-lines{max-height:200px;overflow:auto}
+#tp-lines td,#tp-lines th{font-size:12px;text-align:left;padding:5px 8px}
+#tp-lines table{width:100%;border-collapse:collapse}
+#tp-lines tr{border-bottom:1px solid var(--line)}
 @media(max-width:740px){.tp .layout{grid-template-columns:minmax(0,1fr)}#tp-stage{height:365px}#tp-list{border:0;max-height:none}}
 </style>
 <main class="tp">
 <h1 id="tp-title"></h1>
 <header><span id="tp-caption"></span><button id="tp-open">Expand code</button><button id="tp-close">Collapse all</button>
 <button id="tp-out" aria-label="Zoom out">−</button><button id="tp-in" aria-label="Zoom in">+</button><button id="tp-fit">Fit path</button></header>
+<details id="tp-coverage" hidden>
+<summary id="tp-status"></summary>
+<div><p id="tp-blockers" class="gap"></p>
+<div id="tp-lines"></div><p id="tp-limits" class="note"></p>
+<small id="tp-pins"></small>
+<footer><button id="tp-obligations">FeatureCoverage.tla</button><button id="tp-check">FeatureCoverage.cfg</button>
+<button id="tp-proof">Path.json</button></footer></div>
+</details>
 <div class="layout"><div id="tp-stage" aria-label="Feature path diagram"></div><div id="tp-list" aria-label="Ordered actions"></div></div>
 <p class="note" id="tp-note"></p>
 <details class="source" id="tp-model"><summary>TLA+ specification and action mapping</summary>
@@ -45,18 +62,59 @@
     DATA.outcome, groups.filter(g=>g.effects).length+' effect sites', 'Select a node for details'].filter(Boolean).join(' · ');
   $('note').textContent=(DATA.truncated?'Bounded analysis. ':'')+
     (origin==='Static'?'One possible static path. Conditions are assumed and calls may be unresolved.':'Illustrative path with caller-specified order.')+
-    ' Each Step models one group or call. Execution is unverified.';
+    ' Each Step models one group or call. Whole-path execution is unverified.';
   if (DATA.truncated || DATA.outcome==='incomplete') $('note').classList.add('gap');
   const methodOnly=steps.flatMap(s=>(s.effects||[]).filter(e=>e.scope==='method'));
   if (DATA.assumptions || DATA.gaps?.length || DATA.unplaced?.length || methodOnly.length) {
     $('gaps').hidden=false;
     dt.json($('evidence'),{assumptions:DATA.assumptions,gaps:DATA.gaps,unplaced:DATA.unplaced,methodOnly});
   }
+  const c=DATA.coverage?.protocol==='dt.feature-coverage/v1'?DATA.coverage:null;
+  const resultLabel=r=>r.issues.map(reason=>['branches','instructions'].includes(reason)?'missed '+reason:reason).join(', ')||'met';
+  const byLine=new Map(),downloads=[],json=spec && JSON.stringify(DATA,null,2);
+  if (c) {
+    const s=c.summary,ratio=pair=>pair?.join('/')||'?',pin=c.pin;
+    $('coverage').hidden=false;
+    $('coverage').open=!c.ok;
+    const summary=[s.satisfied+'/'+s.required+' changed lines',ratio(s.instructions)+' instructions',
+      s.branches[1]?ratio(s.branches)+' branches':null,c.paths.length+' paths',
+      c.counts?c.counts.passed+'/'+c.counts.tests+' tests passed':c.testOutcome,
+      c.tlc && 'TLC '+c.tlc.status].filter(Boolean);
+    $('status').innerHTML='<b class="'+(c.ok?'met':'gap')+'">Coverage '+esc(c.status)+'</b> · '+esc(summary.join(' · '));
+    $('blockers').textContent=c.blockers.join(' · ');
+    $('blockers').hidden=!c.blockers.length;
+    for (const r of c.rows) byLine.set(r.at,r);
+    const shown=[...c.rows].sort((a,b)=>Number(!a.issues.length)-Number(!b.issues.length)).slice(0,100);
+    $('lines').innerHTML='<table><thead><tr><th>Line</th><th>Paths</th><th>Instructions</th><th>Branches</th><th>Result</th></tr></thead><tbody>'+
+      shown.map(r=>'<tr><td>#'+esc(r.id)+' · '+esc(r.at)+'</td><td>'+esc(r.paths.join(', ')||'—')+'</td><td>'+esc(ratio(r.instructions))+
+        '</td><td>'+esc(r.branches?.[1]===0?'—':ratio(r.branches))+'</td><td class="'+(r.issues.length?'gap':'met')+'">'+
+        esc(resultLabel(r))+'</td></tr>').join('')+'</tbody></table>';
+    $('limits').textContent=(shown.length<c.rows.length?'Showing 100 lines, gaps first. See Path.json for all lines. ':'')+
+      c.nonExecutable+' non-executable lines excluded. '+c.limits;
+    $('pins').textContent=['Base '+pin.base.slice(0,12),'Joern '+pin.analysis.slice(0,12),pin.report && 'Report '+pin.report,
+      c.tests?.slice(0,5).join(', ')].filter(Boolean).join(' · ');
+    downloads.push(['obligations','FeatureCoverage.tla',c.export.module],['check','FeatureCoverage.cfg',c.export.config],
+      ['proof','Path.json',json]);
+  }
+  const rows=steps.map(s=>{
+    const src=s.source;
+    if (!c || !src || ['entry','exit'].includes(s.kind) || src.workspace!==c.pin.workspace ||
+        src.revisionKey!=='work/'+c.pin.workspace || src.repo!==c.pin.repo || src.sha!==c.pin.sha) return;
+    const r=byLine.get(src.file+':'+src.line);
+    if (r?.paths.includes(DATA.path)) return r;
+  });
+  function mark(g){
+    const lines=[...new Set(rows.slice(g.index??g.start,(g.index??g.start)+(g.count||1)).filter(Boolean))];
+    const met=lines.filter(r=>!r.issues.length).length;
+    return {gap:met<lines.length,text:lines.length?met+'/'+lines.length+' lines fully covered':''};
+  }
+  const marks=groups.map(mark);
   function step(index) {
     const s=steps[index], src=s.source;
     const loc=[s.method,src?.repo,src?.file,src?.line].filter(Boolean).join(' · ');
     return '<div class="step"><small>'+esc([index+1,s.kind,s.assume && 'assume '+s.assume,s.opaque && 'opaque',s.excerpt && 'excerpt',loc].filter(Boolean).join(' · '))+
-      '</small><code>'+esc(s.code)+'</code></div>';
+      '</small><code>'+esc(s.code)+'</code>'+(rows[index]?'<small class="'+(rows[index].issues.length?'gap':'met')+'">#'+
+        esc(rows[index].id)+' · '+esc(resultLabel(rows[index]))+'</small>':'')+'</div>';
   }
   const short = s => s.length>30 ? s.slice(0,29)+'…' : s;
   $('list').innerHTML=groups.map((g,i)=>{
@@ -64,13 +122,13 @@
         steps.slice(r.start,r.start+r.count).map((_,j)=>step(r.start+j)).join('')+'</details>').join('') :
       step(g.index)+g.effects.map(e=>'<div class="step"><small>'+esc([e.kind,e.origin].filter(Boolean).join(' · '))+'</small><code>'+esc(e.sql||e.target)+'</code></div>').join('');
     return '<details class="action"><summary><span>Step'+i+'</span><b>'+esc(g.type)+(g.runs?' · '+g.count+(g.count===1?' step':' steps'):'')+
-      '</b><small>'+esc(g.label)+'</small></summary>'+detail+'</details>';
+      '</b><small>'+esc(g.label)+'</small>'+(marks[i].text?'<small class="'+(marks[i].gap?'gap':'met')+'">'+marks[i].text+'</small>':'')+'</summary>'+detail+'</details>';
   }).join('');
   const actions=[...$('list').querySelectorAll('.action')];
   $('model').hidden=!spec;
   if (spec) {
     $('spec').textContent=spec.mapping.map((m,i)=>m.action+' → '+groups[i].label).join('\n')+'\n\n'+spec.module+'\n'+spec.config;
-    for (const [id,name,text] of [['tla','LogicModel.tla',spec.module],['cfg','LogicModel.cfg',spec.config],['json','Path.json',JSON.stringify(DATA,null,2)]]) {
+    for (const [id,name,text] of [...downloads,['tla','LogicModel.tla',spec.module],['cfg','LogicModel.cfg',spec.config],['json','Path.json',json]]) {
       $(id).onclick=()=>{
         const a=document.createElement('a');
         a.download=name; a.href=URL.createObjectURL(new Blob([text],{type:'text/plain'}));
@@ -103,14 +161,14 @@
     }
     groups.forEach((g,i)=>{
       const open=actions[i].open;
-      add('a'+i,'Step'+i+' · '+g.type+(g.runs?' ('+g.count+')':''),g.label,colors[g.type]||'blue',g.runs?0:318);
+      add('a'+i,'Step'+i+' · '+g.type+(g.runs?' ('+g.count+')':''),g.label,marks[i].gap?'red':colors[g.type]||'blue',g.runs?0:318);
       if (!open || !g.runs) return;
       const runs=actions[i].querySelectorAll('.run');
       g.runs.forEach((r,j)=>{
         const opposite=()=>nodes.at(-1).Position.x===0?318:0;
-        add('r'+i+'-'+j,r.name,r.count+(r.count===1?' code step':' code steps'),'green',opposite());
+        add('r'+i+'-'+j,r.name,r.count+(r.count===1?' code step':' code steps'),mark(r).gap?'red':'green',opposite());
         if (runs[j].open) for (let k=r.start;k<r.start+r.count;k++)
-          add('s'+i+'-'+k,steps[k].code||steps[k].kind,steps[k].method||r.name,'gray',opposite());
+          add('s'+i+'-'+k,steps[k].code||steps[k].kind,steps[k].method||r.name,rows[k]?.issues.length?'red':rows[k]?'green':'gray',opposite());
       });
     });
     canvas.load({nodes,edges});

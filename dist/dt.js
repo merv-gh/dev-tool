@@ -18316,7 +18316,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "4702d483c7c3551fad1ec5a6414d836f78e57f5d29d9a63b470f5662b715f90c",
+      sourceDigest: "6ec8a779dac0645405afed84f615e470f7e12e507bca5c05e53c05aa66f855da",
       machines: [
         {
           id: "IO.atomic-file",
@@ -21324,7 +21324,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/codeindex.js",
-              line: 161,
+              line: 166,
               snippet: "const lifecycle = require('./state-machine').create(require('./lifecycles').publication);"
             },
             {
@@ -51884,7 +51884,7 @@ var require_tool_search = __commonJS({
       return [];
     }
     function studioIntent(q) {
-      if (/\b(tla_path|feature path|process diagram)\b/.test(q) || /\btla\b/.test(q) && /\b(diagrams?|visuali[sz]\w*|process|effects?|paths?|flow)\b/.test(q)) return ["tla_path", "logic_model"];
+      if (/\b(tla_path|feature (?:path|coverage)|process diagram)\b/.test(q) || /\btla\b/.test(q) && /\b(diagrams?|visuali[sz]\w*|process|effects?|paths?|flow)\b/.test(q)) return ["tla_path", "logic_model"];
       if (/\b(testcontainers?|leases?)\b/.test(q) && /\b(tests?|workspace|integration|postgres|kafka|dependenc(?:y|ies))\b/.test(q) || /\b(warm|reuse|reusing|shared)\b/.test(q) && /\b(dependenc(?:y|ies)|containers?)\b/.test(q)) return ["workflow_plan", "test_context", "workspace_read", "test_targets", "test_run"];
       if (/\b(overnight|unattended|autonomous|task harness|task desk|background research)\b/.test(q)) return ["task_run_catalog", "task_run_start", "task_run_list", "task_run_status", "task_run_control"];
       if (/\b(self.reflection|repo.model|repository behavior|code.backed|source.backed|workspace push lifecycle)\b/.test(q) || /\b(tla|finite model|formal model)\b/.test(q) && /\b(joern|repository|repo|source|workspace|lifecycle)\b/.test(q)) return ["repo_model", "logic_model"];
@@ -60078,19 +60078,21 @@ var require_workspace_coverage = __commonJS({
         }
         if (fs3.statSync(full).size > 8 * 1024 * 1024) throw error("Changed source exceeds the 8 MiB coverage planning limit");
         const source = fs3.readFileSync(full, "utf8"), lines = source.split("\n"), changed = [];
-        let deletedLines = 0;
+        let deletedLines = 0, removedOnlyLines = 0;
         if (fresh.includes(name)) {
           for (let n = 1; n <= lines.length - (source.endsWith("\n") ? 1 : 0); n++) changed.push(n);
         } else {
           const diff = await G.git(["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=0", sha, "--", name], root);
           for (const h of diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)) {
             const count = h[4] === void 0 ? 1 : +h[4];
-            deletedLines += h[2] === void 0 ? 1 : +h[2];
+            const removed = h[2] === void 0 ? 1 : +h[2];
+            deletedLines += removed;
+            if (!count) removedOnlyLines += removed;
             for (let n = +h[3]; n < +h[3] + count; n++) changed.push(n);
           }
         }
         if (changed.length + files.reduce((n, f) => n + f.changed.length, 0) > 2e4) throw error("More than 20000 changed lines; split this coverage scope");
-        files.push({ path: name, hash: digest(source), changed, ranges: ranges(changed), sourceLines: Object.fromEntries(changed.map((n) => [n, (lines[n - 1] || "").slice(0, 400)])), removedSideLines: deletedLines });
+        files.push({ path: name, hash: digest(source), changed, ranges: ranges(changed), sourceLines: Object.fromEntries(changed.map((n) => [n, (lines[n - 1] || "").slice(0, 400)])), removedSideLines: deletedLines, removedOnlyLines });
       }
       const fingerprint = require_testrun().fingerprint(root, { includeTests: true });
       return { schema: "dt.change-coverage/v1", workspace: id, base: sha, manualReview: review.slice(0, 50), manualReviewCount: review.length, sourceFingerprint: fingerprint, createdAt: (/* @__PURE__ */ new Date()).toISOString(), files, counts: { files: files.length, changedLines: files.reduce((n, f) => n + f.changed.length, 0), deletedFiles: files.filter((f) => f.deleted).length }, limitations: ["Scope is added/modified lines in standard JVM production source roots, including untracked files. Removed code has no current executable lines.", "Before measurement, changed lines are candidates, not an executable-line denominator. No historical coverage baseline is required."] };
@@ -60367,7 +60369,7 @@ var require_workspace_coverage = __commonJS({
         data.summary.fullyCovered = false;
         gaps.push("Unmeasured changes need manual review: " + session.scope.manualReview.join(", "));
       }
-      const report = { manualReview: session.scope.manualReview, manualReviewCount: session.scope.manualReviewCount, schema: "dt.change-coverage-report/v1", id: session.run, workspace: session.scope.workspace, base: session.scope.base, sourceFingerprint: session.scope.sourceFingerprint, at: (/* @__PURE__ */ new Date()).toISOString(), state: matched && !mismatch ? "measured" : "stale", available: true, provenance: "JaCoCo execution data and captured production bytecode; changed source lines only", collector: { engine: "JaCoCo", version: session.version }, ...data, tests: session.tests, testOutcome: session.testOutcome, bytecode: session.classes, gaps, artifacts: { xml: path3.relative(root, session.xml).split(path3.sep).join("/"), exec: execs.map((f) => path3.relative(root, f).split(path3.sep).join("/")) }, limits: ["A covered line does not prove assertions or business behavior. Partial branches remain uncovered.", "Unmapped/ambiguous files remain unknown, never 100%. Deleted lines are not a current executable denominator."] };
+      const report = { manualReview: session.scope.manualReview, manualReviewCount: session.scope.manualReviewCount, schema: "dt.change-coverage-report/v1", id: session.run, workspace: session.scope.workspace, base: session.scope.base, sourceFingerprint: session.scope.sourceFingerprint, at: (/* @__PURE__ */ new Date()).toISOString(), state: matched && !mismatch ? "measured" : "stale", available: true, provenance: "JaCoCo execution data and captured production bytecode; changed source lines only", collector: { engine: "JaCoCo", version: session.version }, ...data, tests: session.tests, testCounts: session.testCounts, testOutcome: session.testOutcome, bytecode: session.classes, gaps, artifacts: { xml: path3.relative(root, session.xml).split(path3.sep).join("/"), exec: execs.map((f) => path3.relative(root, f).split(path3.sep).join("/")) }, limits: ["A covered line does not prove assertions or business behavior. Partial branches remain uncovered.", "Unmapped/ambiguous files remain unknown, never 100%. Deleted lines are not a current executable denominator."] };
       write(path3.join(cache(report.workspace), report.id + ".json"), report);
       write(path3.join(cache(report.workspace), "latest.json"), { id: report.id });
       return compact(report);
@@ -67251,6 +67253,7 @@ ${e.message}`, ms: Date.now() - started });
       if (coverageSession) {
         coverageSession.testOutcome = outcome;
         coverageSession.tests = tests;
+        coverageSession.testCounts = counts;
       }
       const changeCoverage = coverageSession ? await require_workspace_coverage().finish(coverageSession, p, cfg, env, executionTarget).catch((e) => ({ state: "unavailable", available: false, gaps: [hide(e.message)] })) : null;
       const suggestions = (() => {
@@ -72065,10 +72068,10 @@ var require_codeindex = __commonJS({
       });
       fs3.mkdirSync(dir, { recursive: true });
       writeTrigrams(path3.join(dir, "tri.bin"), postings);
-      const sourceDigest = sourceHash.digest("hex");
-      const graph = require_codegraph().build(root, texts, { ...meta, sourceDigest }, extracted);
+      const sourceDigest2 = sourceHash.digest("hex");
+      const graph = require_codegraph().build(root, texts, { ...meta, sourceDigest: sourceDigest2 }, extracted);
       fs3.writeFileSync(path3.join(dir, "graph.json"), JSON.stringify(graph));
-      const info = { key, root, ...meta, input, sourceDigest, builtAt: (/* @__PURE__ */ new Date()).toISOString(), files: files.length, bytes, trigrams: postings.size, classes: graph.classes.length, edges: graph.edges.length, ms: Date.now() - started };
+      const info = { key, root, ...meta, input, sourceDigest: sourceDigest2, builtAt: (/* @__PURE__ */ new Date()).toISOString(), files: files.length, bytes, trigrams: postings.size, classes: graph.classes.length, edges: graph.edges.length, ms: Date.now() - started };
       writeJson(path3.join(dir, "files.json"), { ...info, list: files });
       memo.delete(keyDir(key));
       return info;
@@ -72076,6 +72079,11 @@ var require_codeindex = __commonJS({
     var VERSION_FORMAT = 2;
     function atomicJson(file, value) {
       require_atomic_file().atomicFile(file, JSON.stringify(value));
+    }
+    function sourceDigest(root, files = walk(root)) {
+      const hash = crypto.createHash("sha256");
+      for (const f of files) hash.update(f.path).update("\0").update(fs3.readFileSync(path3.join(root, f.path))).update("\0");
+      return hash.digest("hex");
     }
     function buildVersion(root, key, meta, { extracted, force, publishAlias }) {
       const lifecycle = require_state_machine2().create(require_lifecycles().publication);
@@ -72100,9 +72108,7 @@ var require_codeindex = __commonJS({
         lifecycle.to("published");
         return summary(previous, true);
       }
-      const hash = crypto.createHash("sha256");
-      for (const f of files) hash.update(f.path).update("\0").update(fs3.readFileSync(path3.join(root, f.path))).update("\0");
-      const content = hash.digest("hex");
+      const content = sourceDigest(root, files);
       const fingerprint = crypto.createHash("sha256").update(JSON.stringify([VERSION_FORMAT, identity, extracted ?? null, content])).digest("hex").slice(0, 24);
       const revisionKey = `${key}@${meta.sha.toLowerCase()}-${fingerprint}`, final = keyDir(revisionKey);
       const publish = () => {
@@ -72626,7 +72632,7 @@ var require_codeindex = __commonJS({
       const end = Math.min(lines.length, to || from + 299);
       return { repo: key, path: rel, from, to: end, lines: lines.length, text: lines.slice(from - 1, end).map((l, i) => `${String(from + i).padStart(5)}  ${l}`).join("\n") };
     }
-    module2.exports = { build, load, list, select, revisions, withLibraries, metadata, inventory, selectMetadata, withLibrariesMetadata, release, remove, grep, read, walk, required, keyDir, DIR, SKIP_DIRS, TEXT, MAX_FILE, globRe };
+    module2.exports = { build, sourceDigest, load, list, select, revisions, withLibraries, metadata, inventory, selectMetadata, withLibrariesMetadata, release, remove, grep, read, walk, required, keyDir, DIR, SKIP_DIRS, TEXT, MAX_FILE, globRe };
   }
 });
 
@@ -76900,6 +76906,270 @@ Spec == Initial /\\ [][Next]_vars
   }
 });
 
+// lib/logic-tlc.js
+var require_logic_tlc = __commonJS({
+  "lib/logic-tlc.js"(exports2, module2) {
+    var fs3 = require("node:fs");
+    var path3 = require("node:path");
+    var os = require("node:os");
+    var crypto = require("node:crypto");
+    function diagnostics() {
+      const c = require_config().load().raw.formal || {}, jar = c.tlcJar || process.env.DT_TLC_JAR, sha = c.tlcSha256 || process.env.DT_TLC_SHA256;
+      if (!jar || !sha) return { available: false, reason: "Configure formal.tlcJar and formal.tlcSha256 (or DT_TLC_JAR/DT_TLC_SHA256). Built-in finite graph exploration and TLA+ export need no Java." };
+      if (!/^[a-f0-9]{64}$/.test(sha) || !fs3.existsSync(jar)) return { available: false, reason: "TLC jar or SHA256 is invalid" };
+      const stat = fs3.statSync(jar);
+      if (!stat.isFile() || stat.size > 32 * 1024 * 1024 || crypto.createHash("sha256").update(fs3.readFileSync(jar)).digest("hex") !== sha) return { available: false, reason: "TLC jar does not match the configured SHA256" };
+      return { available: true, jar, sha, java: c.java || "java" };
+    }
+    async function run(model, { mode = "check", coverage = true, seed = 1, steps = 100, traces = 10, timeoutMs = 3e4 } = {}) {
+      const M = require_logic_model(), sample = M.explore(model, { mode, coverage, seed, steps, traces });
+      const checked = await execute("LogicModel", sample.export, { mode, coverage, seed, steps, traces, timeoutMs });
+      return { ...sample, ...checked, coverage: coverage ? { ...sample.coverage, meaning: "Finite graph traversal overlay; TLC action coverage is separate in checker.output. Simulation overlays use this tool seed, not the TLC random generator." } : null };
+    }
+    function checkCoverage(check) {
+      return execute("FeatureCoverage", require_feature_coverage().specification(check), { mode: "check", timeoutMs: 3e4 });
+    }
+    async function execute(name, exp, { mode, coverage, seed, steps, traces, timeoutMs }) {
+      const cfg = diagnostics();
+      if (!cfg.available) throw Object.assign(Error(cfg.reason), { code: "DT_TLC_UNAVAILABLE", statusCode: 503 });
+      if (!Number.isInteger(timeoutMs) || timeoutMs < 1e3 || timeoutMs > 12e4) throw Object.assign(Error("TLC timeout must be 1000..120000 ms"), { code: "DT_ARGUMENT_INVALID", statusCode: 400 });
+      const dir = fs3.mkdtempSync(path3.join(os.tmpdir(), "dt-tlc-"));
+      fs3.writeFileSync(path3.join(dir, name + ".tla"), exp.module);
+      fs3.writeFileSync(path3.join(dir, name + ".cfg"), exp.config);
+      try {
+        const args = ["-Xmx256m", "-XX:+UseParallelGC", "-Djava.io.tmpdir=" + path3.resolve(dir), "-cp", path3.resolve(cfg.jar), "tlc2.TLC", "-workers", "1", "-config", name + ".cfg", "-metadir", path3.join(dir, "states"), "-cleanup"];
+        if (coverage) args.push("-coverage", "1");
+        if (mode === "simulate") args.push("-simulate", "num=" + traces, "-depth", String(steps), "-seed", String(seed));
+        args.push(name);
+        const result = await new Promise((resolve2, reject) => {
+          const child = require("node:child_process").spawn(cfg.java, args, { cwd: dir, env: require_utf8().environment({ PATH: process.env.PATH, JAVA_HOME: process.env.JAVA_HOME }), stdio: ["ignore", "pipe", "pipe"] });
+          require_trace4().child(child);
+          let output = "", bytes = 0, clipped = false, timedOut = false;
+          const timer = setTimeout(() => {
+            timedOut = true;
+            child.kill("SIGKILL");
+          }, timeoutMs);
+          const collect = (chunk) => {
+            bytes += chunk.length;
+            if (bytes > 1024 * 1024) {
+              clipped = true;
+              child.kill("SIGKILL");
+              return;
+            }
+            output += chunk.toString("utf8");
+          };
+          child.stdout.on("data", collect);
+          child.stderr.on("data", collect);
+          child.on("error", (e) => {
+            clearTimeout(timer);
+            reject(e);
+          });
+          child.on("close", (code, signal) => {
+            clearTimeout(timer);
+            resolve2({ code, signal, output, clipped, timedOut });
+          });
+        });
+        require_execution().check();
+        const ok = result.code === 0 && !result.clipped && !result.timedOut;
+        return { engine: "TLC", status: ok ? mode === "check" ? "checked" : "sampled" : /Invariant .* is violated|Deadlock reached/.test(result.output) ? "violated" : "incomplete", complete: ok && mode === "check", checker: { sha256: cfg.sha, exitCode: result.code, signal: result.signal, timeout: result.timedOut, truncated: result.clipped, output: require_redact().clean(result.output) } };
+      } finally {
+        fs3.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    module2.exports = { diagnostics, run, checkCoverage };
+  }
+});
+
+// lib/feature-coverage.js
+var require_feature_coverage = __commonJS({
+  "lib/feature-coverage.js"(exports2, module2) {
+    var W = require_workspace();
+    var C = require_workspace_coverage();
+    var S = require_semantic_code();
+    var { isDeepStrictEqual: equal } = require("node:util");
+    function authorize(workspace) {
+      const enabled = require_tools().enabled(require_config().getTools());
+      for (const name of ["workspace_coverage_plan", "workspace_coverage"]) {
+        require_access().checkTool(name);
+        if (!enabled({ name, group: "code" })) throw Error(name + " disabled");
+      }
+      return W.checkId(workspace);
+    }
+    function location(source, pin) {
+      if (source?.workspace !== pin.workspace || source.revisionKey !== "work/" + pin.workspace || source.repo !== pin.repo || source.sha !== pin.sha || !source.file || !Number.isInteger(source.line)) return;
+      return source.file + ":" + source.line;
+    }
+    function evaluate(plan, measured, report, pin, problems = []) {
+      const blockers = new Set(problems);
+      if (pin.sourceDigest !== pin.currentDigest) blockers.add("Joern snapshot differs from workspace. Refresh semantic_index.");
+      const paths = report.paths.map((p, i) => ({ path: i + 1, outcome: p.outcome, required: [], missing: [] }));
+      const membership = /* @__PURE__ */ new Map();
+      for (const [i, p] of report.paths.entries()) {
+        if (p.outcome === "incomplete") {
+          blockers.add("Incomplete entry path");
+          continue;
+        }
+        for (const id of p.steps) {
+          const site = report.sites[id];
+          if (["entry", "exit"].includes(site.kind)) continue;
+          const key = location(site.source, pin);
+          if (!key || pin.currentDigest !== pin.sourceDigest) continue;
+          if (!membership.has(key)) membership.set(key, /* @__PURE__ */ new Set());
+          membership.get(key).add(i);
+        }
+      }
+      if (report.truncated) blockers.add("Bounded Joern traversal");
+      if (plan.manualReviewCount) blockers.add("Unmeasured changes need review");
+      const files = new Map((measured.files || []).map((f) => [f.path, f]));
+      const valid = measured.workspace === plan.workspace && measured.base === plan.base && measured.state === "measured" && measured.available && !measured.stale && measured.sourceFingerprint === plan.sourceFingerprint && measured.collector?.engine === "JaCoCo";
+      if (!valid) blockers.add("Missing, stale or mismatched JaCoCo report. Run test_run with coverage=true on this base.");
+      if (!measured.summary?.complete || measured.gaps?.length) blockers.add("Incomplete measurement");
+      if (measured.testOutcome && measured.testOutcome !== "passed") blockers.add("Tests did not pass");
+      if (!measured.testOutcome) blockers.add("No test outcome");
+      if (files.size !== plan.files.length) blockers.add("Diff file set changed");
+      const rows = [];
+      let nonExecutable = 0, instructions = 0, hitInstructions = 0, branches = 0, hitBranches = 0;
+      for (const f of plan.files) {
+        if (f.deleted || f.removedOnlyLines) blockers.add("Removed code needs review");
+        const file = files.get(f.path);
+        const matches = valid && file?.mapped && !file.deleted && Array.isArray(file.lines) && equal(file.lines.map((l) => l.line), f.changed);
+        if (!matches) blockers.add("Diff or bytecode mapping unavailable");
+        for (const [i, line] of f.changed.entries()) {
+          const l = matches && file.lines[i];
+          if (l?.state === "non-executable") {
+            nonExecutable++;
+            continue;
+          }
+          const known = l && ["covered", "missed"].includes(l.state) && [l.coveredInstructions, l.missedInstructions, l.coveredBranches, l.missedBranches].every((n) => Number.isSafeInteger(n) && n >= 0) && l.coveredInstructions + l.missedInstructions > 0;
+          const id = rows.length + 1, at = f.path + ":" + line;
+          const onPaths = [...membership.get(at) || []].map((i2) => i2 + 1);
+          const issues = [];
+          if (!onPaths.length) issues.push("outside entry");
+          if (!known) {
+            issues.push("unknown");
+            blockers.add("Unknown line counters");
+          } else {
+            instructions += l.coveredInstructions + l.missedInstructions;
+            hitInstructions += l.coveredInstructions;
+            branches += l.coveredBranches + l.missedBranches;
+            hitBranches += l.coveredBranches;
+            if (l.missedInstructions || l.state !== "covered") issues.push("instructions");
+            if (l.missedBranches) issues.push("branches");
+          }
+          for (const n of onPaths) {
+            paths[n - 1].required.push(id);
+            if (issues.length) paths[n - 1].missing.push(id);
+          }
+          rows.push({ id, at, paths: onPaths, issues, ...known ? {
+            instructions: [l.coveredInstructions, l.coveredInstructions + l.missedInstructions],
+            branches: [l.coveredBranches, l.coveredBranches + l.missedBranches]
+          } : {} });
+        }
+      }
+      if (!rows.length) blockers.add("No executable change");
+      const missing = rows.filter((r) => r.issues.length);
+      const status = blockers.size ? "inconclusive" : missing.length ? "violated" : "satisfied";
+      return {
+        protocol: "dt.feature-coverage/v1",
+        status,
+        ok: status === "satisfied",
+        pin,
+        blockers: [...blockers],
+        rows,
+        paths,
+        nonExecutable,
+        summary: {
+          satisfied: rows.length - missing.length,
+          required: rows.length,
+          instructions: [hitInstructions, instructions],
+          branches: [hitBranches, branches],
+          outside: rows.filter((r) => !r.paths.length).length,
+          firstGap: missing[0]
+        },
+        testOutcome: measured.testOutcome,
+        tests: measured.tests,
+        counts: measured.testCounts,
+        limits: "Aggregate execution counters on changed lines. Whole-path execution, assertions and external effects are unverified."
+      };
+    }
+    function specification(check2) {
+      const rows = check2.rows;
+      const set = (predicate) => "{" + rows.flatMap((r, i) => predicate(r) ? [i + 1] : []).join(", ") + "}";
+      const module3 = [
+        "---- MODULE FeatureCoverage ----",
+        "EXTENDS Naturals",
+        "VARIABLE obligation",
+        "Required == " + set(() => true),
+        "OnEntry == " + set((r) => r.paths.length),
+        "AllInstructions == " + set((r) => r.instructions && r.instructions[0] === r.instructions[1] && !r.issues.includes("instructions")),
+        "AllBranches == " + set((r) => r.branches && r.branches[0] === r.branches[1]),
+        "EvidenceReady == " + (check2.blockers.length ? "FALSE" : "TRUE"),
+        "Init == obligation \\in (Required \\cup {0})",
+        "Next == UNCHANGED obligation",
+        "Covered == /\\ EvidenceReady",
+        "           /\\ Required # {}",
+        "           /\\ (obligation = 0 \\/ obligation \\in (OnEntry \\cap AllInstructions \\cap AllBranches))",
+        "====",
+        ""
+      ].join("\n");
+      return { module: module3, config: "INIT Init\nNEXT Next\nINVARIANT Covered\n" };
+    }
+    async function check(args, value) {
+      const { workspace, base, report: reportId, tlc } = args;
+      const { raw, report } = value;
+      const map = raw.flowMap, entry = map.nodes.find((n) => n.id === map.entries[0]);
+      const analysis = S.load(entry.analysisId);
+      const source = (analysis.sources || [analysis]).find((s) => s.revisionKey === "work/" + workspace);
+      if (!source || analysis.workspace !== workspace || report.entry?.source?.workspace !== workspace)
+        throw Error('Use semantic_index with repo="work/' + workspace + '" and select its entry.');
+      const result = await W.exclusive(workspace, async () => {
+        const m = W.checkId(workspace);
+        const plan = await C.plan(workspace, { base });
+        const measured = C.load(workspace, reportId);
+        const digest = require_codeindex().sourceDigest(m.path);
+        const problems = [];
+        if (source.sha !== m.sha || source.repo !== m.project + "/" + m.repo)
+          problems.push("Joern snapshot differs from workspace. Refresh semantic_index.");
+        if (analysis.coverage?.truncated) problems.push("Truncated Joern analysis");
+        for (const f of plan.files) {
+          if (f.deleted) continue;
+          try {
+            const name = source.prefix ? source.prefix + "/" + f.path : f.path;
+            const bytes = require_semantic_listing().readSource(analysis.dir, name);
+            if (require("node:crypto").createHash("sha256").update(bytes).digest("hex") !== f.hash) throw Error();
+          } catch {
+            problems.push("Changed source missing or different in Joern upload");
+          }
+        }
+        const pin = {
+          workspace,
+          base: plan.base,
+          repo: source.repo,
+          sha: source.sha,
+          analysis: analysis.id,
+          sourceDigest: source.sourceDigest,
+          currentDigest: digest,
+          sourceFingerprint: plan.sourceFingerprint,
+          report: measured.id
+        };
+        return evaluate(plan, measured, report, pin, problems);
+      });
+      result.export = specification(result);
+      if (tlc) {
+        const run = await require_logic_tlc().checkCoverage(result);
+        result.tlc = { status: run.status, ...run.checker };
+        if (run.status !== (result.ok ? "checked" : "violated")) {
+          result.status = "inconclusive";
+          result.ok = false;
+          result.blockers.push("TLC did not confirm the finite check");
+        }
+      }
+      return result;
+    }
+    module2.exports = { authorize, check, evaluate, specification };
+  }
+});
+
 // lib/tools-tla-path.js
 var require_tools_tla_path = __commonJS({
   "lib/tools-tla-path.js"(exports2, module2) {
@@ -76999,6 +77269,11 @@ var require_tools_tla_path = __commonJS({
     }
     async function run(a) {
       const title = a.title?.trim();
+      if ((a.report || a.base || a.tlc) && !a.workspace) throw invalid("Include workspace to check Git and test coverage.");
+      if (a.workspace) {
+        if (a.demo || a.steps) throw invalid("Coverage requires a retained Joern entry or job.");
+        require_feature_coverage().authorize(a.workspace);
+      }
       let data;
       if (a.demo || a.steps) {
         if (a.demo && a.steps || a.entry || a.analysis || a.revisionSet || a.job || a.path || a.signature)
@@ -77013,7 +77288,7 @@ var require_tools_tla_path = __commonJS({
           throw invalid("Supply steps, demo:true, analysis + entry, revisionSet + entry, or job.");
         const value = await require_entry_exits().queryEntry(a);
         if (["running", "queued"].includes(value.state))
-          return { ...value, next: { tool: "tla_path", arguments: { job: value.job, path: a.path, title } } };
+          return { ...value, next: { tool: "tla_path", arguments: { job: value.job, path: a.path, title, workspace: a.workspace, base: a.base, report: a.report, tlc: a.tlc } } };
         if (!value.report) return value;
         const { report, raw } = value, selected = select(report, a.path);
         if (!selected) return {
@@ -77024,10 +77299,12 @@ var require_tools_tla_path = __commonJS({
           guidance: "No retained path. Inspect the flow map or choose a narrower entry."
         };
         const { steps, ...path4 } = selected;
+        const coverage = a.workspace ? await require_feature_coverage().check(a, value) : void 0;
         data = build(title || report.entry?.name?.slice(0, 160) || "Entry path", steps, {
           ...path4,
           origin: "Static",
           job: raw.job,
+          coverage,
           entry: report.entry,
           gaps: report.gaps,
           truncated: report.truncated,
@@ -77038,7 +77315,20 @@ var require_tools_tla_path = __commonJS({
       const { origin, path: path3, pathCount, outcome, job, truncated, gaps, groups } = data;
       const effects = groups.filter((g) => g.effects);
       const guards = data.steps.filter((s) => s.assume).map((s) => s.assume + " \xB7 " + String(s.code).slice(0, 100));
+      const c = data.coverage;
       return {
+        ...c ? { coverage: {
+          ok: c.ok,
+          status: c.status,
+          ...c.summary,
+          blockers: c.blockers,
+          base: c.pin.base,
+          report: c.pin.report,
+          testOutcome: c.testOutcome,
+          counts: c.counts,
+          tlc: c.tlc?.status,
+          limits: c.limits
+        } } : {},
         view: require_results().saveView("tla-path", data, { title: data.title }),
         origin,
         path: path3,
@@ -77054,7 +77344,7 @@ var require_tools_tla_path = __commonJS({
         truncated,
         gaps: gaps?.slice(0, 10),
         behaviorVerified: false,
-        hint: pathCount > 1 ? "One static candidate. Use job and path (1 to " + pathCount + ") to switch branches." : "Open view for code and TLA+. Execution is unverified."
+        hint: c ? "Check coverage.ok across all retained paths. Keep workspace and report when switching path." : pathCount > 1 ? "One static candidate. Use job and path (1 to " + pathCount + ") to switch branches." : "Open view for code and TLA+. Execution is unverified."
       };
     }
     var text = (description) => ({ type: "string", minLength: 1, description });
@@ -77063,7 +77353,7 @@ var require_tools_tla_path = __commonJS({
       group: "semantic",
       origin: "built-in",
       strictInput: true,
-      description: 'Draw an inline TLA+ process diagram with collapsible code between service, Kafka and Postgres effects. Use {"steps":["shop.api | validate","service: stock","postgres: save","kafka: paid","reply"]} or {"demo":true}. For a static path use analysis and entry, or an entry_exits job. No TLA+ syntax needed.',
+      description: 'Draw an inline TLA+ process diagram with collapsible code between service, Kafka and Postgres effects. Use {"steps":["shop.api | validate","service: stock","postgres: save","kafka: paid","reply"]} or {"demo":true}. For a static path use analysis and entry, or an entry_exits job. Add workspace to check every changed JVM line against all retained paths and test_run coverage. Optional tlc:true checks the coverage invariant.',
       codeHint: "Return view unchanged. Use job and path to select another branch.",
       input: {
         steps: { type: "array", minItems: 1, maxItems: 399, items: { type: "string", minLength: 1, maxLength: 2e3 }, description: "Ordered strings. Plain code or package | code. Prefix effects with service:, kafka: or postgres:." },
@@ -77075,6 +77365,10 @@ var require_tools_tla_path = __commonJS({
         signature: text("Disambiguate overloaded entry"),
         job: text("Poll or reuse a flowmap job"),
         path: { type: "integer", minimum: 1, maximum: 128, description: "One-based entry_exits path. Defaults to the complete path with most effects." },
+        workspace: text("Check a workspace diff using its Joern entry and test_run coverage."),
+        report: { ...text("test_run coverage.id, default latest"), pattern: "^[a-f0-9]{24}$" },
+        base: text("Git base used in test_run coverage_base. Defaults to workspace base."),
+        tlc: { type: "boolean", description: "Also run the configured pinned TLC checker on changed-line evidence." },
         env: text("Environment"),
         waitMs: { type: "integer", minimum: 0, maximum: 3e4 }
       },
@@ -78391,7 +78685,8 @@ dt.diffLines = ${diffLines.toString()};
       const exports3 = /export \{([^}]+)\};?\s*$/.exec(js);
       const factory = exports3 && /\b(\w+) as createCanvas\b/.exec(exports3[1]);
       if (!factory) throw Error("Missing ECS Canvas createCanvas export");
-      return "<style>" + fs3.readFileSync(path3.join(dir, "canvas.css"), "utf8") + '</style><script>dt.createCanvas = (() => { "use strict";\n' + js.slice(0, exports3.index) + "\nreturn " + factory[1] + "; })();</script>";
+      const namespace = 'const crypto = globalThis.crypto.randomUUID ? globalThis.crypto : {randomUUID: () => globalThis.crypto.getRandomValues(new Uint32Array(4)).join("-")};\n';
+      return "<style>" + fs3.readFileSync(path3.join(dir, "canvas.css"), "utf8") + '</style><script>dt.createCanvas = (() => { "use strict";\n' + namespace + js.slice(0, exports3.index) + "\nreturn " + factory[1] + "; })();</script>";
     }
     function render(name, data, meta = {}, { embed = false, html, metaCsp = false, definition } = {}) {
       const v = definition || (html !== void 0 ? { name, html: parse(html).html } : get(name));
@@ -90930,72 +91225,6 @@ var require_tools_task_harness = __commonJS({
   }
 });
 
-// lib/logic-tlc.js
-var require_logic_tlc = __commonJS({
-  "lib/logic-tlc.js"(exports2, module2) {
-    var fs3 = require("node:fs");
-    var path3 = require("node:path");
-    var os = require("node:os");
-    var crypto = require("node:crypto");
-    function diagnostics() {
-      const c = require_config().load().raw.formal || {}, jar = c.tlcJar || process.env.DT_TLC_JAR, sha = c.tlcSha256 || process.env.DT_TLC_SHA256;
-      if (!jar || !sha) return { available: false, reason: "Configure formal.tlcJar and formal.tlcSha256 (or DT_TLC_JAR/DT_TLC_SHA256). Built-in finite graph exploration and TLA+ export need no Java." };
-      if (!/^[a-f0-9]{64}$/.test(sha) || !fs3.existsSync(jar)) return { available: false, reason: "TLC jar or SHA256 is invalid" };
-      const stat = fs3.statSync(jar);
-      if (!stat.isFile() || stat.size > 32 * 1024 * 1024 || crypto.createHash("sha256").update(fs3.readFileSync(jar)).digest("hex") !== sha) return { available: false, reason: "TLC jar does not match the configured SHA256" };
-      return { available: true, jar, sha, java: c.java || "java" };
-    }
-    async function run(model, { mode = "check", coverage = true, seed = 1, steps = 100, traces = 10, timeoutMs = 3e4 } = {}) {
-      const M = require_logic_model(), sample = M.explore(model, { mode, coverage, seed, steps, traces }), cfg = diagnostics();
-      if (!cfg.available) throw Object.assign(Error(cfg.reason), { code: "DT_TLC_UNAVAILABLE", statusCode: 503 });
-      if (!Number.isInteger(timeoutMs) || timeoutMs < 1e3 || timeoutMs > 12e4) throw M.invalid("TLC timeout must be 1000..120000 ms");
-      const dir = fs3.mkdtempSync(path3.join(os.tmpdir(), "dt-tlc-")), exp = M.exportTla(model);
-      fs3.writeFileSync(path3.join(dir, "LogicModel.tla"), exp.module);
-      fs3.writeFileSync(path3.join(dir, "LogicModel.cfg"), exp.config);
-      try {
-        const args = ["-Xmx256m", "-XX:+UseParallelGC", "-cp", path3.resolve(cfg.jar), "tlc2.TLC", "-workers", "1", "-config", "LogicModel.cfg", "-metadir", path3.join(dir, "states"), "-cleanup"];
-        if (coverage) args.push("-coverage", "1");
-        if (mode === "simulate") args.push("-simulate", "num=" + traces, "-depth", String(steps), "-seed", String(seed));
-        args.push("LogicModel");
-        const result = await new Promise((resolve2, reject) => {
-          const child = require("node:child_process").spawn(cfg.java, args, { cwd: dir, env: require_utf8().environment({ PATH: process.env.PATH, JAVA_HOME: process.env.JAVA_HOME }), stdio: ["ignore", "pipe", "pipe"] });
-          require_trace4().child(child);
-          let output = "", bytes = 0, clipped = false, timedOut = false;
-          const timer = setTimeout(() => {
-            timedOut = true;
-            child.kill("SIGKILL");
-          }, timeoutMs);
-          const collect = (chunk) => {
-            bytes += chunk.length;
-            if (bytes > 1024 * 1024) {
-              clipped = true;
-              child.kill("SIGKILL");
-              return;
-            }
-            output += chunk.toString("utf8");
-          };
-          child.stdout.on("data", collect);
-          child.stderr.on("data", collect);
-          child.on("error", (e) => {
-            clearTimeout(timer);
-            reject(e);
-          });
-          child.on("close", (code, signal) => {
-            clearTimeout(timer);
-            resolve2({ code, signal, output, clipped, timedOut });
-          });
-        });
-        require_execution().check();
-        const ok = result.code === 0 && !result.clipped && !result.timedOut;
-        return { ...sample, engine: "TLC", status: ok ? mode === "check" ? "checked" : "sampled" : /Invariant .* is violated|Deadlock reached/.test(result.output) ? "violated" : "incomplete", complete: ok && mode === "check", checker: { sha256: cfg.sha, exitCode: result.code, signal: result.signal, timeout: result.timedOut, truncated: result.clipped, output: require_redact().clean(result.output) }, coverage: coverage ? { ...sample.coverage, meaning: "Finite graph traversal overlay; TLC action coverage is separate in checker.output. Simulation overlays use this tool seed, not the TLC random generator." } : null };
-      } finally {
-        fs3.rmSync(dir, { recursive: true, force: true });
-      }
-    }
-    module2.exports = { diagnostics, run };
-  }
-});
-
 // lib/tools-logic-model.js
 var require_tools_logic_model = __commonJS({
   "lib/tools-logic-model.js"(exports2, module2) {
@@ -91027,7 +91256,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "4702d483c7c3551fad1ec5a6414d836f78e57f5d29d9a63b470f5662b715f90c";
+      if (true) return "6ec8a779dac0645405afed84f615e470f7e12e507bca5c05e53c05aa66f855da";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -91403,6 +91632,7 @@ var require_handbook_content = __commonJS({
         ], { examples: [example("semantic_index", { versions: true }, "Select retained analyses", "Exact generation IDs; select one before searching symbols."), example("semantic_search", { service: "{{service}}", env: "{{env}}", query: "refund", limit: 12 }, "Search retained methods and boundaries", "Source locations or a missing-analysis/build suggestion.")], figure: figure("ux-joern-symbols.png", "Entry/exit selection with a synthetic retained projection; this screenshot is not evidence of a fresh Joern parse.") }),
         section("state-map", "Map entry decisions, data changes and exits", [
           "To explain one path, call tla_path with the same analysis and entry or an entry_exits job. Expand code between calls to see package runs, assumed conditions and source lines. Download the matching TLA+ actions for the selected order.",
+          "For feature coverage, index work/<workspace> with semantic_index and collect test_run coverage=true. Pass workspace, revisionSet and entry to tla_path. Require coverage.ok to check changed lines against all retained paths and JaCoCo instructions and branches. Add tlc=true to verify the exported invariant.",
           "Use entry_exits with an analysis or revisionSet and the exact entry method name. Expand a path to inspect the input names, return expression, repository declarations and external calls in order. A method-scoped effect has no proven position on a branch.",
           "Choose Map entries to exits in Joern & service ports, select an exact retained entry symbol and Run investigation. No target symbol is needed. Without an explicit entry, only uniquely bound ingress passport ports become entries; a method with no callers is not assumed to be public.",
           "Call overview shows positional argument bindings across retained bodies. Select a method for its control states, assignment/compound expressions, field writes, calls, returns and explicit failure exits. Trace inputs highlights recorded dependencies. Branch polarity stays unknown where evidence is insufficient; raw throw continuations are unresolved exception evidence and are excluded from normal control paths.",

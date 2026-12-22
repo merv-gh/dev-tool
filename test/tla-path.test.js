@@ -44,7 +44,7 @@ test('repeated packages and adjacent calls remain separate, including untrusted 
   const large=await call({steps:Array(399).fill('postgres: read account')});
   assert.equal(large.omittedEffectSites,387);
   assert.equal(load(large).groups.length,399);
-  for(const args of [{},{steps:[]},{steps:[' ']},{steps:['pg: ']},{steps:['x'],job:'other'},{demo:true,analysis:'id'},{steps:['foo'],unknown:1}])
+  for(const args of [{},{demo:true,workspace:'fake'},{job:'j',tlc:true},{job:'j',report:'0'.repeat(24)},{steps:[]},{steps:[' ']},{steps:['pg: ']},{steps:['x'],job:'other'},{demo:true,analysis:'id'},{steps:['foo'],unknown:1}])
     await assert.rejects(call(args),{code:'DT_ARGUMENT_INVALID'});
 });
 
