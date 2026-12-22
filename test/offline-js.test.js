@@ -10,7 +10,11 @@ process.env.DT_HOME = home;
 process.env.DT_OFFLINE_TEST_SECRET = 'must-never-be-visible';
 fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ envs: { dev: {} }, scripts: { jsTimeoutMs: 3000 } }));
 const O = require('../lib/offline-js');
-test.after(() => fs.rmSync(home, { recursive: true, force: true }));
+test.after(async () => {
+  // Finish the last projection write before removing the temporary home.
+  await require('../lib/state-store').close();
+  fs.rmSync(home, { recursive: true, force: true });
+});
 
 test('offline JS: JSON data, fixture helpers, logs, output, tests and return contract', async () => {
   const data = { vars: { n: 1 }, args: { count: 2 }, result: { state: 'new' } };
