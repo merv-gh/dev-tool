@@ -1,0 +1,139 @@
+<!-- {"description":"TLA+ feature path with expandable package and code groups between external calls. Use tla_path with demo:true to try it.","sample":{"origin":"Demo","title":"Place order","steps":[{"code":"Validate order"},{"code":"Save order"}],"groups":[{"type":"Code","index":0,"count":1,"label":"orders.api","runs":[{"name":"orders.api","start":0,"count":1}]},{"type":"Postgres","label":"sales.orders","index":1,"effects":[{"kind":"db-write","target":"sales.orders"}]}]}} -->
+<style>
+.inline-content:has(.tp) .inline-full{display:inline-block;margin:0 16px 3px 0}
+.tp{max-width:1160px;margin:auto;overflow-wrap:anywhere;--ink:color-mix(in srgb,var(--fg) 75%,var(--bg))}
+.tp h1{font-size:21px;margin:0}.embed .tp h1{display:none}
+.tp header,.tp footer{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:6px 0 12px}
+.tp header span{margin-right:auto}.tp small,.tp header,.tp footer{color:var(--ink);font-size:12px}
+.tp button{background:var(--panel);font-size:13px}.tp button:hover{background:var(--hover)}
+.tp .layout{display:grid;grid-template-columns:55% minmax(0,1fr);border:1px solid var(--line);border-radius:9px;overflow:hidden}
+#tp-stage{min-width:0;height:485px}#tp-list{max-height:485px;overflow:auto;background:var(--panel);border-left:1px solid var(--line)}
+.tp summary{padding:10px 12px;cursor:pointer}.tp summary:hover{background:var(--hover)}
+.tp summary::marker{color:var(--accent)}.tp summary small{display:block;margin-left:17px}
+.tp .action{border-bottom:1px solid var(--line);border-left:3px solid var(--line)}
+.tp .action[open]{border-left-color:var(--accent)}.tp .action[open]>summary{background:var(--accent-soft)}
+.tp .action:last-child{border-bottom:0}.tp .action b{font-weight:600;font-size:14px}
+.tp .action span{font:12px ui-monospace,monospace;color:var(--ink);margin-right:9px}
+.tp .run{margin-left:18px;border-left:1px dotted var(--line)}.tp .run summary{font-weight:600;font-size:13px}
+.tp .step{margin:0 12px 10px 24px}.tp code,.tp pre{display:block;font:12px/1.6 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.tp pre{max-height:360px;overflow:auto;background:var(--soft);padding:10px}
+.tp .note{color:var(--ink);font-size:13px;margin:9px 0}.tp .gap{color:var(--warn)}
+.tp>.source{border-top:1px solid var(--line)}
+@media(max-width:740px){.tp .layout{grid-template-columns:minmax(0,1fr)}#tp-stage{height:365px}#tp-list{border:0;max-height:none}}
+</style>
+<main class="tp">
+<h1 id="tp-title"></h1>
+<header><span id="tp-caption"></span><button id="tp-open">Expand code</button><button id="tp-close">Collapse all</button>
+<button id="tp-out" aria-label="Zoom out">−</button><button id="tp-in" aria-label="Zoom in">+</button><button id="tp-fit">Fit path</button></header>
+<div class="layout"><div id="tp-stage" aria-label="Feature path diagram"></div><div id="tp-list" aria-label="Ordered actions"></div></div>
+<p class="note" id="tp-note"></p>
+<details class="source" id="tp-model"><summary>TLA+ specification and action mapping</summary>
+<footer><button id="tp-tla">Download .tla</button><button id="tp-cfg">Download .cfg</button><button id="tp-json">Path JSON</button></footer>
+<pre id="tp-spec"></pre></details>
+<details class="source" id="tp-gaps" hidden><summary>Assumptions and unresolved effects</summary><div id="tp-evidence"></div></details>
+</main>
+<script>
+(() => {
+  const $ = id => document.getElementById('tp-'+id), esc = dt.esc;
+  const {steps,groups,origin,export:spec} = DATA || {};
+  if (!Array.isArray(groups) || !Array.isArray(steps) || steps.length>512 || groups.length>399) {
+    $('caption').textContent='Use tla_path with steps or demo:true to create a path.';
+    return;
+  }
+  $('title').textContent=DATA.title;
+  $('caption').textContent=[origin, DATA.pathCount>1 && 'Path '+DATA.path+' of '+DATA.pathCount,
+    DATA.outcome, groups.filter(g=>g.effects).length+' effect sites', 'Select a node for details'].filter(Boolean).join(' · ');
+  $('note').textContent=(DATA.truncated?'Bounded analysis. ':'')+
+    (origin==='Static'?'One possible static path. Conditions are assumed and calls may be unresolved.':'Illustrative path with caller-specified order.')+
+    ' Each Step models one group or call. Execution is unverified.';
+  if (DATA.truncated || DATA.outcome==='incomplete') $('note').classList.add('gap');
+  const methodOnly=steps.flatMap(s=>(s.effects||[]).filter(e=>e.scope==='method'));
+  if (DATA.assumptions || DATA.gaps?.length || DATA.unplaced?.length || methodOnly.length) {
+    $('gaps').hidden=false;
+    dt.json($('evidence'),{assumptions:DATA.assumptions,gaps:DATA.gaps,unplaced:DATA.unplaced,methodOnly});
+  }
+  function step(index) {
+    const s=steps[index], src=s.source;
+    const loc=[s.method,src?.repo,src?.file,src?.line].filter(Boolean).join(' · ');
+    return '<div class="step"><small>'+esc([index+1,s.kind,s.assume && 'assume '+s.assume,s.opaque && 'opaque',s.excerpt && 'excerpt',loc].filter(Boolean).join(' · '))+
+      '</small><code>'+esc(s.code)+'</code></div>';
+  }
+  const short = s => s.length>30 ? s.slice(0,29)+'…' : s;
+  $('list').innerHTML=groups.map((g,i)=>{
+    const detail=g.runs ? g.runs.map(r=>'<details class="run" open><summary>'+esc(r.name)+' · '+r.count+'</summary>'+
+        steps.slice(r.start,r.start+r.count).map((_,j)=>step(r.start+j)).join('')+'</details>').join('') :
+      step(g.index)+g.effects.map(e=>'<div class="step"><small>'+esc([e.kind,e.origin].filter(Boolean).join(' · '))+'</small><code>'+esc(e.sql||e.target)+'</code></div>').join('');
+    return '<details class="action"><summary><span>Step'+i+'</span><b>'+esc(g.type)+(g.runs?' · '+g.count+(g.count===1?' step':' steps'):'')+
+      '</b><small>'+esc(g.label)+'</small></summary>'+detail+'</details>';
+  }).join('');
+  const actions=[...$('list').querySelectorAll('.action')];
+  $('model').hidden=!spec;
+  if (spec) {
+    $('spec').textContent=spec.mapping.map((m,i)=>m.action+' → '+groups[i].label).join('\n')+'\n\n'+spec.module+'\n'+spec.config;
+    for (const [id,name,text] of [['tla','LogicModel.tla',spec.module],['cfg','LogicModel.cfg',spec.config],['json','Path.json',JSON.stringify(DATA,null,2)]]) {
+      $(id).onclick=()=>{
+        const a=document.createElement('a');
+        a.download=name; a.href=URL.createObjectURL(new Blob([text],{type:'text/plain'}));
+        a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+      };
+    }
+  }
+
+  const canvas=dt.createCanvas({target:$('stage'),mode:'read-only',ui:{fit:'contain',panels:false,inheritHotkeys:false}});
+  const dark=matchMedia('(prefers-color-scheme: dark)');
+  function theme() {
+    const shell=$('stage').querySelector('.shell');
+    if (shell) shell.dataset.theme=shell.dataset.colorscheme=dark.matches?'dark':'light';
+  }
+  dark.addEventListener('change',theme);
+  const colors={Code:'gray',Service:'blue',Kafka:'orange',Postgres:'purple'};
+  let frame;
+  function draw() {
+    frame=null;
+    const nodes=[],edges=[];
+    let y=0;
+    function add(id,label,description,color,x) {
+      const prev=nodes.at(-1);
+      if (prev) {
+        y+=Math.abs(prev.Position.x-x)>280?62:108;
+        edges.push({id:'edge'+nodes.length,From:prev.id,To:id,EdgeKind:'sync',Color:'gray'});
+      }
+      nodes.push({id,Label:{text:short(label)},Description:short(description),DescriptionPlacement:'inside',
+        Position:{x,y},Size:{w:260,h:70},NodeType:'rounded',Color:color,BorderColor:color,Fill:color==='gray'?undefined:'soft'});
+    }
+    groups.forEach((g,i)=>{
+      const open=actions[i].open;
+      add('a'+i,'Step'+i+' · '+g.type+(g.runs?' ('+g.count+')':''),g.label,colors[g.type]||'blue',g.runs?0:318);
+      if (!open || !g.runs) return;
+      const runs=actions[i].querySelectorAll('.run');
+      g.runs.forEach((r,j)=>{
+        const opposite=()=>nodes.at(-1).Position.x===0?318:0;
+        add('r'+i+'-'+j,r.name,r.count+(r.count===1?' code step':' code steps'),'green',opposite());
+        if (runs[j].open) for (let k=r.start;k<r.start+r.count;k++)
+          add('s'+i+'-'+k,steps[k].code||steps[k].kind,steps[k].method||r.name,'gray',opposite());
+      });
+    });
+    canvas.load({nodes,edges});
+    canvas.fit(); theme();
+  }
+  function redraw(){ if (!frame) frame=requestAnimationFrame(draw); }
+  $('list').addEventListener('toggle',e=>{if(e.target.classList.contains('run')||groups[actions.indexOf(e.target)]?.runs) redraw();},true);
+  $('open').onclick=()=>actions.forEach((el,i)=>{
+    if (groups[i].runs) {el.open=true;el.querySelectorAll('.run').forEach(run=>run.open=true);}
+  });
+  $('close').onclick=()=>actions.forEach(el=>el.open=false);
+  canvas.ctx.bus.on('selection.changed',()=>{
+    const ref=canvas.ctx.selection.selected();
+    if (ref?.kind!=='node') return;
+    const [i,j]=ref.id.slice(1).split('-').map(Number), action=actions[i];
+    if (!action) return;
+    const target=ref.id.startsWith('r') ? action.querySelectorAll('.run')[j] : action;
+    if (!ref.id.startsWith('s')) target.open=!target.open;
+    target.scrollIntoView({block:'nearest'});
+  });
+  $('fit').onclick=()=>canvas.fit();
+  $('in').onclick=()=>canvas.run('view.zoom.in');
+  $('out').onclick=()=>canvas.run('view.zoom.out');
+  draw();
+})();
+</script>

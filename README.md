@@ -314,6 +314,14 @@ All of this lives under `tools` in `config.json` and reloads on save (or **Reloa
 ```
 Remote plugins are downloaded once into `cache/plugins/`; **Update plugins** on `/admin` downloads them again. A `sha256` pin refuses a file that changed. Plugins run inside dt with its access, so only load code you trust, and pin what you don't control.
 
+### Explain one feature path with TLA+
+
+Run `node cli.js tool tla_path '{"demo":true}'` for a checkout example. Open the returned `view` or call the tool from Open WebUI for an inline diagram. Expand any code group to see the sequence of packages and the code between external calls. Each group or call maps to one action in the downloadable TLA+ module.
+
+Use [a list of steps or a retained Joern entry](docs/logic-models.md#explain-a-feature-path) to draw your own path.
+
+![Inline TLA+ order path with service, Postgres and Kafka calls](docs/screenshots/sample-tla-path.png)
+
 ### Trace an entrypoint to its exits
 
 Pick a retained Joern analysis with `which_analyses_exist`, then run

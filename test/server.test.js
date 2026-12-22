@@ -59,7 +59,7 @@ test('mcp: initialize, tools/list, tools/call, notifications', async () => {
   const list = await (await post('/mcp', { jsonrpc: '2.0', id: 2, method: 'tools/list' })).json();
   assert.ok(list.result.tools.length >= 27);
   const focused=await (await post('/mcp?profile=semantic-read',{jsonrpc:'2.0',id:20,method:'tools/list'})).json();
-  assert.deepEqual(focused.result.tools.map(t=>t.name).sort(),['entry_exits','result_read','what_happens_from','where_value_flows','which_analyses_exist']);
+  assert.deepEqual(focused.result.tools.map(t=>t.name).sort(),['entry_exits','result_read','tla_path','what_happens_from','where_value_flows','which_analyses_exist']);
   const focusedInit=await (await post('/mcp?profile=semantic-read',{jsonrpc:'2.0',id:21,method:'initialize'})).json();
   assert.equal(focusedInit.result.instructions,require('../lib/webui').prompt('semantic-read'));
   assert.notEqual(init.result.instructions,focusedInit.result.instructions,'default MCP keeps its all-tool guidance');

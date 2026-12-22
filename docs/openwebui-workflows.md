@@ -90,7 +90,7 @@ For testers, connect a model to `openapi/tester.json` (or set `DT_TOOL_PROFILE=t
 
 | OpenAPI path | Starting workflow |
 | --- | --- |
-| `openapi/semantic-read.json` | Four retained Joern question/read tools; recommended for the measured Qwen 4B workload ([research and limits](code-joern-reliability.md)) |
+| `openapi/semantic-read.json` | Retained Joern questions, exit paths and inline [TLA+ process diagrams](logic-models.md#explain-a-feature-path) ([research and limits](code-joern-reliability.md)) |
 | `openapi/code-semantic.json` | Joern question tools plus code and native discovery for composition |
 | `openapi/qwen.json` | Seven tools for service boundaries, checkout changes, scenarios and discovery (default) |
 | `openapi/production.json` | Eighteen tools including workspace editing, data queries and log search |

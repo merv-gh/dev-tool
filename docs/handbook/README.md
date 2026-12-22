@@ -1173,6 +1173,8 @@ Entry/exit selection with a synthetic retained projection; this screenshot is no
 
 ### Map entry decisions, data changes and exits
 
+To explain one path, call tla_path with the same analysis and entry or an entry_exits job. Expand code between calls to see package runs, assumed conditions and source lines. Download the matching TLA+ actions for the selected order.
+
 Use entry_exits with an analysis or revisionSet and the exact entry method name. Expand a path to inspect the input names, return expression, repository declarations and external calls in order. A method-scoped effect has no proven position on a branch.
 
 Choose Map entries to exits in Joern & service ports, select an exact retained entry symbol and Run investigation. No target symbol is needed. Without an explicit entry, only uniquely bound ingress passport ports become entries; a method with no callers is not assumed to be public.
@@ -1180,6 +1182,16 @@ Choose Map entries to exits in Joern & service ports, select an exact retained e
 Call overview shows positional argument bindings across retained bodies. Select a method for its control states, assignment/compound expressions, field writes, calls, returns and explicit failure exits. Trace inputs highlights recorded dependencies. Branch polarity stays unknown where evidence is insufficient; raw throw continuations are unresolved exception evidence and are excluded from normal control paths.
 
 Select a suspect state, inspect its source, copy fix context and export the full JSON/SVG/Mermaid before editing. Read source in Workbench prepares an exact code_read draft without executing it. Verify values at all affected effects and returns with a sensitive failing entry-to-exit regression, then retain a separate fixed snapshot. Model previews may omit detail explicitly; the full view retains the original bounded evidence.
+
+**Explore an order from request to response** · `tla_path`
+
+```json
+{
+  "demo": true
+}
+```
+
+Expected: Open a code group between inventory, Postgres and Kafka calls. This illustrative path uses no live services.
 
 **Map the selected retained ingress points** · `semantic_query`
 
@@ -2551,6 +2563,16 @@ How does the repository behave, and what was actually observed? Choose a compone
 
 </details>
 
+#### tla-path
+
+Which code runs between external calls? Expand code groups to inspect each package and step. Compare the ordered service, Kafka and Postgres effects with the exported TLA+ actions.
+
+<details><summary>View labeled presentation example</summary>
+
+![Built-in tla-path presentation sample](../screenshots/sample-tla-path.png)
+
+</details>
+
 #### logic-model
 
 Which modeled paths were checked or sampled? Select a state or retained counterexample, compare model coverage with explicitly supplied source observations, hide the overlay, and export TLA+/TLC configuration. Finite abstraction checks do not prove source equivalence or liveness.
@@ -2609,7 +2631,7 @@ Search a task term, tool name or group. Select a tool to read its contract, requ
 
 The portable repository reference records built-in tools at generation time. The running registry remains authoritative for extensions and permissions. A required field can still need a real returned ID; blank values or an invented analysis/lease/workspace ID are not useful arguments.
 
-The [complete built-in reference](tools.md) contains 357 tools with exact schemas. In the app, the reference uses the current authorized registry and includes configured extensions.
+The [complete built-in reference](tools.md) contains 359 tools with exact schemas. In the app, the reference uses the current authorized registry and includes configured extensions.
 
 ### When a tool is missing
 

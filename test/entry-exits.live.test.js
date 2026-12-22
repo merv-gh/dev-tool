@@ -14,8 +14,21 @@ test('Joern retains conditional Spring repository access and a combined return',
   fs.writeFileSync(path.join(root,'Orders.java'),`package sales;
 import dto.CheckoutResponse;
 import dto.Billing;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.web.client.RestTemplate;
 public class Orders {
   private Ledger ledger;
+  private RestTemplate inventory;
+  private KafkaTemplate<String, String> events;
+  public long place(long id, long amount) {
+    if (id <= 0) throw new IllegalArgumentException();
+    inventory.postForObject("/reserve", id, String.class);
+    long total = amount + 1;
+    ledger.record(id, total);
+    String message = String.valueOf(id);
+    events.send("orders.placed", message);
+    return total;
+  }
   public long quote(long id, long tax) {
     if (id <= 0) return 0L;
     long price = ledger.lookup(id);
@@ -61,6 +74,17 @@ public interface Ledger {
   assert.deepEqual(fx(success),['db-read sales.orders','db-function sales.price','db-write sales.orders']);
   assert.deepEqual(success.inputs.sort(),['id','tax']);
   assert.equal(r.entry.returns,'long');
+  const diagram=await settle('tla_path',{job:r.job});
+  assert.equal(diagram.path,r.paths.indexOf(success)+1);
+  const visual=require('../lib/results').load(new URL(diagram.view).pathname.split('/').pop()).data;
+  assert.deepEqual(visual.steps.map(s=>s.code),success.steps.map(id=>r.sites[id].code));
+  assert.deepEqual(visual.groups.flatMap(g=>g.effects||[]).map(e=>e.kind+' '+e.target),fx(success));
+  const placed=await settle('tla_path',{revisionSet:built.revisionSet,entry:'place'});
+  assert.deepEqual(placed.effects,['Service · POST /reserve','Postgres · sales.orders','Kafka · orders.placed']);
+  const order=require('../lib/results').load(new URL(placed.view).pathname.split('/').pop()).data;
+  assert.deepEqual(order.groups.map(g=>g.type),['Code','Service','Code','Postgres','Code','Kafka','Code']);
+  assert.ok(order.steps.some(s=>s.code.includes('amount + 1')));
+  assert.equal(order.steps.at(-1).kind,'return');
   const nested=await settle('entry_exits',{revisionSet:built.revisionSet,entry:'receipt'});
   if(keep)fs.writeFileSync(path.join(home,'nested.json'),JSON.stringify(nested));
   const M=require('../web/entry-paths');

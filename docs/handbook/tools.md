@@ -4955,6 +4955,7 @@ Workflow: [Scripts, collections and long calculations](README.md#automation) · 
 ### code
 
 Enabled JavaScript API shapes (documentation only; do not paste type annotations):
+tools.tla_path({steps?:Array<string>, title?:string, demo?:boolean, analysis?:string, entry?:string, revisionSet?:string, signature?:string, job?:string, path?:integer, env?:string, waitMs?:integer, all?:boolean}) — Return view unchanged. Use job and path to select another branch.
 tools.which_analyses_exist({env?:"dev", versions?:boolean, workspace?:string, repo?:string, sha?:string, all?:boolean}) — Returns {analyses:[{id,repo,sha,workspace}],total}; metadata only. Use only when the requested analysis identity is unknown.
 tools.entry_exits({env?:"dev", analysis?:string, revisionSet?:string, entry:string, signature?:string, job?:string, waitMs?:integer, all?:boolean}) — Use paths[].flow with sites by step ID. Copy view for SQL and data sources.
 tools.what_happens_from({env?:"dev", analysis:string, entry:string, parameter?:string, sink?:string, argument?:integer, assumptions?:Array<{expression:string, holds:boolean}>, job?:string, waitMs?:integer, all?:boolean}) — For a combined map AND value trace, use this tool with parameter,sink,argument,assumptions: summary contains BOTH mapView and traceView plus expression/statuses. Map-only (omit trace inputs) returns {summary,mapView}; summary has entry,decisionCount,changeCount,methodExitCount,externalCallBoundaryCount,nodeCount,controlEdgeCount,hasControlCycle,graphStructureComplete,mapComplete,behaviorVerified,mapView,proofLimits. Structural counts/cycles cover every retained graph row; they do not prove runtime behavior or full source coverage. With all:true, graph is flowMap:{nodes:[{id,kind}],edges:[{from,to,kind}]}, never entryMap.graph. Combined map/trace additionally returns entryMap,valueTrace and flat trace fields in summary. Return summary unchanged for summary questions. Poll with job only.
@@ -17169,6 +17170,8 @@ Workflow: [Run a branch in a persistent service environment](README.md#service-e
 - [`semantic_search`](#tool-semantic_search)
 - [`semantic_trace`](#tool-semantic_trace)
 - [`semantic_query`](#tool-semantic_query)
+- [`test_inputs`](#tool-test_inputs)
+- [`tla_path`](#tool-tla_path)
 - [`which_analyses_exist`](#tool-which_analyses_exist)
 - [`entry_exits`](#tool-entry_exits)
 - [`what_happens_from`](#tool-what_happens_from)
@@ -18858,6 +18861,205 @@ Workflow: [Code search, impact and Joern](README.md#joern) · Origin: built-in
       "type": "boolean",
       "default": false,
       "description": "Include supported bypass/counterexample evidence"
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}
+```
+
+</details>
+
+<a id="tool-test_inputs"></a>
+
+### test_inputs
+
+Build typed property-based test inputs for a Java or JavaScript method from retained Joern parameters and guards. Start with analysis (which_analyses_exist) and method. Returns ordered JSON argument arrays, field types and boundary values. Enumerates every combination in small finite domains, otherwise samples by seed. Set types for unknown JS fields and values to focus a test. Does not run the method or measure coverage.
+
+Workflow: [Code search, impact and Joern](README.md#joern) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "analysis": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Exact retained Joern analysis ID from semantic_index or which_analyses_exist."
+    },
+    "method": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000,
+      "description": "Exact method name, e.g. quote, or its Joern fullName."
+    },
+    "nodeId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Pick one overload by copying its nodeId from candidates."
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1024,
+      "default": 128,
+      "description": "Maximum number of distinct argument tuples."
+    },
+    "offset": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$",
+      "maxLength": 4096,
+      "description": "Pass \"0\" to enumerate even large domains in order. Repeat with nextOffset until null. Omit for automatic sampling."
+    },
+    "seed": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295,
+      "default": 42,
+      "description": "Reuse to replay a sample, change to explore other combinations."
+    },
+    "maxSize": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4,
+      "default": 2,
+      "description": "Maximum length of each array, list or set."
+    },
+    "includeNulls": {
+      "type": "boolean",
+      "default": false,
+      "description": "Include null for references and JS values, including collection elements."
+    },
+    "types": {
+      "type": "object",
+      "maxProperties": 64,
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "description": "Type hints keyed by parameter or field path. Example {\"order.items\":\"List<Item>\",\"order.items[].qty\":\"int\",\"tags\":\"Set<String>\"}."
+    },
+    "values": {
+      "type": "object",
+      "maxProperties": 64,
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 64,
+        "items": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 256
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "description": "Replace a scalar domain, e.g. {\"order.qty\":[0,1,10],\"tags[]\":[\"vip\",\"trial\"]}. Use includeNulls to add null."
+    },
+    "all": {
+      "type": "boolean",
+      "description": "Full available output; source and model context limits apply."
+    }
+  },
+  "required": [
+    "analysis",
+    "method"
+  ],
+  "additionalProperties": false
+}
+```
+
+</details>
+
+<a id="tool-tla_path"></a>
+
+### tla_path
+
+Draw an inline TLA+ process diagram with collapsible code between service, Kafka and Postgres effects. Use {"steps":["shop.api | validate","service: stock","postgres: save","kafka: paid","reply"]} or {"demo":true}. For a static path use analysis and entry, or an entry_exits job. No TLA+ syntax needed.
+
+Workflow: [Code search, impact and Joern](README.md#joern) · Origin: built-in
+
+<details><summary>Exact input schema</summary>
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 399,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000
+      },
+      "description": "Ordered strings. Plain code or package | code. Prefix effects with service:, kafka: or postgres:."
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional heading",
+      "maxLength": 160
+    },
+    "demo": {
+      "type": "boolean",
+      "description": "Use the order demo alone."
+    },
+    "analysis": {
+      "type": "string",
+      "minLength": 1,
+      "description": "ID from which_analyses_exist"
+    },
+    "entry": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Exact method name or ingress ID"
+    },
+    "revisionSet": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Instead of analysis"
+    },
+    "signature": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Disambiguate overloaded entry"
+    },
+    "job": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Poll or reuse a flowmap job"
+    },
+    "path": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 128,
+      "description": "One-based entry_exits path. Defaults to the complete path with most effects."
+    },
+    "env": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Environment"
+    },
+    "waitMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 30000
     },
     "all": {
       "type": "boolean",

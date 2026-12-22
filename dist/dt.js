@@ -18316,7 +18316,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "2452b4e2ef872f723785339325fc54f8afc06e9cd24dfb699150e2192c760b43",
+      sourceDigest: "4702d483c7c3551fad1ec5a6414d836f78e57f5d29d9a63b470f5662b715f90c",
       machines: [
         {
           id: "IO.atomic-file",
@@ -51884,6 +51884,7 @@ var require_tool_search = __commonJS({
       return [];
     }
     function studioIntent(q) {
+      if (/\b(tla_path|feature path|process diagram)\b/.test(q) || /\btla\b/.test(q) && /\b(diagrams?|visuali[sz]\w*|process|effects?|paths?|flow)\b/.test(q)) return ["tla_path", "logic_model"];
       if (/\b(testcontainers?|leases?)\b/.test(q) && /\b(tests?|workspace|integration|postgres|kafka|dependenc(?:y|ies))\b/.test(q) || /\b(warm|reuse|reusing|shared)\b/.test(q) && /\b(dependenc(?:y|ies)|containers?)\b/.test(q)) return ["workflow_plan", "test_context", "workspace_read", "test_targets", "test_run"];
       if (/\b(overnight|unattended|autonomous|task harness|task desk|background research)\b/.test(q)) return ["task_run_catalog", "task_run_start", "task_run_list", "task_run_status", "task_run_control"];
       if (/\b(self.reflection|repo.model|repository behavior|code.backed|source.backed|workspace push lifecycle)\b/.test(q) || /\b(tla|finite model|formal model)\b/.test(q) && /\b(joern|repository|repo|source|workspace|lifecycle)\b/.test(q)) return ["repo_model", "logic_model"];
@@ -76737,6 +76738,351 @@ var require_tools_inputs = __commonJS({
   }
 });
 
+// lib/logic-model.js
+var require_logic_model = __commonJS({
+  "lib/logic-model.js"(exports2, module2) {
+    var fs3 = require("node:fs");
+    var path3 = require("node:path");
+    var crypto = require("node:crypto");
+    var invalid = (m) => Object.assign(Error(m), { code: "DT_ARGUMENT_INVALID", statusCode: 400 });
+    var id = (v) => typeof v === "string" && /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(v) && !["constructor", "prototype", "__proto__"].includes(v);
+    var hash = (v) => crypto.createHash("sha256").update(JSON.stringify(v)).digest("hex");
+    function normalize(value) {
+      if (!value || Buffer.byteLength(JSON.stringify(value)) > 262144) throw invalid("Model must fit 256 KiB");
+      if (Object.keys(value).some((k) => !["version", "title", "description", "initial", "states", "transitions", "forbidden", "assumptions", "observations"].includes(k))) throw invalid("Unknown model fields");
+      if (value.version !== 1 || typeof value.title !== "string" || !value.title || value.title.length > 160 || !Array.isArray(value.states) || !value.states.length || value.states.length > 400 || !Array.isArray(value.transitions) || value.transitions.length > 1200) throw invalid("Model needs version=1, title, 1..400 states and at most 1200 transitions");
+      const d = structuredClone(value), states = /* @__PURE__ */ new Set(), edges = /* @__PURE__ */ new Set();
+      if (d.description !== void 0 && (typeof d.description !== "string" || d.description.length > 8e3)) throw invalid("Invalid description");
+      for (const s of d.states) {
+        if (!s || !id(s.id) || states.has(s.id) || Object.keys(s).some((k) => !["id", "label", "terminal", "source", "data"].includes(k))) throw invalid("Invalid or duplicate state");
+        if (s.label !== void 0 && (typeof s.label !== "string" || s.label.length > 160) || s.terminal !== void 0 && typeof s.terminal !== "boolean") throw invalid("Invalid state label or terminal marker");
+        states.add(s.id);
+      }
+      if (!states.has(d.initial)) throw invalid("Initial state is missing");
+      for (const e of d.transitions) {
+        if (!e || !id(e.id) || edges.has(e.id) || !states.has(e.from) || !states.has(e.to) || Object.keys(e).some((k) => !["id", "from", "to", "label", "assumption", "source"].includes(k))) throw invalid("Invalid or duplicate transition");
+        if (e.label !== void 0 && (typeof e.label !== "string" || e.label.length > 300) || e.assumption !== void 0 && (typeof e.assumption !== "string" || e.assumption.length > 4e3)) throw invalid("Invalid transition label or assumption");
+        edges.add(e.id);
+      }
+      d.forbidden ||= [];
+      if (!Array.isArray(d.forbidden) || d.forbidden.some((s) => !states.has(s))) throw invalid("Forbidden states must exist");
+      if (d.observations !== void 0 && (!Array.isArray(d.observations) || d.observations.length > 1e4 || d.observations.some((e) => !edges.has(e)))) throw invalid("Observations must name declared transitions");
+      if (d.assumptions !== void 0 && (!Array.isArray(d.assumptions) || d.assumptions.some((v) => typeof v !== "string" || v.length > 4e3))) throw invalid("Assumptions must be plain text");
+      return d;
+    }
+    function exportTla(raw) {
+      const d = normalize(raw), q = JSON.stringify, set = (xs) => "{" + xs.map(q).join(", ") + "}", edges = d.transitions.map((e, i) => `Step${i} == /\\ pc = ${q(e.from)}
+           /\\ pc' = ${q(e.to)}
+           /\\ last' = ${q(e.id)}`), term = d.states.filter((s) => s.terminal).map((s) => s.id);
+      const module3 = `---- MODULE LogicModel ----
+EXTENDS Naturals
+VARIABLES pc, last
+vars == <<pc, last>>
+Nodes == ${set(d.states.map((s) => s.id))}
+Actions == ${set(d.transitions.map((e) => e.id))}
+Initial == /\\ pc = ${q(d.initial)}
+           /\\ last = ""
+${edges.join("\n")}
+Finish == /\\ pc \\in ${set(term)}
+          /\\ UNCHANGED vars
+Next == ${[...edges.map((_, i) => "Step" + i), "Finish"].join(" \\/ ")}
+TypeOK == /\\ pc \\in Nodes
+          /\\ last \\in (Actions \\cup {""})
+Safe == pc \\notin ${set(d.forbidden)}
+Spec == Initial /\\ [][Next]_vars
+====
+`;
+      return { module: module3, config: "SPECIFICATION Spec\nINVARIANT TypeOK\nINVARIANT Safe\nCHECK_DEADLOCK TRUE\n", mapping: d.transitions.map((e, i) => ({ action: "Step" + i, transition: e.id, source: e.source || null })), meaning: "Finite declared graph safety and deadlocks; not a proof of source-code equivalence or liveness." };
+    }
+    function explore(raw, { mode = "check", coverage = true, seed = 1, steps = 100, traces = 10 } = {}) {
+      const d = normalize(raw);
+      if (!["check", "simulate"].includes(mode) || typeof coverage !== "boolean" || !Number.isInteger(seed) || seed < 0 || seed > 2147483647 || !Number.isInteger(steps) || steps < 1 || steps > 1e3 || !Number.isInteger(traces) || traces < 1 || traces > 100) throw invalid("Invalid simulation bounds");
+      const ns = new Map(d.states.map((s) => [s.id, s])), out2 = new Map(d.states.map((s) => [s.id, []]));
+      for (const e of d.transitions) out2.get(e.from).push(e);
+      const visits = /* @__PURE__ */ new Map(), seen = /* @__PURE__ */ new Set(), paths = [], violations = [];
+      let total = 0, x = seed || 1;
+      const inspect = (state, trace2) => {
+        seen.add(state);
+        if (d.forbidden.includes(state)) violations.push({ kind: "forbidden", state, trace: trace2 });
+        else if (!out2.get(state).length && !ns.get(state).terminal) violations.push({ kind: "deadlock", state, trace: trace2 });
+      };
+      if (mode === "check") {
+        const queue = [{ state: d.initial, trace: [] }];
+        seen.add(d.initial);
+        for (let i = 0; i < queue.length; i++) {
+          const cur = queue[i];
+          inspect(cur.state, cur.trace);
+          for (const e of out2.get(cur.state)) {
+            visits.set(e.id, (visits.get(e.id) || 0) + 1);
+            total++;
+            if (!seen.has(e.to)) {
+              seen.add(e.to);
+              queue.push({ state: e.to, trace: [...cur.trace, e.id] });
+            }
+          }
+        }
+        paths.push(...queue.filter((p) => ns.get(p.state).terminal || d.forbidden.includes(p.state)).slice(0, 30));
+      } else for (let n = 0; n < traces; n++) {
+        let state = d.initial;
+        const trace2 = [];
+        for (let i = 0; i < steps; i++) {
+          inspect(state, [...trace2]);
+          const options = out2.get(state);
+          if (ns.get(state).terminal || !options.length || d.forbidden.includes(state)) break;
+          x = Math.imul(x, 1664525) + 1013904223 >>> 0;
+          const e = options[x % options.length];
+          trace2.push(e.id);
+          visits.set(e.id, (visits.get(e.id) || 0) + 1);
+          total++;
+          state = e.to;
+        }
+        inspect(state, [...trace2]);
+        paths.push({ state, trace: trace2 });
+      }
+      const hit = [...visits.keys()];
+      return { protocol: "dt.logic-model-run/v1", engine: "finite-graph", mode, seed, steps, traces, model: d, status: violations.length ? "violated" : mode === "check" ? "checked" : "sampled", complete: mode === "check", states: seen.size, transitions: total, violations: violations.slice(0, 30), paths, coverage: coverage ? { meaning: "Declared model transitions explored, not source branch coverage", hit: hit.length, total: d.transitions.length, percent: d.transitions.length ? Math.round(hit.length / d.transitions.length * 1e3) / 10 : 100, edges: Object.fromEntries(d.transitions.map((e) => [e.id, visits.get(e.id) || 0])), uncovered: d.transitions.filter((e) => !visits.has(e.id)).map((e) => e.id), observed: d.observations ? { meaning: "Supplied source observations; caller attribution, not independently verified tests", hit: new Set(d.observations).size, total: d.transitions.length, edges: d.observations } : null } : null, export: exportTla(d) };
+    }
+    function templates() {
+      return ["diff-lines", "workflow-continuation", "revision-publication"];
+    }
+    function template(name) {
+      if (name === "workflow-continuation") return { version: 1, title: "Workflow continuation after interruption", description: "A completed action is retained; an uncertain in-flight effect requires explicit resolution.", initial: "ready", states: [{ id: "ready" }, { id: "running" }, { id: "waiting" }, { id: "interrupted" }, { id: "uncertain", terminal: true }, { id: "done", terminal: true }, { id: "cancelled", terminal: true }, { id: "replayed", terminal: true }], transitions: [{ id: "start", from: "ready", to: "running" }, { id: "wait", from: "running", to: "waiting" }, { id: "resume-wait", from: "waiting", to: "running", assumption: "Persisted deadline elapsed; no tool effect is replayed" }, { id: "finish", from: "running", to: "done" }, { id: "interrupt", from: "running", to: "interrupted" }, { id: "require-resolution", from: "interrupted", to: "uncertain" }, { id: "cancel", from: "running", to: "cancelled" }, { id: "cancel-wait", from: "waiting", to: "cancelled" }], forbidden: ["replayed"], assumptions: ["Abstract lifecycle of the durable automation implementation; uncertain is an explicit stop requiring user resolution.", "This safety graph abstracts node payloads, checkpoints and deadlines. It does not prove eventual completion or source equivalence.", "Add interrupted \u2192 replayed to demonstrate a forbidden replay counterexample."] };
+      if (name === "revision-publication") return { version: 1, title: "Revision-safe publication", description: "Two clients edit from one revision; a stale writer must conflict.", initial: "read", states: [{ id: "read", label: "Both read revision 1" }, { id: "first", label: "First writer publishes revision 2" }, { id: "conflict", label: "Stale writer rejected", terminal: true }, { id: "lost", label: "Lost update", terminal: true }], transitions: [{ id: "publish", from: "read", to: "first", label: "CAS expected revision matches" }, { id: "reject", from: "first", to: "conflict", label: "CAS stale revision conflicts" }], forbidden: ["lost"], assumptions: ["Writes compare the saved expected revision atomically. Add a first \u2192 lost transition to demonstrate a counterexample."] };
+      if (name !== "diff-lines") throw invalid("Unknown model template");
+      const labels = ["trim-head", "trim-tail", "matrix", "keep", "remove", "add", "fallback", "finish"], states = [{ id: "start", label: "Start" }, ...labels.map((id2) => ({ id: id2, label: id2, terminal: id2 === "finish" }))], transitions = [], byPair = /* @__PURE__ */ new Map(), observations = [], cases = [];
+      const values = ["", "a", "b", "a\na", "a\nb", "b\na", "b\nb"];
+      const pairs = values.flatMap((a) => values.map((b) => [a, b]));
+      pairs.push([Array.from({ length: 2001 }, (_, i) => "left" + i).join("\n"), Array.from({ length: 2001 }, (_, i) => "right" + i).join("\n")]);
+      for (const [a, b] of pairs) {
+        const trace2 = [], result = require_diff().diffLines(a, b, { trace: trace2 });
+        const left = result.ops.filter((o) => o.op !== "+").map((o) => o.text).join("\n"), right = result.ops.filter((o) => o.op !== "-").map((o) => o.text).join("\n");
+        if (left !== a || right !== b) throw Error("Diff reconstruction failed");
+        let from = "start";
+        for (const item of trace2) {
+          const key = from + "|" + item.action;
+          if (!byPair.has(key)) {
+            const e = { id: "edge" + transitions.length, from, to: item.action, label: item.action, source: { file: "lib/diff.js", function: "diffLines", action: item.action } };
+            transitions.push(e);
+            byPair.set(key, e.id);
+          }
+          observations.push(byPair.get(key));
+          from = item.action;
+        }
+        cases.push({ beforeLines: a.split("\n").length, afterLines: b.split("\n").length, added: result.counts.added, removed: result.counts.removed });
+      }
+      return { version: 1, title: "Line diff decision paths", description: "Abstract decision graph collected from 50 actual production diff runs, including the matrix-size fallback. Finite cases reconstruct both inputs.", initial: "start", states, transitions, observations, assumptions: ["This graph abstracts input positions, equality and LCS table values. It is not a proof for every possible input.", "Observed source actions come from 49 pairs over a two-symbol alphabet up to two lines plus one 2001\xD72001 fallback case.", "Trimming and tie-breaking semantics follow lib/diff.js; sampled graph walks may combine paths that no concrete input realizes."] };
+    }
+    var root = () => require_access().scopedDirectory(path3.join(require_config().HOME, "logic-models"));
+    var store = () => require_durable_private_store().create(root(), 300 * 1024);
+    function get(name) {
+      if (!id(name)) throw invalid("Invalid model name");
+      const r = store().read(name);
+      if (!r) throw Object.assign(Error("Model not found in this task"), { code: "DT_NOT_FOUND", statusCode: 404 });
+      if (hash(r.model) !== r.revision) throw Error("Model revision is damaged");
+      return r;
+    }
+    function save({ name, model, expected_revision }) {
+      if (!id(name)) throw invalid("Invalid model name");
+      const m = normalize(model), s = store();
+      return s.update(name, (previous) => {
+        if (previous && hash(previous.model) !== previous.revision) throw Error("Model revision is damaged");
+        if ((previous?.revision || null) !== expected_revision) throw Object.assign(Error("Model changed; read before saving"), { code: "STATE_CONFLICT", statusCode: 409 });
+        if (!previous && s.list().length >= 200) throw invalid("At most 200 models per task");
+        const record = { name, model: m, revision: hash(m), at: (/* @__PURE__ */ new Date()).toISOString() };
+        s.write(name, record);
+        return record;
+      });
+    }
+    function list() {
+      return store().list().slice(0, 200).map(({ model, ...r }) => ({ ...r, title: model.title }));
+    }
+    module2.exports = { normalize, exportTla, explore, template, templates, get, save, list, id, hash };
+  }
+});
+
+// lib/tools-tla-path.js
+var require_tools_tla_path = __commonJS({
+  "lib/tools-tla-path.js"(exports2, module2) {
+    var invalid = (message) => Object.assign(Error(message), { code: "DT_ARGUMENT_INVALID", statusCode: 400 });
+    var demo = [
+      "orders.api | Accept POST /orders",
+      "orders.domain | Validate cart",
+      "orders.domain | Sum line items",
+      "service: inventory.reserve",
+      "orders.domain | Apply reservation",
+      "orders.store | Map order row",
+      "postgres: INSERT sales.orders",
+      "orders.events | Build OrderPlaced",
+      "kafka: Publish orders.placed",
+      "orders.api | Return 201 Created"
+    ];
+    function declared(text2, i) {
+      text2 = text2.trim();
+      const match = /^(service|http|kafka|postgres|pg)\s*:\s*([\s\S]*)$/i.exec(text2);
+      if (match) {
+        if (!match[2]) throw invalid("Missing effect target at step " + (i + 1));
+        const kind = { service: "service", http: "service", kafka: "kafka", postgres: "postgres", pg: "postgres" }[match[1].toLowerCase()];
+        return { kind: "call", code: text2, effects: [{ kind, target: match[2] }] };
+      }
+      const split = /^([\w.$/-]+)\s*\|(?!\|)\s*([\s\S]*)$/.exec(text2);
+      if (!text2 || split && !split[2]) throw invalid("Missing code at step " + (i + 1));
+      return { kind: "code", package: split?.[1] || "Code", code: split ? split[2] : text2 };
+    }
+    function packageName(step) {
+      if (step.package) return step.package;
+      const file = step.source?.file || "";
+      const folder = file.replaceAll("\\", "/").replace(/^.*?src\/(?:main|test)\/(?:java|kotlin)\//, "").split("/").slice(0, -1).join(".");
+      return [step.source?.repo, folder || file || step.method].filter(Boolean).join(" \xB7 ") || "Code";
+    }
+    function effectType(kind) {
+      if (/^(db-|postgres)/.test(kind)) return "Postgres";
+      if (/^kafka/.test(kind)) return "Kafka";
+      return /^(http|service)/.test(kind) ? "Service" : "External";
+    }
+    var atSite = (step) => (step.effects || []).filter((e) => e.scope !== "method");
+    function segment(steps) {
+      const groups = [];
+      for (const [index, step] of steps.entries()) {
+        const effects = atSite(step);
+        if (effects.length) {
+          const type = [...new Set(effects.map((e) => effectType(e.kind)))].join(" / ");
+          groups.push({ type, label: effects.map((e) => e.target).join(" \xB7 "), index, effects });
+          continue;
+        }
+        let group = groups.at(-1);
+        if (group?.type !== "Code") {
+          group = { type: "Code", runs: [], index };
+          groups.push(group);
+        }
+        const name = packageName(step);
+        let run2 = group.runs.at(-1);
+        if (run2?.name !== name) {
+          run2 = { name, start: index, count: 0 };
+          group.runs.push(run2);
+        }
+        run2.count++;
+        group.count = index - group.index + 1;
+        const first = group.runs[0].name;
+        group.label = (first === "Code" ? steps[group.index].code : first) + (group.runs.length > 1 ? " +" + (group.runs.length - 1) : "");
+      }
+      return groups;
+    }
+    function build(title, steps, context2) {
+      const groups = segment(steps);
+      if (groups.length > 399) throw invalid("Path exceeds 399 TLA+ actions. Select a shorter entry or path.");
+      const states = [{ id: "Start" }], transitions = [];
+      for (const [i, g] of groups.entries()) {
+        const id = ("A" + (i + 1) + "_" + g.type + "_" + g.label).replace(/[^a-zA-Z0-9]+/g, "_").slice(0, 64);
+        const terminal = i === groups.length - 1;
+        const to = terminal ? context2.outcome === "incomplete" ? "Unknown" : "End" : "S" + (i + 1);
+        transitions.push({
+          id,
+          from: states.at(-1).id,
+          to,
+          label: (g.type + " \xB7 " + g.label).slice(0, 300),
+          source: { firstStep: g.index + 1, lastStep: g.index + (g.count || 1) }
+        });
+        states.push({ id: to, terminal });
+      }
+      const model = { version: 1, title, initial: "Start", states, transitions };
+      const exported = require_logic_model().exportTla(model);
+      return { protocol: "dt.tla-path/v1", ...context2, title, steps, groups, model, export: exported, behaviorVerified: false };
+    }
+    function select(report, path3) {
+      const { paths, sites } = report;
+      if (!paths.length) return;
+      if (path3 && path3 > paths.length) throw invalid("Choose path 1 through " + paths.length);
+      const scores = paths.map((p) => (p.outcome === "incomplete" ? -1e3 : 0) + p.steps.filter((id) => atSite(sites[id]).length).length);
+      const number = path3 || scores.indexOf(Math.max(...scores)) + 1;
+      const selected = paths[number - 1];
+      return { path: number, pathCount: paths.length, outcome: selected.outcome, steps: selected.steps.map((id) => sites[id]) };
+    }
+    async function run(a) {
+      const title = a.title?.trim();
+      let data;
+      if (a.demo || a.steps) {
+        if (a.demo && a.steps || a.entry || a.analysis || a.revisionSet || a.job || a.path || a.signature)
+          throw invalid("Use only steps, demo:true, or a retained entry with optional path.");
+        data = build(
+          title || (a.demo ? "Place an order" : "Feature path"),
+          (a.demo ? demo : a.steps).map(declared),
+          { origin: a.demo ? "Demo" : "Declared", path: 1, pathCount: 1 }
+        );
+      } else {
+        if (a.job ? a.entry || a.analysis || a.revisionSet || a.signature : !a.entry || !!a.analysis === !!a.revisionSet)
+          throw invalid("Supply steps, demo:true, analysis + entry, revisionSet + entry, or job.");
+        const value = await require_entry_exits().queryEntry(a);
+        if (["running", "queued"].includes(value.state))
+          return { ...value, next: { tool: "tla_path", arguments: { job: value.job, path: a.path, title } } };
+        if (!value.report) return value;
+        const { report, raw } = value, selected = select(report, a.path);
+        if (!selected) return {
+          ready: false,
+          job: raw.job,
+          gaps: report.gaps,
+          truncated: report.truncated,
+          guidance: "No retained path. Inspect the flow map or choose a narrower entry."
+        };
+        const { steps, ...path4 } = selected;
+        data = build(title || report.entry?.name?.slice(0, 160) || "Entry path", steps, {
+          ...path4,
+          origin: "Static",
+          job: raw.job,
+          entry: report.entry,
+          gaps: report.gaps,
+          truncated: report.truncated,
+          unplaced: report.unplaced,
+          assumptions: report.assumptions
+        });
+      }
+      const { origin, path: path3, pathCount, outcome, job, truncated, gaps, groups } = data;
+      const effects = groups.filter((g) => g.effects);
+      const guards = data.steps.filter((s) => s.assume).map((s) => s.assume + " \xB7 " + String(s.code).slice(0, 100));
+      return {
+        view: require_results().saveView("tla-path", data, { title: data.title }),
+        origin,
+        path: path3,
+        pathCount,
+        outcome,
+        job,
+        steps: data.steps.length,
+        actions: groups.length,
+        effectSites: effects.length,
+        effects: effects.slice(0, 12).map((g) => g.type + " \xB7 " + g.label.slice(0, 100)),
+        omittedEffectSites: Math.max(0, effects.length - 12),
+        ...guards.length ? { when: guards.slice(0, 5), omittedGuards: Math.max(0, guards.length - 5) } : {},
+        truncated,
+        gaps: gaps?.slice(0, 10),
+        behaviorVerified: false,
+        hint: pathCount > 1 ? "One static candidate. Use job and path (1 to " + pathCount + ") to switch branches." : "Open view for code and TLA+. Execution is unverified."
+      };
+    }
+    var text = (description) => ({ type: "string", minLength: 1, description });
+    module2.exports = {
+      name: "tla_path",
+      group: "semantic",
+      origin: "built-in",
+      strictInput: true,
+      description: 'Draw an inline TLA+ process diagram with collapsible code between service, Kafka and Postgres effects. Use {"steps":["shop.api | validate","service: stock","postgres: save","kafka: paid","reply"]} or {"demo":true}. For a static path use analysis and entry, or an entry_exits job. No TLA+ syntax needed.',
+      codeHint: "Return view unchanged. Use job and path to select another branch.",
+      input: {
+        steps: { type: "array", minItems: 1, maxItems: 399, items: { type: "string", minLength: 1, maxLength: 2e3 }, description: "Ordered strings. Plain code or package | code. Prefix effects with service:, kafka: or postgres:." },
+        title: { ...text("Optional heading"), maxLength: 160 },
+        demo: { type: "boolean", description: "Use the order demo alone." },
+        analysis: text("ID from which_analyses_exist"),
+        entry: text("Exact method name or ingress ID"),
+        revisionSet: text("Instead of analysis"),
+        signature: text("Disambiguate overloaded entry"),
+        job: text("Poll or reuse a flowmap job"),
+        path: { type: "integer", minimum: 1, maximum: 128, description: "One-based entry_exits path. Defaults to the complete path with most effects." },
+        env: text("Environment"),
+        waitMs: { type: "integer", minimum: 0, maximum: 3e4 }
+      },
+      run
+    };
+  }
+});
+
 // lib/tools-semantic.js
 var require_tools_semantic = __commonJS({
   "lib/tools-semantic.js"(exports2, module2) {
@@ -76772,7 +77118,7 @@ var require_tools_semantic = __commonJS({
       ].map((tool) => ({ ...tool, description: tool.description + (tool.name === "semantic_query" ? " compare+dataflow uses analyses=[before,after] and revision-neutral from/to. flowmap uses a whole-method/ingress from (no to), or discovers bound ingress ports; includes controls, changes, exits and assumptions." : ""), input: { ...response, ...tool.input }, run: async (a) => {
         const result = await tool.run(a);
         return a.all || a.format === "full" ? result : (tool.name === "semantic_trace" ? require_semantic_path_trace() : require_semantic_response()).compact(result, a.max_output_bytes || 16384);
-      }, group: "semantic", origin: "built-in", strictInput: true })).concat(require_tools_inputs(), require_semantic_navigation()({ str, int, env, present }));
+      }, group: "semantic", origin: "built-in", strictInput: true })).concat(require_tools_inputs(), require_tools_tla_path(), require_semantic_navigation()({ str, int, env, present }));
     };
     module2.exports.present = present;
     module2.exports.jobView = (job) => {
@@ -77115,7 +77461,7 @@ var require_entry_exits = __commonJS({
       }
       return out2;
     }
-    async function run(a) {
+    async function queryEntry(a) {
       const S = require_semantic_code(), present = require_tools_semantic().present;
       if (!a.job && Boolean(a.analysis) === Boolean(a.revisionSet)) throw Error("Choose exactly one analysis or revisionSet from semantic_index.");
       const args = a.job ? { job: a.job } : {
@@ -77131,10 +77477,11 @@ var require_entry_exits = __commonJS({
       };
       const raw = await S.query({ ...args, waitMs: a.waitMs ?? 3e4 });
       if (raw.operation && raw.operation !== "flowmap") throw Error("Use an entry flowmap job.");
-      if (["running", "queued"].includes(raw.state)) return { ...raw, next: { tool: "entry_exits", arguments: { job: raw.job } } };
+      if (["running", "queued"].includes(raw.state)) return raw;
       if (!raw.flowMap || raw.error) return raw;
+      if (raw.flowMap.entries.length === 1) return { raw, report: report(raw, require_config().getPersonal().bitbucket.url) };
       const mapView = present(raw, { view: "semantic-flow-map", title: "Entry control and data graph" }).view;
-      if (raw.flowMap.entries.length !== 1) return {
+      return {
         ready: false,
         selection: { resolved: false },
         job: raw.job,
@@ -77143,11 +77490,17 @@ var require_entry_exits = __commonJS({
         ambiguity: raw.ambiguity,
         guidance: "Select one retained method by exact name and optional signature. Inspect semantic_search or the flow map gaps."
       };
-      const result = report(raw, require_config().getPersonal().bitbucket.url);
+    }
+    async function run(a) {
+      const value = await queryEntry(a);
+      if (["running", "queued"].includes(value.state)) return { ...value, next: { tool: "entry_exits", arguments: { job: value.job } } };
+      if (!value.report) return value;
+      const { raw, report: result } = value, present = require_tools_semantic().present;
+      const mapView = present(raw, { view: "semantic-flow-map", title: "Entry control and data graph" }).view;
       const saved = present({ ...result, mapView, job: raw.job }, { view: "entry-exits", title: "Exit paths \xB7 " + result.entry?.name });
       return a.all ? saved : { ...preview(saved), visualizationError: saved.visualizationError };
     }
-    module2.exports = { run, report, preview };
+    module2.exports = { run, report, preview, queryEntry };
   }
 });
 
@@ -78032,6 +78385,14 @@ dt.diffLines = ${diffLines.toString()};
       }
       return shared;
     }
+    function canvasAssets() {
+      const dir = path3.join(BUILTIN, "../vendor/ecs-canvas");
+      const js = fs3.readFileSync(path3.join(dir, "canvas.js"), "utf8");
+      const exports3 = /export \{([^}]+)\};?\s*$/.exec(js);
+      const factory = exports3 && /\b(\w+) as createCanvas\b/.exec(exports3[1]);
+      if (!factory) throw Error("Missing ECS Canvas createCanvas export");
+      return "<style>" + fs3.readFileSync(path3.join(dir, "canvas.css"), "utf8") + '</style><script>dt.createCanvas = (() => { "use strict";\n' + js.slice(0, exports3.index) + "\nreturn " + factory[1] + "; })();</script>";
+    }
     function render(name, data, meta = {}, { embed = false, html, metaCsp = false, definition } = {}) {
       const v = definition || (html !== void 0 ? { name, html: parse(html).html } : get(name));
       const a = assets();
@@ -78059,7 +78420,7 @@ dt.diffLines = ${diffLines.toString()};
       return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(meta.title || name)}</title>${metaCsp ? `<meta http-equiv="Content-Security-Policy" content="${esc(CSP.split("; ").filter((d) => !/^(sandbox|frame-ancestors)/.test(d)).join("; "))}">` : ""}
 <style>${a.css}</style>
 <script>window.DATA = ${safeJson(data)}; window.META = ${safeJson({ publicUrl: require_config().getServer().publicUrl, view: name, ...meta, ...bitbucketUrl ? { bitbucketUrl } : {} })};</script>
-<script>${a.js}</script>${diagnostics}${projectContext}${capabilities}${uiTrace}${uiPage}${notebook}${repoModel}${pathBrowser}${sourceFlow}${entryPaths}${effects}</head>
+<script>${a.js}</script>${name === "tla-path" && v.builtin ? canvasAssets() : ""}${diagnostics}${projectContext}${capabilities}${uiTrace}${uiPage}${notebook}${repoModel}${pathBrowser}${sourceFlow}${entryPaths}${effects}</head>
 <body class="${embed ? "embed" : ""}"><div class="wrap">${v.html}</div><script>dtInline.mount(document.querySelector('.wrap'), dtInline.describe(META.view, DATA, META));</script></body></html>`;
     }
     module2.exports = { list, get, save, remove, render, policy, CSP, BUILTIN, DIR };
@@ -90569,168 +90930,6 @@ var require_tools_task_harness = __commonJS({
   }
 });
 
-// lib/logic-model.js
-var require_logic_model = __commonJS({
-  "lib/logic-model.js"(exports2, module2) {
-    var fs3 = require("node:fs");
-    var path3 = require("node:path");
-    var crypto = require("node:crypto");
-    var invalid = (m) => Object.assign(Error(m), { code: "DT_ARGUMENT_INVALID", statusCode: 400 });
-    var id = (v) => typeof v === "string" && /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(v) && !["constructor", "prototype", "__proto__"].includes(v);
-    var hash = (v) => crypto.createHash("sha256").update(JSON.stringify(v)).digest("hex");
-    function normalize(value) {
-      if (!value || Buffer.byteLength(JSON.stringify(value)) > 262144) throw invalid("Model must fit 256 KiB");
-      if (Object.keys(value).some((k) => !["version", "title", "description", "initial", "states", "transitions", "forbidden", "assumptions", "observations"].includes(k))) throw invalid("Unknown model fields");
-      if (value.version !== 1 || typeof value.title !== "string" || !value.title || value.title.length > 160 || !Array.isArray(value.states) || !value.states.length || value.states.length > 400 || !Array.isArray(value.transitions) || value.transitions.length > 1200) throw invalid("Model needs version=1, title, 1..400 states and at most 1200 transitions");
-      const d = structuredClone(value), states = /* @__PURE__ */ new Set(), edges = /* @__PURE__ */ new Set();
-      if (d.description !== void 0 && (typeof d.description !== "string" || d.description.length > 8e3)) throw invalid("Invalid description");
-      for (const s of d.states) {
-        if (!s || !id(s.id) || states.has(s.id) || Object.keys(s).some((k) => !["id", "label", "terminal", "source", "data"].includes(k))) throw invalid("Invalid or duplicate state");
-        if (s.label !== void 0 && (typeof s.label !== "string" || s.label.length > 160) || s.terminal !== void 0 && typeof s.terminal !== "boolean") throw invalid("Invalid state label or terminal marker");
-        states.add(s.id);
-      }
-      if (!states.has(d.initial)) throw invalid("Initial state is missing");
-      for (const e of d.transitions) {
-        if (!e || !id(e.id) || edges.has(e.id) || !states.has(e.from) || !states.has(e.to) || Object.keys(e).some((k) => !["id", "from", "to", "label", "assumption", "source"].includes(k))) throw invalid("Invalid or duplicate transition");
-        if (e.label !== void 0 && (typeof e.label !== "string" || e.label.length > 300) || e.assumption !== void 0 && (typeof e.assumption !== "string" || e.assumption.length > 4e3)) throw invalid("Invalid transition label or assumption");
-        edges.add(e.id);
-      }
-      d.forbidden ||= [];
-      if (!Array.isArray(d.forbidden) || d.forbidden.some((s) => !states.has(s))) throw invalid("Forbidden states must exist");
-      if (d.observations !== void 0 && (!Array.isArray(d.observations) || d.observations.length > 1e4 || d.observations.some((e) => !edges.has(e)))) throw invalid("Observations must name declared transitions");
-      if (d.assumptions !== void 0 && (!Array.isArray(d.assumptions) || d.assumptions.some((v) => typeof v !== "string" || v.length > 4e3))) throw invalid("Assumptions must be plain text");
-      return d;
-    }
-    function exportTla(raw) {
-      const d = normalize(raw), q = JSON.stringify, set = (xs) => "{" + xs.map(q).join(", ") + "}", edges = d.transitions.map((e, i) => `Step${i} == /\\ pc = ${q(e.from)}
-           /\\ pc' = ${q(e.to)}
-           /\\ last' = ${q(e.id)}`), term = d.states.filter((s) => s.terminal).map((s) => s.id);
-      const module3 = `---- MODULE LogicModel ----
-EXTENDS Naturals
-VARIABLES pc, last
-vars == <<pc, last>>
-Nodes == ${set(d.states.map((s) => s.id))}
-Actions == ${set(d.transitions.map((e) => e.id))}
-Initial == /\\ pc = ${q(d.initial)}
-           /\\ last = ""
-${edges.join("\n")}
-Finish == /\\ pc \\in ${set(term)}
-          /\\ UNCHANGED vars
-Next == ${[...edges.map((_, i) => "Step" + i), "Finish"].join(" \\/ ")}
-TypeOK == /\\ pc \\in Nodes
-          /\\ last \\in (Actions \\cup {""})
-Safe == pc \\notin ${set(d.forbidden)}
-Spec == Initial /\\ [][Next]_vars
-====
-`;
-      return { module: module3, config: "SPECIFICATION Spec\nINVARIANT TypeOK\nINVARIANT Safe\nCHECK_DEADLOCK TRUE\n", mapping: d.transitions.map((e, i) => ({ action: "Step" + i, transition: e.id, source: e.source || null })), meaning: "Finite declared graph safety and deadlocks; not a proof of source-code equivalence or liveness." };
-    }
-    function explore(raw, { mode = "check", coverage = true, seed = 1, steps = 100, traces = 10 } = {}) {
-      const d = normalize(raw);
-      if (!["check", "simulate"].includes(mode) || typeof coverage !== "boolean" || !Number.isInteger(seed) || seed < 0 || seed > 2147483647 || !Number.isInteger(steps) || steps < 1 || steps > 1e3 || !Number.isInteger(traces) || traces < 1 || traces > 100) throw invalid("Invalid simulation bounds");
-      const ns = new Map(d.states.map((s) => [s.id, s])), out2 = new Map(d.states.map((s) => [s.id, []]));
-      for (const e of d.transitions) out2.get(e.from).push(e);
-      const visits = /* @__PURE__ */ new Map(), seen = /* @__PURE__ */ new Set(), paths = [], violations = [];
-      let total = 0, x = seed || 1;
-      const inspect = (state, trace2) => {
-        seen.add(state);
-        if (d.forbidden.includes(state)) violations.push({ kind: "forbidden", state, trace: trace2 });
-        else if (!out2.get(state).length && !ns.get(state).terminal) violations.push({ kind: "deadlock", state, trace: trace2 });
-      };
-      if (mode === "check") {
-        const queue = [{ state: d.initial, trace: [] }];
-        seen.add(d.initial);
-        for (let i = 0; i < queue.length; i++) {
-          const cur = queue[i];
-          inspect(cur.state, cur.trace);
-          for (const e of out2.get(cur.state)) {
-            visits.set(e.id, (visits.get(e.id) || 0) + 1);
-            total++;
-            if (!seen.has(e.to)) {
-              seen.add(e.to);
-              queue.push({ state: e.to, trace: [...cur.trace, e.id] });
-            }
-          }
-        }
-        paths.push(...queue.filter((p) => ns.get(p.state).terminal || d.forbidden.includes(p.state)).slice(0, 30));
-      } else for (let n = 0; n < traces; n++) {
-        let state = d.initial;
-        const trace2 = [];
-        for (let i = 0; i < steps; i++) {
-          inspect(state, [...trace2]);
-          const options = out2.get(state);
-          if (ns.get(state).terminal || !options.length || d.forbidden.includes(state)) break;
-          x = Math.imul(x, 1664525) + 1013904223 >>> 0;
-          const e = options[x % options.length];
-          trace2.push(e.id);
-          visits.set(e.id, (visits.get(e.id) || 0) + 1);
-          total++;
-          state = e.to;
-        }
-        inspect(state, [...trace2]);
-        paths.push({ state, trace: trace2 });
-      }
-      const hit = [...visits.keys()];
-      return { protocol: "dt.logic-model-run/v1", engine: "finite-graph", mode, seed, steps, traces, model: d, status: violations.length ? "violated" : mode === "check" ? "checked" : "sampled", complete: mode === "check", states: seen.size, transitions: total, violations: violations.slice(0, 30), paths, coverage: coverage ? { meaning: "Declared model transitions explored, not source branch coverage", hit: hit.length, total: d.transitions.length, percent: d.transitions.length ? Math.round(hit.length / d.transitions.length * 1e3) / 10 : 100, edges: Object.fromEntries(d.transitions.map((e) => [e.id, visits.get(e.id) || 0])), uncovered: d.transitions.filter((e) => !visits.has(e.id)).map((e) => e.id), observed: d.observations ? { meaning: "Supplied source observations; caller attribution, not independently verified tests", hit: new Set(d.observations).size, total: d.transitions.length, edges: d.observations } : null } : null, export: exportTla(d) };
-    }
-    function templates() {
-      return ["diff-lines", "workflow-continuation", "revision-publication"];
-    }
-    function template(name) {
-      if (name === "workflow-continuation") return { version: 1, title: "Workflow continuation after interruption", description: "A completed action is retained; an uncertain in-flight effect requires explicit resolution.", initial: "ready", states: [{ id: "ready" }, { id: "running" }, { id: "waiting" }, { id: "interrupted" }, { id: "uncertain", terminal: true }, { id: "done", terminal: true }, { id: "cancelled", terminal: true }, { id: "replayed", terminal: true }], transitions: [{ id: "start", from: "ready", to: "running" }, { id: "wait", from: "running", to: "waiting" }, { id: "resume-wait", from: "waiting", to: "running", assumption: "Persisted deadline elapsed; no tool effect is replayed" }, { id: "finish", from: "running", to: "done" }, { id: "interrupt", from: "running", to: "interrupted" }, { id: "require-resolution", from: "interrupted", to: "uncertain" }, { id: "cancel", from: "running", to: "cancelled" }, { id: "cancel-wait", from: "waiting", to: "cancelled" }], forbidden: ["replayed"], assumptions: ["Abstract lifecycle of the durable automation implementation; uncertain is an explicit stop requiring user resolution.", "This safety graph abstracts node payloads, checkpoints and deadlines. It does not prove eventual completion or source equivalence.", "Add interrupted \u2192 replayed to demonstrate a forbidden replay counterexample."] };
-      if (name === "revision-publication") return { version: 1, title: "Revision-safe publication", description: "Two clients edit from one revision; a stale writer must conflict.", initial: "read", states: [{ id: "read", label: "Both read revision 1" }, { id: "first", label: "First writer publishes revision 2" }, { id: "conflict", label: "Stale writer rejected", terminal: true }, { id: "lost", label: "Lost update", terminal: true }], transitions: [{ id: "publish", from: "read", to: "first", label: "CAS expected revision matches" }, { id: "reject", from: "first", to: "conflict", label: "CAS stale revision conflicts" }], forbidden: ["lost"], assumptions: ["Writes compare the saved expected revision atomically. Add a first \u2192 lost transition to demonstrate a counterexample."] };
-      if (name !== "diff-lines") throw invalid("Unknown model template");
-      const labels = ["trim-head", "trim-tail", "matrix", "keep", "remove", "add", "fallback", "finish"], states = [{ id: "start", label: "Start" }, ...labels.map((id2) => ({ id: id2, label: id2, terminal: id2 === "finish" }))], transitions = [], byPair = /* @__PURE__ */ new Map(), observations = [], cases = [];
-      const values = ["", "a", "b", "a\na", "a\nb", "b\na", "b\nb"];
-      const pairs = values.flatMap((a) => values.map((b) => [a, b]));
-      pairs.push([Array.from({ length: 2001 }, (_, i) => "left" + i).join("\n"), Array.from({ length: 2001 }, (_, i) => "right" + i).join("\n")]);
-      for (const [a, b] of pairs) {
-        const trace2 = [], result = require_diff().diffLines(a, b, { trace: trace2 });
-        const left = result.ops.filter((o) => o.op !== "+").map((o) => o.text).join("\n"), right = result.ops.filter((o) => o.op !== "-").map((o) => o.text).join("\n");
-        if (left !== a || right !== b) throw Error("Diff reconstruction failed");
-        let from = "start";
-        for (const item of trace2) {
-          const key = from + "|" + item.action;
-          if (!byPair.has(key)) {
-            const e = { id: "edge" + transitions.length, from, to: item.action, label: item.action, source: { file: "lib/diff.js", function: "diffLines", action: item.action } };
-            transitions.push(e);
-            byPair.set(key, e.id);
-          }
-          observations.push(byPair.get(key));
-          from = item.action;
-        }
-        cases.push({ beforeLines: a.split("\n").length, afterLines: b.split("\n").length, added: result.counts.added, removed: result.counts.removed });
-      }
-      return { version: 1, title: "Line diff decision paths", description: "Abstract decision graph collected from 50 actual production diff runs, including the matrix-size fallback. Finite cases reconstruct both inputs.", initial: "start", states, transitions, observations, assumptions: ["This graph abstracts input positions, equality and LCS table values. It is not a proof for every possible input.", "Observed source actions come from 49 pairs over a two-symbol alphabet up to two lines plus one 2001\xD72001 fallback case.", "Trimming and tie-breaking semantics follow lib/diff.js; sampled graph walks may combine paths that no concrete input realizes."] };
-    }
-    var root = () => require_access().scopedDirectory(path3.join(require_config().HOME, "logic-models"));
-    var store = () => require_durable_private_store().create(root(), 300 * 1024);
-    function get(name) {
-      if (!id(name)) throw invalid("Invalid model name");
-      const r = store().read(name);
-      if (!r) throw Object.assign(Error("Model not found in this task"), { code: "DT_NOT_FOUND", statusCode: 404 });
-      if (hash(r.model) !== r.revision) throw Error("Model revision is damaged");
-      return r;
-    }
-    function save({ name, model, expected_revision }) {
-      if (!id(name)) throw invalid("Invalid model name");
-      const m = normalize(model), s = store();
-      return s.update(name, (previous) => {
-        if (previous && hash(previous.model) !== previous.revision) throw Error("Model revision is damaged");
-        if ((previous?.revision || null) !== expected_revision) throw Object.assign(Error("Model changed; read before saving"), { code: "STATE_CONFLICT", statusCode: 409 });
-        if (!previous && s.list().length >= 200) throw invalid("At most 200 models per task");
-        const record = { name, model: m, revision: hash(m), at: (/* @__PURE__ */ new Date()).toISOString() };
-        s.write(name, record);
-        return record;
-      });
-    }
-    function list() {
-      return store().list().slice(0, 200).map(({ model, ...r }) => ({ ...r, title: model.title }));
-    }
-    module2.exports = { normalize, exportTla, explore, template, templates, get, save, list, id, hash };
-  }
-});
-
 // lib/logic-tlc.js
 var require_logic_tlc = __commonJS({
   "lib/logic-tlc.js"(exports2, module2) {
@@ -90828,7 +91027,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "2452b4e2ef872f723785339325fc54f8afc06e9cd24dfb699150e2192c760b43";
+      if (true) return "4702d483c7c3551fad1ec5a6414d836f78e57f5d29d9a63b470f5662b715f90c";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -91203,11 +91402,12 @@ var require_handbook_content = __commonJS({
           "Inspect source hierarchy, path cards, guards, bypasses, coverage, ambiguity and feasibility. A guard\u2019s presence does not prove dominance on every path. \u201CNo path\u201D can mean unsupported analysis or a budget limit; consult gaps before declaring impossibility. Keep exact analysis IDs in task memory for repeatable review."
         ], { examples: [example("semantic_index", { versions: true }, "Select retained analyses", "Exact generation IDs; select one before searching symbols."), example("semantic_search", { service: "{{service}}", env: "{{env}}", query: "refund", limit: 12 }, "Search retained methods and boundaries", "Source locations or a missing-analysis/build suggestion.")], figure: figure("ux-joern-symbols.png", "Entry/exit selection with a synthetic retained projection; this screenshot is not evidence of a fresh Joern parse.") }),
         section("state-map", "Map entry decisions, data changes and exits", [
+          "To explain one path, call tla_path with the same analysis and entry or an entry_exits job. Expand code between calls to see package runs, assumed conditions and source lines. Download the matching TLA+ actions for the selected order.",
           "Use entry_exits with an analysis or revisionSet and the exact entry method name. Expand a path to inspect the input names, return expression, repository declarations and external calls in order. A method-scoped effect has no proven position on a branch.",
           "Choose Map entries to exits in Joern & service ports, select an exact retained entry symbol and Run investigation. No target symbol is needed. Without an explicit entry, only uniquely bound ingress passport ports become entries; a method with no callers is not assumed to be public.",
           "Call overview shows positional argument bindings across retained bodies. Select a method for its control states, assignment/compound expressions, field writes, calls, returns and explicit failure exits. Trace inputs highlights recorded dependencies. Branch polarity stays unknown where evidence is insufficient; raw throw continuations are unresolved exception evidence and are excluded from normal control paths.",
           "Select a suspect state, inspect its source, copy fix context and export the full JSON/SVG/Mermaid before editing. Read source in Workbench prepares an exact code_read draft without executing it. Verify values at all affected effects and returns with a sensitive failing entry-to-exit regression, then retain a separate fixed snapshot. Model previews may omit detail explicitly; the full view retains the original bounded evidence."
-        ], { examples: [{ ...example("semantic_query", { operation: "flowmap", analysis: "{{analysis}}", maxMethods: 20, maxStates: 180 }, "Map the selected retained ingress points", "Select a returned analysis ID first. If no bound ingress exists, select a precise whole-method from selector in Joern & ports."), requires: ["analysis"] }], figure: figure("entry-exit-flow-map-1440.png", "Real retained Joern fixture: the ledger argument is gross while the transformed value is payable; static evidence still requires executable regression assertions.") })
+        ], { examples: [example("tla_path", { demo: true }, "Explore an order from request to response", "Open a code group between inventory, Postgres and Kafka calls. This illustrative path uses no live services."), { ...example("semantic_query", { operation: "flowmap", analysis: "{{analysis}}", maxMethods: 20, maxStates: 180 }, "Map the selected retained ingress points", "Select a returned analysis ID first. If no bound ingress exists, select a precise whole-method from selector in Joern & ports."), requires: ["analysis"] }], figure: figure("entry-exit-flow-map-1440.png", "Real retained Joern fixture: the ledger argument is gross while the transformed value is payable; static evidence still requires executable regression assertions.") })
       ], ["indices", "services", "case-library", "verify-changes"]),
       chapter("live-evidence", "Logs, SQL, Kafka and Elasticsearch", "Investigate", "Observe the same entity across systems without confusing clocks, tenants or stale projections.", "Create a correlated evidence timeline and identify the first unexplained boundary.", ["Environment, bounded time window and trace/entity/tenant identity."], [
         section("identity", "Write down the correlation tuple", [
@@ -91495,6 +91695,7 @@ node cli.js tool label_stats '{"label":"refund approved"}'` }
     visualHelp["ui-page"] = ["How can I keep this question as a reusable dashboard?", "Filter retained tables/comparisons, expand exact routine signatures and inspect saved inputs/revision. Open the live Pages host to choose targets and explicitly Refresh. Definitions are shared by default with admin publication; each viewer retains private results. Incomplete reads cannot establish absence."];
     visualHelp["work-record"] = ["What was retained for this task, workflow or dependency change?", "Filter dependencies by source hierarchy, inspect task briefing or leaf checkpoints, export the record and open the authenticated Studio for explicit actions. This inline snapshot cannot execute or resume work."];
     visualHelp["repo-model"] = ["How does the repository behave, and what was actually observed?", "Choose a component, machine and state; inspect source and guards, filter sampled source-matched OTel events and prepare finite TLA+ checks. The inline snapshot has no network access. Open Admin \u2192 Self-reflection for fresh observations and the tool API explorer."];
+    visualHelp["tla-path"] = ["Which code runs between external calls?", "Expand code groups to inspect each package and step. Compare the ordered service, Kafka and Postgres effects with the exported TLA+ actions."];
     visualHelp["logic-model"] = ["Which modeled paths were checked or sampled?", "Select a state or retained counterexample, compare model coverage with explicitly supplied source observations, hide the overlay, and export TLA+/TLC configuration. Finite abstraction checks do not prove source equivalence or liveness."];
     chapters.push(chapter("task-harness", "Leave a task working overnight", "Develop", "Gather cited Confluence, repository and environment evidence into persistent task and global knowledge.", "A reopenable task with saved findings, visible model/tool activity and explicit publication/recovery permissions.", ["Open Admin \u2192 Task desk. Configure llm.baseUrl/model and source connections in Admin."], [
       section("overnight", "Start and leave the browser closed", [
@@ -91782,20 +91983,20 @@ var require_tool_profiles = __commonJS({
       assisted: { description: 'Resume with workspace_resume. For a repository use change_investigate(target="Class#method",repos="PROJECT/repo"). Omit workspace. Only for a selected checkout, use its selected.id as workspace instead of repos. Read before editing. Save with workspace_write(workspace,path,content,expected_revision), null revision for a new file. Confirm only a returned save receipt. Verify with test_run and inspect missed branches. Say \u201Cknown consumers\u201D, never \u201Conly\u201D for an incomplete graph. Report unresolved evidence.', includeCore: false, names: ["workspace_resume", "change_investigate", "workspace_read", "workspace_write", "test_run", "workspace_coverage", "tool_search", "tool_execute", "result_read"] },
       investigations: { description: "Save bug exploration automatically as a general UI/API/Elasticsearch/Postgres notebook, inspect definitions, reproduce with explicit checks and publish frozen reports to Grafana.", includeCore: false, names: [...DISCOVERY, "save_investigation", "reproduce_issue", "find_investigations", "read_investigation", "publish_investigation", "code", "result_read", "job_cancel", "pg_query", "es_search", "api_request_replay", "ui_trace", "ui_trace_save"] },
       grafana: { description: "Grafana discovery, dashboard CRUD, datasource queries and dt dashboard examples; compose through code. Normal grants apply.", includeCore: false, names: ["save_investigation", "reproduce_issue", "find_investigations", "read_investigation", "publish_investigation", "pg_notebook", "grafana_status", "grafana_dashboards", "grafana_dashboard", "grafana_datasources", "grafana_query", "grafana_example", "code", "result_read", "tool_search", "tool_describe"] },
-      "semantic-read": { description: 'Read-only Joern tools including entry_exits for flattened return paths: discover retained analyses, map entry behavior, trace a value, and inspect or aggregate retained evidence. Reuse supplied analysis ids; otherwise discover once. Combined map AND trace: call what_happens_from with analysis,entry,parameter,sink,argument,assumptions. Use ready summaries and copy their requested fields, evidence URLs and literal predicates exactly. Keep requested mapView/traceView fields even for counts-only questions. When JSON is requested, return the requested JSON without prose or fences. If a fact/link is missing, query it; never invent it. Follow explicit retry arguments after a failed identity lookup instead of repeating unchanged filters. For filtered row calculations, pass where to result_read with aggregate:"summary" and the numeric field; value.count is matched rows, retainedRows is the input count before filtering. Static evidence does not verify runtime behavior. Normal grants apply.', includeCore: false, names: ["which_analyses_exist", "what_happens_from", "entry_exits", "where_value_flows", "result_read"] },
-      "code-semantic": { description: "Question-shaped retained Joern tools plus code for composition and calculation. Native discovery is available; normal grants apply.", includeCore: false, names: ["code", "tool_search", "tool_describe", "result_read", "which_analyses_exist", "what_happens_from", "entry_exits", "where_value_flows"] },
+      "semantic-read": { description: 'Read-only Joern tools including tla_path for inline TLA+ diagrams (analysis and entry) and entry_exits for flattened return paths: discover retained analyses, map entry behavior, trace a value, and inspect or aggregate retained evidence. Reuse supplied analysis ids; otherwise discover once. Combined map AND trace: call what_happens_from with analysis,entry,parameter,sink,argument,assumptions. Use ready summaries and copy their requested fields, evidence URLs and literal predicates exactly. Keep requested mapView/traceView fields even for counts-only questions. When JSON is requested, return the requested JSON without prose or fences. If a fact/link is missing, query it; never invent it. Follow explicit retry arguments after a failed identity lookup instead of repeating unchanged filters. For filtered row calculations, pass where to result_read with aggregate:"summary" and the numeric field; value.count is matched rows, retainedRows is the input count before filtering. Static evidence does not verify runtime behavior. Normal grants apply.', includeCore: false, names: ["which_analyses_exist", "what_happens_from", "entry_exits", "tla_path", "where_value_flows", "result_read"] },
+      "code-semantic": { description: "Question-shaped retained Joern tools plus code for composition and calculation. Native discovery is available; normal grants apply.", includeCore: false, names: ["code", "tool_search", "tool_describe", "result_read", "which_analyses_exist", "what_happens_from", "entry_exits", "tla_path", "where_value_flows"] },
       "code-discovery": { description: "Native capability search and schema discovery; execute queries and calculations inside code. Normal grants apply.", includeCore: false, names: ["code", "tool_search", "tool_describe"] },
       code: { description: "One outer code tool; discover and invoke enabled tools inside JavaScript. Profiles never grant extra permissions.", includeCore: false, names: ["code"] },
       "scripts-read": { description: "Two native tools to find and inspect saved scripts without a discovery dispatcher. Read-only; normal grants apply.", includeCore: false, names: ["script_search", "script_get"] },
       projects: { description: "Persistent cross-chat project memory, reusable code-mode scripts, local repository creation and explicit authenticated program jobs. Normal tool/runner grants apply.", includeCore: false, names: [...DISCOVERY, "job_get", "job_cancel", "global_context_open", "global_context_find", "global_context_get", "global_context_call", "code", "code_start", "code_wait", "workspace_create", "workspace_program", "script_save", "script_get", "script_list", "script_run"] },
       "workspace-tests": { description: "Compact Java/Spring test adaptation: search/inspect existing helpers, edit a workspace, bind owned dependency leases and run fresh tests. Discovery reaches additional fixture tools; profiles grant no permissions.", includeCore: false, names: [...DISCOVERY, "workflow_plan", "code_search", "workspace_read", "workspace_write", "test_context", "test_targets", "test_run"] },
       harness: { description: "Persistent autonomous research/change tasks, overnight Confluence/repository gathering, task memory, explicit checkpoints and admin-authorized global knowledge publication.", includeCore: false, prefixes: ["task_run_"], names: [...DISCOVERY, "continuation_find", "continuation_briefing", "project_context_find", "project_context_get", "workspace_editor", "workspace_terminal"] },
-      studio: { description: "Durable task continuation, cross-repository Gradle upgrades, offline editing, bounded orchestration, named pages and finite TLA+ logic exploration.", includeCore: false, prefixes: ["task_run_", "continuation_", "automation_flow_"], names: [...DISCOVERY, "workspace_editor", "workspace_terminal", "gradle_inventory", "gradle_bump", "logic_model", "named_view", "ui_event", "ui_page"] },
+      studio: { description: "Durable task continuation, cross-repository Gradle upgrades, offline editing, bounded orchestration, named pages and finite TLA+ logic exploration.", includeCore: false, prefixes: ["task_run_", "continuation_", "automation_flow_"], names: [...DISCOVERY, "workspace_editor", "workspace_terminal", "gradle_inventory", "gradle_bump", "logic_model", "tla_path", "named_view", "ui_event", "ui_page"] },
       pages: { description: "Declarative widgets, monitoring dashboards and environment/database comparisons with retained results; no HTML or JS.", includeCore: false, names: [...DISCOVERY, "named_view", "ui_event", "ui_page", "ui_page_data", "job_cancel", "result_read"] },
       workbench: { description: "Clickable ticket/service/context exploration, saved actions, separate branch checkouts and retained deployment status. A small starting set for interactive task work.", includeCore: false, names: [...DISCOVERY, "workbench_open", "workbench_search", "workbench_inspect", "workbench_save", "context_find", "context_get", "context_read", "context_run", "consul_service", "workspace_list", "workspace_branches", "workspace_branch"] },
       ci: { description: "Pinned Jenkins builds, draft PR checks and review iteration with resumable waits and task checkpoints.", includeCore: false, prefixes: ["jenkins_", "bitbucket_pr_"], names: [...DISCOVERY, "workspace_patch", "workspace_push", "context_open", "context_read", "context_write", "chat_context_status", "chat_compaction_request"] },
-      architecture: { description: "Shared architecture explanations, C4 and feature/data flows, environment observations and exports. Admins publish; everyone reads.", prefixes: ["ui_trace", "architecture_", "project_context_"], names: [...CORE, "semantic_query", "semantic_trace", "repo_model", "passport", "consul_service"] },
-      semantic: { description: "Typed test inputs, entry-to-exit change paths, before/after branches, conditions, loops, stream callbacks and inherited library logic; whole-entry maps, exact revisions and editable passport ports.", includeCore: false, names: [...DISCOVERY, "which_analyses_exist", "what_happens_from", "entry_exits", "where_value_flows", "test_inputs", "joern_service", "joern_compare", "semantic_capabilities", "semantic_index", "semantic_search", "semantic_query", "semantic_trace", "repo_model", "semantic_ports", "passport_adjustments", "passport_adjust", "passport", "code_search", "code_read", "job_cancel", "call_history"] },
+      architecture: { description: "Shared architecture explanations, C4 and feature/data flows, environment observations and exports. Admins publish; everyone reads.", prefixes: ["ui_trace", "architecture_", "project_context_"], names: [...CORE, "semantic_query", "semantic_trace", "tla_path", "repo_model", "passport", "consul_service"] },
+      semantic: { description: "Typed test inputs, entry-to-exit change paths, before/after branches, conditions, loops, stream callbacks and inherited library logic; whole-entry maps, exact revisions and editable passport ports.", includeCore: false, names: [...DISCOVERY, "which_analyses_exist", "what_happens_from", "entry_exits", "tla_path", "where_value_flows", "test_inputs", "joern_service", "joern_compare", "semantic_capabilities", "semantic_index", "semantic_search", "semantic_query", "semantic_trace", "tla_path", "repo_model", "semantic_ports", "passport_adjustments", "passport_adjust", "passport", "code_search", "code_read", "job_cancel", "call_history"] },
       map: { description: "Microservice map, saved feature flows and bounded graph exploration, with inspection tools and discovery for the rest.", includeCore: false, names: [...DISCOVERY, "map", "map_search", "map_neighbors", "map_path", "map_node", "map_adjustments", "map_adjust", "map_layers", "map_save", "map_ui_preview", "passport", "pg_table", "pg_query", "kafka_topic", "kafka_last", "logs_search", "es_search"] },
       tester: { description: "Testing by name: ready-made checks (service, environment, versions, table, trace, test data capture and reuse), test data and scratch databases, scenarios, API and UI capture, scripts and suites, tests in a workspace; tool_search reaches the rest.", includeCore: false, names: TESTER },
       jira: { description: "Read Jira issues, comments, links, related pull requests and attachments.", includeCore: false, groups: ["jira"] },
@@ -91805,7 +92006,7 @@ var require_tool_profiles = __commonJS({
       "lean-find": { description: "Five tools: cached catalog search plus discovery; expand capabilities on request.", includeCore: false, names: [...DISCOVERY, "find"] },
       investigate: { description: "Find services and data, inspect evidence, follow logs and visualize dependencies.", names: [...CORE, "mapping_debug", "passport", "passports", "pg_query", "pg_usage", "data_readers", "data_writers", "data_trace", "data_index", "es_search", "kafka_last", "logs_search", "logs_trace", "health", "overview", "impact", "code_search", "feature", "experiment_list", "experiment_run"] },
       testing: { description: "Build reproducible fixtures, scenario contracts, collections and isolated test runs.", prefixes: ["service_env_", "fixture_", "scenario_", "collection_", "testdb_", "test_"], names: [...CORE, "which_analyses_exist", "workspace_coverage_plan", "workspace_coverage", "workspace_open", "workspace_read", "workspace_write", "workspace_delete", "workspace_patch", "script_search", "script_list", "script_get", "script_save", "script_delete", "script_run"] },
-      develop: { description: "Inspect code, make a workspace change, compile and verify its behavior.", prefixes: ["service_env_", "workspace_", "code_", "test_", "semantic_", "joern_", "passport_adjust", "jenkins_", "bitbucket_pr_"], names: [...CORE, "change_investigate", "who_uses", "which_analyses_exist", "what_happens_from", "entry_exits", "where_value_flows", "service_debug", "passport", "repo_fetch", "impact", "experiment_save", "experiment_run", "experiment_compare"] },
+      develop: { description: "Inspect code, make a workspace change, compile and verify its behavior.", prefixes: ["service_env_", "workspace_", "code_", "test_", "semantic_", "joern_", "passport_adjust", "jenkins_", "bitbucket_pr_"], names: [...CORE, "change_investigate", "who_uses", "which_analyses_exist", "what_happens_from", "entry_exits", "tla_path", "where_value_flows", "service_debug", "passport", "repo_fetch", "impact", "experiment_save", "experiment_run", "experiment_compare"] },
       knowledge: { description: "Inspect source-neutral documentation, contracts, architecture and provenance.", prefixes: ["knowledge_", "docs_", "architecture_", "project_context_"], names: [...CORE, "feature", "passport", "who_uses"] },
       api: { description: "Explore API/UI traffic and run mixed collections across HTTP, UI, Postgres, Elasticsearch and Kafka.", groups: ["api", "browser"], prefixes: ["api_", "collection_"], names: [...CORE, "mapping_debug", "pg_query", "es_search", "kafka_checkpoint", "kafka_wait", "kafka_produce", "script_search", "script_list", "script_get", "script_run", "script_save", "script_delete", "script_transfer", "workflow_share", "pg_table", "pg_function", "script_collection", "routes_discover", "routes_learn"] },
       all: { description: "Every enabled tool; compatible with existing installations." }
