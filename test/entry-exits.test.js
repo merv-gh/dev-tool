@@ -27,6 +27,20 @@ function graph(){
     {kind:'data',from:'invoke',to:'assign'},{kind:'data',from:'publish',to:'ok'},{kind:'data',from:'read',to:'out'});
   return m;
 }
+test('only the root listener receives Kafka input, once per diagram path',()=>{
+  const flowMap=graph();
+  for(const id of ['start','helper']){
+    flowMap.nodes.find(n=>n.id===id).ports=[id];
+    flowMap.ports.push({id,portType:'kafka-consume',boundary:{topic:id+'.events'}});
+  }
+  const ordinary=report({flowMap},'');
+  assert.equal(ordinary.sites[ordinary.paths[0].steps[0]].effects,undefined);
+  const r=report({flowMap},'',{diagram:true});
+  for(const path of r.paths){
+    const incoming=path.steps.flatMap(k=>r.sites[k].effects||[]).filter(e=>e.kind==='kafka-consume');
+    assert.deepEqual(incoming.map(e=>[e.scope,e.target]),[['entry','start.events']]);
+  }
+});
 test('inlines helper returns, keeps negative paths isolated and distinguishes producers from other consumers',()=>{
   const r=report({flowMap:graph()},'https://bb.example/scm');
   assert.equal(r.paths.length,3);

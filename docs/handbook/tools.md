@@ -19008,7 +19008,7 @@ Workflow: [Code search, impact and Joern](README.md#joern) · Origin: built-in
         "minLength": 1,
         "maxLength": 2000
       },
-      "description": "Ordered strings. Plain code or package | code. Prefix effects with service:, kafka: or postgres:."
+      "description": "Ordered strings. Plain code or package | code. Inbound: kafka: consume orders.paid, postgres: read orders or postgres: SELECT ... . Outbound: service: stock, postgres: save orders, kafka: publish shipped."
     },
     "lens": {
       "type": "string",

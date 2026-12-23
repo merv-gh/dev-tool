@@ -87,7 +87,21 @@
       return e.target;
     }).join(' · ');
   }
-  const api={graph,slice,tracks,fork,target};
+  // One SQL call can read a source table and write a destination. A function
+  // reference in the same expression is not evidence of another transfer.
+  function direction(effects){
+    let incoming=false,outgoing=false;
+    for(const {kind} of effects){
+      if(['db-read','kafka-consume','http-ingress'].includes(kind))incoming=true;
+      else if(kind!=='db-function')outgoing=true;
+    }
+    return incoming?(outgoing?'both':'in'):'out';
+  }
+  function route(g){
+    const dir=g.direction||direction(g.effects);
+    return dir==='in'?g.type+' → Entry':dir==='both'?'Entry ↔ '+g.type:'Entry → '+g.type;
+  }
+  const api={graph,slice,tracks,fork,target,direction,route};
   if(typeof module!=='undefined'&&module.exports){module.exports=api;return;}
   dt.tlaFlow={...api,render};
 
@@ -112,7 +126,17 @@
     const effects=groups.filter(g=>g.effects);
     const loc=i=>steps[i].source?.line?'L'+steps[i].source.line:'#'+(i+1);
     const style=(g,active)=>[types[g.type]||'ext',active?'current':'',rows[g.index]?.issues.length?'miss':''].join(' ');
-    const arrow=(d,x,y,active)=>line(d,active?'strong':'')+'<path class="tip" d="M'+x+' '+y+'l-9 -5v10Z"/>'+(active&&animate?motion(d):'');
+    function arrows(g,left,right,y,active,lanes=false){
+      const dir=g.direction||direction(g.effects);
+      function arrow(inbound,cy){
+        const from=inbound?right:left,to=inbound?left:right;
+        const d='M'+from+' '+cy+'H'+to;
+        return '<g data-direction="'+(inbound?'in':'out')+'">'+line(d,'strong')+
+          '<path class="tip" d="M'+to+' '+cy+'l'+(inbound?9:-9)+' -5v10Z"/>'+
+          (lanes?dot(from,cy,4,'on'):'')+(active&&animate?motion(d):'')+'</g>';
+      }
+      return dir==='both'?arrow(true,y-6)+arrow(false,y+6):arrow(dir==='in',y);
+    }
     function control(){
       let out='',y=36,last=0,marker=0;
       const ys=[];
@@ -137,9 +161,8 @@
             out+=text(420,y+5,desc,'meta');
           }
         }else{
-          const d='M392 '+y+'H446';
-          out+=button(a,title,rect(58,y-24,334,48)+text(74,y-3,cut(title,31),'title')+
-            text(74,y+15,cut(sub,36),'meta')+arrow(d,446,y,active)+rect(448,y-21,163,42)+
+          out+=button(a,route(g)+' · '+title,rect(58,y-24,334,48)+text(74,y-3,cut(title,31),'title')+
+            text(74,y+15,cut(sub,36),'meta')+arrows(g,394,446,y,active)+rect(448,y-21,163,42)+
             '<path stroke-width="1.7" class="symbol" transform="translate(460 '+(y-12)+')" d="'+icon[types[g.type]||'ext']+'"/>'+
             text(493,y+5,cut(g.type,13),'title'),cls);
         }
@@ -197,8 +220,8 @@
         const s=steps[n.index],active=index===n.index;
         if(active&&key.startsWith('s'))focus=y(i);
         const label=key.startsWith('s')?s.code:n.name;
-        const sub=key.startsWith('s')?[loc(n.index),s.method,n.name].filter(Boolean).join(' · '):[n.kind,n.expression].filter(Boolean).join(' · ');
-        const type=effects.find(e=>e.index===n.index);
+        const type=key.startsWith('s')&&effects.find(e=>e.index===n.index);
+        const sub=key.startsWith('s')?[loc(n.index),type&&route(type),s.method,n.name].filter(Boolean).join(' · '):[n.kind,n.expression].filter(Boolean).join(' · ');
         out+=button(n.index,label,rect(19,y(i)-23,386,46)+text(34,y(i)-2,cut(label,41),'mono bold')+
           text(34,y(i)+15,cut(sub,42),'meta'),[active?'current':'',connected.has(key)?'related':'',type?types[type.type]:''].join(' '));
       }
@@ -218,12 +241,12 @@
       }
       for(const [i,g] of effects.entries()){
         const y=114+i*94,k=types[g.type]||'ext',cx=x(lanes.indexOf(k)),active=g.index===index;
-        const op=[...new Set(g.effects.map(e=>e.kind))].join(' · ');
+        const op=route(g)+' · '+[...new Set(g.effects.map(e=>e.kind))].join(' · ');
         const label=target(g);
         if(active||g.index<index)focus=y;
-        out+=button(g.index,label,rect(15,y-49,602,80,'band')+
+        out+=button(g.index,op+' · '+label,rect(15,y-49,602,80,'band')+
           text(31,y-25,loc(g.index),'meta')+text(100,y-25,cut(label,58),'title')+
-          arrow('M90 '+y+'H'+(cx-5),cx-5,y,active)+dot(84,y,5,'on')+
+          arrows(g,84,cx,y,active,true)+
           text(100,y+20,cut(op,60),'meta'),style(g,active));
       }
       return {out,height,focus};

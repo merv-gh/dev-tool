@@ -28,8 +28,10 @@ async function run(){
     const sha=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
     const idx=require('../lib/codeindex').build(root,'fixtures/'+repo,{project:'fixtures',repo,sha,ref:'HEAD'});
     const built=await settle('semantic_index',{revisionKey:idx.revisionKey,language:'java'});
-    for(const entry of ['changeStatus','createFor']){
-      const r=await settle('tla_path',{revisionSet:built.revisionSet,entry,title:'ShipmentService.'+entry});
+    for(const entry of ['changeStatus','createFor','onOrderPaid']){
+      const listener=entry==='onOrderPaid'?'OrderPaidListener':null;
+      const r=await settle('tla_path',{revisionSet:built.revisionSet,entry,title:(listener||'ShipmentService')+'.'+entry,
+        ...(listener?{lens:'effects'}:{})});
       if(!r.view)throw Error(JSON.stringify(r).slice(0,600));
       const data=require('../lib/results').load(new URL(r.view).pathname.split('/').pop()).data;
       const html=require('../lib/views').render('tla-path',data,{title:data.title},{metaCsp:true});

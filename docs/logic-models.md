@@ -95,6 +95,28 @@ is code. Use `package | code` to name a package. A call ends the current code
 group. Returning to a package later starts a new run, so no steps move. Repeated
 and adjacent calls remain separate. The limit is 399 supplied steps.
 
+For incoming data, use `kafka: consume` or `postgres: read`. This example opens
+directly in the side effects view.
+
+```json
+{
+  "lens": "effects",
+  "steps": [
+    "kafka: consume orders.paid",
+    "postgres: read ship.d_carriers",
+    "shipping | Choose carrier",
+    "postgres: INSERT ship.shipments",
+    "kafka: publish shipments.created"
+  ]
+}
+```
+
+Arrows show the direction of the data transfer. The first two point toward
+Entry. Writes, publishes and service calls point outward. `postgres: SELECT ...`
+also means a read. For a complex read query, use an explicit `db-read:` or
+`postgres-read:` prefix. `kafka-consume:` accepts just a topic name.
+The map edges and TLA+ actions always follow execution order.
+
 For source evidence, reuse a retained Joern analysis or an `entry_exits` job.
 
 ```sh
@@ -112,6 +134,12 @@ available. Package names here come from source folders. One SQL site can name
 several targets without implying an order among them. Method-only and unplaced
 effects are listed separately. The [entry traversal bounds](../README.md#trace-an-entrypoint-to-its-exits)
 apply, with a maximum of 399 grouped actions.
+
+On Joern paths, a Kafka listener receives a record at the selected entry.
+Calling the same method inside another path does not imply a second delivery.
+Database reads point toward Entry at the actual read site. A site with both
+read and write evidence has opposing arrows in a single row. The downloaded
+path JSON records `direction` as `in`, `out` or `both` on each effect group.
 
 Click a node or use the keyboard-accessible outline to open a group, then
 toggle individual packages. **Fit path** returns to the overview. Under

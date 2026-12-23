@@ -32,6 +32,32 @@ test('one small call yields the complete ordered demo and a checkable finite TLA
   assert.equal(require('../lib/tool-search').rank(tools,'visualize TLA+ feature path with Kafka')[0].t.name,'tla_path');
 });
 
+test('declared inputs reverse only the transfer, preserving order and literal names',async()=>{
+  const r=await call({steps:['kafka: consume orders.paid','postgres: READ sales.orders','pg: SELECT * FROM orders',
+    'postgres: update orders','kafka: consume.events','postgres: read.logs','service: read order']});
+  const d=load(r);
+  assert.deepEqual(d.groups.map(g=>g.direction),['in','in','in','out','out','out','out']);
+  assert.deepEqual(r.effects.slice(0,2),['Kafka → Entry · orders.paid','Postgres → Entry · sales.orders']);
+  assert.equal(d.groups[2].label,'SELECT * FROM orders');
+  assert.deepEqual(d.export.mapping.map(m=>m.source.firstStep),[1,2,3,4,5,6,7]);
+  const explicit=load(await call({steps:['kafka-consume: a','db-read: b','postgres-read: c']}));
+  assert.deepEqual(explicit.groups.map(g=>g.direction),['in','in','in']);
+  for(const s of ['postgres: read','kafka: consume'])await assert.rejects(call({steps:[s]}),/Missing effect target/);
+});
+
+test('read and write at the same SQL site use one action with both directions',async t=>{
+  const flowMap={entries:['start'],methods:[{id:'m',name:'copy'}],nodes:[
+    {id:'start',method:'m',kind:'entry',code:'copy'},
+    {id:'db',method:'m',kind:'call',code:'copyRows()',ports:['read','write']},
+    {id:'end',method:'m',kind:'exit',code:'exit'}],
+    edges:[{kind:'control',from:'start',to:'db'},{kind:'control',from:'db',to:'end'}],
+    ports:['read','write'].map(id=>({id,callId:'db',portType:'db-'+id,boundary:{table:id+'Table'}}))};
+  t.mock.method(S,'query',async()=>({operation:'flowmap',flowMap,job:'job'}));
+  const result=await call({job:'job'});
+  assert.equal(result.effectSites,1);
+  assert.equal(load(result).groups[1].direction,'both');
+});
+
 test('repeated packages and adjacent calls remain separate, including untrusted text',async()=>{
   const attack='</script><script>prompt(1)</script>';
   const result=await call({steps:['a | first','b | second','a | third','service: stock','kafka: event','kafka: event','a | '+attack]});

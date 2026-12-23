@@ -84,6 +84,14 @@ async function run(){
     await preview.locator('iframe').evaluate((iframe,html)=>{iframe.srcdoc=html;},await embedded.text());
     await preview.frameLocator('iframe').locator('[data-mode="map"]').click();
     await preview.frameLocator('iframe').locator('#tp-stage [data-node-color]').nth(6).waitFor({timeout:5000});
+    const incoming=await fetch(base+'/oapi/tla_path',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({lens:'effects',steps:['kafka: consume orders.paid','postgres: read orders','kafka: publish shipped']})});
+    assert.equal(incoming.headers.get('content-disposition'),'inline');
+    const url=new URL(incoming.headers.get('location'));
+    await preview.locator('iframe').evaluate((iframe,html)=>{iframe.srcdoc=html;},await (await fetch(base+url.pathname+url.search)).text());
+    const flow=preview.frameLocator('iframe').locator('#tp-plot');
+    await flow.getByRole('button',{name:/Kafka → Entry.*orders.paid/}).waitFor();
+    assert.deepEqual(await flow.locator('[data-direction]').evaluateAll(els=>els.map(e=>e.dataset.direction)),['in','in','out']);
     assert.deepEqual(errors,[]);
     console.log('Verified inline demo, code and package toggles, TLA+ download and narrow dark layout.');
   } finally {await browser.close();}

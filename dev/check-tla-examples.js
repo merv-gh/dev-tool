@@ -19,6 +19,39 @@ async function run(){
     const mode=name=>p.click('[data-mode="'+name+'"]');
     const read=id=>p.locator('#tp-'+id).textContent();
     const snap=name=>p.screenshot({path:path.join(dir,name+'.png')});
+    async function directions(expected){
+      const arrows=await p.locator('#tp-plot [data-direction]').evaluateAll(items=>items.map(el=>{
+        const wire=el.querySelector('.wire'),tip=el.querySelector('.tip');
+        const from=wire.getPointAtLength(0),to=wire.getPointAtLength(wire.getTotalLength());
+        const head=tip.getPointAtLength(0),base=tip.getPointAtLength(8);
+        const sign=Math.sign(to.x-from.x);
+        if(head.x!==to.x||head.y!==to.y||Math.sign(head.x-base.x)!==sign)return 'wrong tip';
+        const dot=el.querySelector('circle.on');
+        if(dot&&dot.cx.baseVal.value!==from.x)return 'wrong source';
+        return sign<0?'in':'out';
+      }));
+      assert.deepEqual(arrows,expected);
+    }
+    await open('onOrderPaid');
+    await directions(['in','in','out']);
+    assert.match(await read('plot'),/orders.paid.*Kafka → Entry.*ship.d_carriers.*Postgres → Entry.*ship.shipments.*Entry → Postgres/);
+    await snap('directions');
+    await p.click('#tp-play');
+    const active=p.locator('#tp-plot .current [data-direction="in"]');
+    assert.equal(await active.locator('animateMotion').getAttribute('path'),await active.locator('.wire').getAttribute('d'));
+    await p.click('#tp-play');
+    await p.click('#tp-jump');
+    assert.match(await read('current'),/ship.d_carriers/);
+    assert.equal(await active.locator('animateMotion').getAttribute('path'),await active.locator('.wire').getAttribute('d'));
+    await p.click('#tp-jump');
+    assert.equal(await p.locator('#tp-plot .current [data-direction="out"] animateMotion').count(),1);
+    await mode('control');
+    await directions(['in','in','out']);
+    await mode('map');
+    await p.locator('#tp-stage [data-node-color]').filter({hasText:'Kafka → Entry'}).waitFor();
+    await mode('effects');
+    await p.selectOption('#tp-branch','1');
+    await directions(['in','in']);
     await open('place');
     await p.click('#tp-jump');
     const pos=await read('count');
@@ -52,6 +85,7 @@ async function run(){
     await open('covered');
     assert.match(await read('status'),/satisfied/);
     await open('changeStatus');
+    await directions(['in','out','out']);
     await p.click('#tp-jump');
     await p.click('#tp-jump');
     assert.match(await read('current'),/kafka.send/);
@@ -61,6 +95,7 @@ async function run(){
     assert.ok(await p.locator('#tp-plot [data-go]').count()>50);
     await p.click('#tp-unfold');
     await mode('effects');
+    await directions(['in','out','out']);
     await p.selectOption('#tp-branch','1');
     assert.doesNotMatch(await read('plot'),/Kafka/);
     await p.selectOption('#tp-branch','3');
@@ -87,7 +122,6 @@ async function run(){
     assert.deepEqual(errors,[]);
     console.log('Verified source, lenses, branch isolation, coverage navigation, export, phone and reduced motion.');
     if(process.argv.includes('--video')){
-      await open('changeStatus');
       const encoder=spawn('ffmpeg',['-hide_banner','-loglevel','error','-y','-f','image2pipe','-framerate','16','-vcodec','png','-i','-',
         '-pix_fmt','yuv420p','-c:v','libx264','-threads','2','-crf','16','-preset','veryfast','-movflags','+faststart',path.join(dir,'shipment.mp4')],{stdio:['pipe','ignore','inherit']});
       const done=once(encoder,'close');
@@ -102,6 +136,11 @@ async function run(){
         }
       }
       try{
+        await open('onOrderPaid');
+        await p.click('#tp-plot [data-go="0"]');await hold(1.8);
+        await p.click('#tp-jump');await hold(1.8);
+        await p.click('#tp-jump');await hold(1.8);
+        await open('changeStatus');
         await hold(1.4);
         await p.click('#tp-next');await hold(1.6);
         await p.click('#tp-plot [data-go="7"]');await hold(1.5);

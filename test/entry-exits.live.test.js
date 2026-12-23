@@ -79,6 +79,7 @@ public interface Ledger {
   const visual=require('../lib/results').load(new URL(diagram.view).pathname.split('/').pop()).data;
   assert.deepEqual(visual.steps.map(s=>s.code),success.steps.map(id=>r.sites[id].code));
   assert.deepEqual(visual.groups.flatMap(g=>g.effects||[]).map(e=>e.kind+' '+e.target),fx(success));
+  assert.deepEqual(visual.groups.filter(g=>g.effects).map(g=>g.direction),['in','out']);
   const placed=await settle('tla_path',{revisionSet:built.revisionSet,entry:'place'});
   assert.deepEqual(placed.effects,['Service · POST /reserve','Postgres · sales.orders','Kafka · orders.placed']);
   const order=require('../lib/results').load(new URL(placed.view).pathname.split('/').pop()).data;

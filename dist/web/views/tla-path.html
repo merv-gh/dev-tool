@@ -109,7 +109,6 @@
 .tp button:disabled{opacity:1;color:var(--ink);background:var(--soft)}
 .tp .flow .node rect.band{stroke:none;fill:transparent}
 .tp .flow .node.current rect.band,.tp .flow .node[role]:hover rect.band,.tp .flow .node[role]:focus-visible rect.band{stroke:var(--tone);fill:color-mix(in srgb,var(--tone) 8%,transparent)}
-.tp .flow .node .band~.wire{stroke:var(--tone)}
 .tp .flow .meta{font-size:12px}
 .tp .flow .symbol{stroke:var(--tone)}
 .tp .flow .link.active .tip{fill:var(--tone)}
@@ -271,7 +270,7 @@
       const detail=g.runs ? g.runs.map(r=>'<details class="run" open><summary>'+esc(r.name)+' · '+r.count+'</summary>'+
           steps.slice(r.start,r.start+r.count).map((_,j)=>step(r.start+j)).join('')+'</details>').join('') :
         step(g.index)+g.effects.map(e=>'<div class="step"><small>'+esc([e.kind,e.origin].filter(Boolean).join(' · '))+'</small><code>'+esc(e.sql||e.target)+'</code></div>').join('');
-      return '<details class="action"><summary><span>Step'+i+'</span><b>'+esc(g.type)+(g.runs?' · '+g.count+(g.count===1?' step':' steps'):'')+
+      return '<details class="action"><summary><span>Step'+i+'</span><b>'+esc(g.effects?F.route(g):g.type)+(g.runs?' · '+g.count+(g.count===1?' step':' steps'):'')+
         '</b><small>'+esc(g.effects?F.target(g):g.label)+'</small>'+(marks[i].text?'<small class="'+(marks[i].gap?'gap':'met')+'">'+marks[i].text+'</small>':'')+'</summary>'+detail+'</details>';
     }).join('');
     actions=[...$('list').querySelectorAll('.action')];
@@ -314,7 +313,7 @@
     }
     groups.forEach((g,i)=>{
       const open=actions[i].open;
-      add('a'+i,'Step'+i+' · '+g.type+(g.runs?' ('+g.count+')':''),g.label,marks[i].gap?'red':colors[g.type]||'blue',g.runs?0:318);
+      add('a'+i,'Step'+i+' · '+(g.effects?F.route(g):g.type+' ('+g.count+')'),g.effects?F.target(g):g.label,marks[i].gap?'red':colors[g.type]||'blue',g.runs?0:318);
       if (!open || !g.runs) return;
       const runs=actions[i].querySelectorAll('.run');
       g.runs.forEach((r,j)=>{
@@ -365,7 +364,7 @@
     $('prompt').textContent=({
       control:'Control flow · expand a group',
       data:origin==='Demo'?'Illustrative links':'Solid links · dashed hints',
-      effects:origin==='Static'?'Potential calls in source order · responses unknown':'Declared calls · responses unknown',
+      effects:origin==='Static'?'Possible transfers in source order':'Declared transfers in step order',
       map:'TLA+ actions'
     })[mode];
     if(mode==='map'){map();return;}
@@ -391,7 +390,7 @@
     const fx=groups[block].effects;
     const row=rows[index];
     const parts=[];
-    if(fx)parts.push(esc(groups[block].type+' · '+F.target(groups[block])));
+    if(fx)parts.push(esc(F.route(groups[block])+' · '+F.target(groups[block])));
     if(s.opaque)parts.push('Implementation unresolved');
     if(row)parts.push('<b class="'+(row.issues.length?'gap':'met')+'">#'+esc(row.id)+' · '+esc(resultLabel(row))+'</b>');
     if(mode==='data'){
@@ -475,7 +474,8 @@
     stop();
     const forward=i===index+1;
     index=i;
-    refresh(forward);
+    // A transfer always travels from its source, even when jumping over code.
+    refresh(forward||mode==='effects');
   }
   function nextCall(){return groups.find(g=>g.effects&&g.index>index);}
   function switchTo(p,i){
@@ -484,7 +484,7 @@
     const split=F.fork(path,p),old=path;
     if(path!==p)mount(p,i??Math.min(split,p.steps.length-1));
     else if(i!=null)go(i);
-    const calls=p=>p.groups.filter(g=>g.effects).map(g=>g.type+' '+F.target(g)).join(' → ')||'none';
+    const calls=p=>p.groups.filter(g=>g.effects).map(g=>F.route(g)+' · '+F.target(g)).join(' / ')||'none';
     const list=p=>{const s=calls(p);return s.length>195?s.slice(0,194)+'…':s;};
     const compare=$('compare');
     compare.hidden=old===p;
