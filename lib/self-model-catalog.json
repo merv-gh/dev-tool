@@ -1,7 +1,7 @@
 {
   "protocol": "dt.repo-source/v1",
   "repo": "dev-tool",
-  "sourceDigest": "761697c4f25463ecbfa28b243357107ae76f8b7ee418e1871e83bb08b69a6e0e",
+  "sourceDigest": "cdc2dc1fee30827fca03e573f9dc0a5eaa90352c2ef516c8ca0b5664877e0df9",
   "machines": [
     {
       "id": "IO.atomic-file",
@@ -1475,7 +1475,7 @@
       "consumers": [
         {
           "file": "lib/tools.js",
-          "line": 1083,
+          "line": 1112,
           "snippet": "const activation=require('./state-machine').create(require('./lifecycles').registry,prior?'active':'missing');"
         }
       ],
@@ -4955,7 +4955,7 @@
       "consumers": [
         {
           "file": "lib/investigations.js",
-          "line": 55,
+          "line": 63,
           "snippet": "const key=crypto.randomBytes(12).toString('hex'),indexRows=index().list();if(indexRows.filter(r=>r.kind==='run').length>=200||indexRows.reduce((n,r)=>n+(r.bytes||0),0)>256*1048576)throw bad('Recording budget reached; remove old owned state before running');const record={key:'run-'+key,id:r.id,run:key,kind:'run',revision:r.revision,definition:d,runtimeSupplied:Object.keys(a.runtime||{}).length>0,pa"
         },
         {

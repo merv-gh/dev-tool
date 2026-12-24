@@ -511,6 +511,7 @@ function wbLabel(name) {
       pg_table: "Inspect table",
       pg_usage: "Find readers and writers",
       pg_query: "Prepare a SQL query",
+      clickhouse_query: "Prepare a ClickHouse query",
       catalog_search: "Browse indexed objects",
       code_search: "Search source code",
       code_read: "Read exact source",
@@ -681,6 +682,10 @@ function wbValidate() {
       : "Prepared only · review arguments and intended effects";
 }
 function wbSyntax(bar, input, name, args) {
+  if (name === "sql" && wb.tool.name === "clickhouse_query") {
+    bar.textContent = "Bind {name:Type} values in params. Use LIMIT to bound the result.";
+    return;
+  }
   if (name === "sql") {
     const pick = document.createElement("input");
     pick.placeholder = "Browse indexed tables";

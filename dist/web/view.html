@@ -18,6 +18,11 @@
   .query { margin: 8px 0 0; display: flex; gap: 8px; align-items: flex-start; }
   .query pre { flex: 1; margin: 0; max-height: 96px; overflow: auto; background: var(--soft); padding: 6px 9px; border-radius: 5px; white-space: pre-wrap; word-break: break-word; }
   .bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  #edit-query { color:var(--accent); white-space:nowrap; padding-block:5px; }
+  #bars select { max-width:160px; }
+  td.metric { min-width:155px; position:relative; isolation:isolate; }
+  td.metric span { position:absolute; inset-block:3px; background:var(--accent); opacity:.2; z-index:-1; border-radius:3px; }
+  td.metric span.negative { background:var(--err,#cc5435); }
   .bar .sep { width: 1px; height: 20px; background: var(--line); margin: 0 4px; }
   .paging { display:flex; gap:6px; align-items:center; white-space:nowrap; }
   input, select { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--fg); }
@@ -81,10 +86,11 @@
     <a href="" id="openfull" target="_blank" rel="noopener" class="only-embed">Open full view ↗</a>
   </div>
   <div class="chips" id="chips"></div>
-  <div class="query" id="qwrap"><pre id="query"></pre><button id="copyq" title="Copy query">Copy</button></div>
+  <div class="query" id="qwrap"><pre id="query"></pre><button id="copyq" title="Copy query">Copy</button><a id="edit-query" hidden target="_blank" rel="noopener noreferrer">Edit query ↗</a></div>
 </header>
 <div class="bar">
   <input id="filter" aria-label="Filter rows" placeholder="Filter rows…  ( / )" autocomplete="off">
+  <label id="bars" hidden>Data bars <select id="measure"></select></label>
   <div class="paging" aria-label="Result pages"><button id="prev" title="Previous page (←)">‹</button>
   <span class="mono" id="page"></span>
   <button id="next" title="Next page (→)">›</button></div>
@@ -144,7 +150,31 @@ function build() {
   // link targets (e.g. Consul / kafka-ui pages) become anchors on their column, not columns
   const linkFields = Object.values(data.links || {});
   cols = cols.filter(c => !linkFields.includes(c));
+  if (data.kind === 'clickhouse') {
+    const metrics = cols.filter(c => rows.some(r => numeric(r[c])) && rows.every(r => r[c] == null || numeric(r[c])));
+    $('bars').hidden = !metrics.length;
+    $('measure').replaceChildren(new Option('Off',''), ...metrics.map(c => new Option(c,c)));
+    $('measure').value = metrics.at(-1) || '';
+  }
   apply();
+}
+
+const numeric = value => (typeof value === 'number' || typeof value === 'string' && value.trim() !== '') && Number.isFinite(Number(value));
+$('measure').onchange = render;
+function dataBars(field) {
+  if (!field) return () => '';
+  let low = 0, high = 0;
+  for (const {r} of view) {
+    if (!numeric(r[field])) continue;
+    low = Math.min(low,Number(r[field]));
+    high = Math.max(high,Number(r[field]));
+  }
+  const span = high - low;
+  return value => {
+    if (!numeric(value) || !span) return '';
+    const n = Number(value), left = (Math.min(n,0)-low)/span*100, width = Math.abs(n)/span*100;
+    return `<span aria-hidden="true" class="${n < 0 ? 'negative' : ''}" style="left:${left}%;width:${width}%"></span>`;
+  };
 }
 
 function apply() {
@@ -180,14 +210,17 @@ function render() {
     return h;
   };
   const head = `<tr><th class="rn">#</th>${cols.map(c => `<th data-col="${esc(c)}" title="Sort by ${esc(c)}">${esc(c)}${sortCol === c ? `<span class="dir">${sortDir > 0 ? '▲' : '▼'}</span>` : ''}</th>`).join('')}</tr>`;
+  const measure = $('measure').value, bar = dataBars(measure);
   const body = slice.map(({ r, i }) => `<tr><td class="rn" data-row="${i}" title="Show row">${i + 1}</td>${cols.map(c => {
     const v = r[c];
     if (v === null || v === undefined) return `<td class="null" data-row="${i}" data-col="${esc(c)}">${v === null ? 'null' : ''}</td>`;
     let cls = isObj(v) ? 'json' : typeof v === 'number' || (/^-?\d+(\.\d+)?$/.test(v) && String(v).length < 20) ? 'num' : '';
-    if (/^(status|health|state)$/.test(c) && typeof v === 'string') cls += ` st-${v.toLowerCase().replace(/\s+/g, '-')}`;
+    if (/^(status|health|state)$/.test(c) && typeof v === 'string') cls += ` st-${v.toLowerCase().replace(/[^a-z0-9_-]+/g, '-')}`;
+    const metric = measure && c === measure;
+    if (metric) cls += ' metric';
     const href = data.links && data.links[c] && r[data.links[c]];
     const content = href && /^https?:\/\//.test(href) ? `<a href="${esc(href)}" target="_blank" rel="noopener">${mark(text(v))}</a>` : mark(text(v));
-    return `<td class="${cls}" data-row="${i}" data-col="${esc(c)}" title="Click: copy · Alt+click: open">${content}</td>`;
+    return `<td class="${cls}" data-row="${i}" data-col="${esc(c)}" title="Click: copy · Alt+click: open">${metric ? bar(v) : ''}${content}</td>`;
   }).join('')}</tr>`).join('');
   $('main').innerHTML = `<table><thead>${head}</thead><tbody>${body}</tbody></table>`;
   postHeight();
@@ -259,7 +292,7 @@ async function showList() {
   const list = await fetch('/api/results').then(r => r.json());
   $('main').innerHTML = list.length ? `<table class="list"><thead><tr><th>when</th><th>kind</th><th>env</th><th>target</th><th>rows</th><th>query</th></tr></thead><tbody>${list.map(r =>
     `<tr><td><a href="/view/${esc(r.id)}">${esc(r.at.slice(5, 19).replace('T', ' '))}</a></td><td>${esc(r.kind)}</td><td>${esc(r.env || '')}</td><td>${esc(r.target || '')}</td><td class="num">${r.total}</td><td>${esc(r.query)}</td></tr>`).join('')}</tbody></table>`
-    : '<div class="empty">No results yet. They appear here when pg_query, es_search or kafka_last run.</div>';
+    : '<div class="empty">No results yet. They appear here when pg_query, clickhouse_query, es_search or kafka_last run.</div>';
 }
 
 async function load() {
@@ -270,7 +303,7 @@ async function load() {
   const target = data.db || data.index || data.topic || '';
   document.title = `${data.kind} ${target}`;
   $('kind').textContent = data.kind; $('target').textContent = target;
-  $('meta').textContent = [data.env, `${data.total} rows${data.truncated ? ' (stored first 10000)' : ''}`, data.totalHits !== undefined ? `${data.totalHits} hits total` : '', data.ms !== undefined ? `${data.ms} ms` : '', new Date(data.at).toLocaleString()].filter(Boolean).join(' · ');
+  $('meta').textContent = [data.env, `${data.total} rows${data.truncated ? ` (truncated, ${data.rows.length} retained)` : ''}`, data.totalHits !== undefined ? `${data.totalHits} hits total` : '', data.ms !== undefined ? `${data.ms} ms` : '', new Date(data.at).toLocaleString()].filter(Boolean).join(' · ');
   $('openfull').href = `/view/${encodeURIComponent(id)}`;
   const tone = (k, v) => (typeof v !== 'number' && typeof v !== 'string') ? '' :
     /^(down|critical|notGreen|unassignedShards|lagging|notStable)$/.test(k) ? (Number(v) > 0 ? 'bad' : 'good') :
@@ -278,11 +311,18 @@ async function load() {
     k === 'status' ? ({ green: 'good', yellow: 'warn', red: 'bad' }[v] || '') : k === 'healthy' ? 'good' : '';
   $('chips').innerHTML = Object.entries(data.summary || {}).map(([k, v]) => `<span class="chip ${tone(k, v)}">${esc(k)} <b>${esc(v)}</b></span>`).join('');
   $('query').textContent = data.query || '';
+  if (data.kind === 'clickhouse') {
+    const args = JSON.stringify({env:data.env, db:data.db, sql:data.query, params:data.params, max_rows:data.maxRows});
+    if (args.length <= 20000) {
+      $('edit-query').href = '/admin#workbench?' + new URLSearchParams({tool:'clickhouse_query',args});
+      $('edit-query').hidden = false;
+    }
+  }
   if (!data.query) $('qwrap').style.display = 'none';
   // ES hits and Kafka payloads are nested; start flattened for ES so fields become columns.
   flat = data.kind === 'es'; $('flat').classList.toggle('on', flat); $('flat').setAttribute('aria-pressed', String(flat)); $('flat').dispatchEvent(new Event('input', { bubbles: true }));
   build();
-  dtInline.mount(document.body, { title: `${data.kind} ${target}`.trim(), summary: `${data.total} rows${data.ms != null ? ` · ${data.ms} ms` : ''}` });
+  dtInline.mount(document.body, { open:new URLSearchParams(location.search).get('open') === '1', title: `${data.kind} ${target}`.trim(), summary: `${data.total} rows${data.truncated ? ' (truncated)' : ''}${data.ms != null ? ` · ${data.ms} ms` : ''}` });
 }
 load();
 </script>

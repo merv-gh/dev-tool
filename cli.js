@@ -20,6 +20,7 @@ Index (cached, no network to query)
 Live
   dt pg "<sql>" [--db name]                read-only query; db picked by schema
   dt pg - [--db name]                      SQL from stdin
+  dt clickhouse "<sql>" [--db name]      read-only query, or - for stdin
   dt es <index> "<field==v && f2~text | JSON>" [--size 10]
   dt kafka <topic> [--n 5]                 last n messages
   dt consul [service]                      services, or instances + /version
@@ -88,6 +89,8 @@ const commands = {
       return {
         env: name, envFile: e.envFile, envFileFound: e.envFileFound,
         pg: Object.entries(e.pg).filter(([, u]) => u).map(([k]) => k),
+        clickhouse: Object.keys(e.clickhouse).filter(k => e.clickhouse[k]),
+        clickhouseMissing: Object.keys(e.clickhouse).filter(k => !e.clickhouse[k]),
         pgMissing: Object.entries(e.pg).filter(([, u]) => !u).map(([k]) => k),
         es: e.es.hosts, esAuth: !!e.es.user, kafkaUi: e.kafkaUi, schemaRegistry: e.schemaRegistry, consul: e.consul,
       };
@@ -138,6 +141,12 @@ const commands = {
     const pg = require('./lib/pg');
     try { return await pg.query(opts.env, sql, { db: opts.db }); }
     finally { await pg.closeAll(); }
+  },
+
+  async clickhouse(opts) {
+    let sql = opts._.join(' ');
+    if (!sql || sql === '-') sql = await readStdin();
+    return require('./lib/tools').call('clickhouse_query', { env:opts.env, db:opts.db, sql, all:true }, {source:'cli'});
   },
 
   async es(opts) {

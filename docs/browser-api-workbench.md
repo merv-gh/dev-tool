@@ -182,8 +182,8 @@ timeouts, optional steps and hooks available without flattening their behavior.
 **Variables, hooks & full definition** exposes the complete ordinary script JSON.
 Apply JSON edits before changing steps, saving or running.
 
-Each Postgres, Elasticsearch or Kafka step selects its own **Environment**.
-Postgres also selects its own **Database**; two steps can query different
+Each Postgres, ClickHouse, Elasticsearch or Kafka step selects its own **Environment**.
+Postgres and ClickHouse steps also select a **Database**. Two steps can query different
 databases in the same environment or different environments. Suggestions use
 configured database names and cached index/topic names, with no connection
 credentials. Up to 500 suggestions per resource kind are returned; a configured
@@ -198,6 +198,21 @@ already saved workflow steps. Postgres remains read-only and uses bound values:
     {"tool": "pg_query", "args": {"env": "dev", "db": "orders", "sql": "select id, status from sales.orders where id = $1 limit 1", "params": ["{{orderId}}"]}, "as": "order"},
     {"tool": "pg_query", "args": {"env": "uat", "db": "reporting", "sql": "select id, status from reporting.orders where id = $1 limit 1", "params": ["{{order.rows.0.id}}"]}, "as": "report"}
   ]
+}
+```
+
+For ClickHouse, select **Database inspector → Engine → ClickHouse**. Only database keys appear in the picker. **Browse live schema** reads table and column names from the selected database. **Use SELECT query** prepares an editable draft. **Run query** shows the interactive result in the response pane. Choose a numeric field under **Data bars** to compare values across filtered rows. **Add query to workflow** preserves the engine, environment, database key, SQL and named bindings.
+
+```json
+{
+  "tool": "clickhouse_query",
+  "args": {
+    "env": "dev",
+    "db": "analytics",
+    "sql": "SELECT number FROM numbers(100) WHERE number = {id:UInt64}",
+    "params": {"id": "{{order.rows.0.id}}"}
+  },
+  "as": "report"
 }
 ```
 

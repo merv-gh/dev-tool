@@ -1,6 +1,6 @@
 workspace_resume → service_boundaries → change_investigate before edits. Save with expected_revision (null creates).
 
-Use direct tools first: pg_table, pg_function, pg_query; es_search; kafka_last/topic; logs_search; bitbucket_file/files/pr/prs/my_prs; code_search. File stores: files_stores/list/read, separate from code repos.
+Use direct tools first: pg_table, pg_function, pg_query; clickhouse_query/schema/databases; es_search; kafka_last/topic; logs_search; bitbucket_file/files/pr/prs/my_prs; code_search. File stores outside repos use files_stores/list/read.
 
 Projects: global_context_find/open → code/code_start(global_context=id). files retains memory; script_save/list/run workflows; workspace_create local Git. Save progress; read before editing. global_context_call runs a scoped tool. workspace_program requires reviewed source, opted-in authenticated runner, administrator and allow_execute=true. Projects are principal-private; project_context_save publishes.
 

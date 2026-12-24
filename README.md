@@ -23,7 +23,7 @@ For a focused source/line-to-exit change briefing, paired graphs, explicit path 
 - **[Automatic Spring regression checks](demo/developer-review/spring.md#run-checks-on-a-clean-repository).** Call `scenario_run` with a workspace ID alone. Temporary builds compare Git HEAD and candidate effects through Kafka, PostgreSQL and HTTP. No project-specific test code is needed for supported applications. See [production tool budgets](docs/openwebui-workflows.md#production-tool-budget) for the 232k Open WebUI setup.
 - **Passport scenarios.** Inspect and bind read state, action inputs and expected effects independently; emulate the bound contract and export the pieces as hashed test resources. Unknown dependencies remain explicit gaps ([guide](docs/scenario-testing.md)).
 - **UI-to-database diagrams.** Replay a saved UI state, use its screenshot as a graph node, follow captured API requests through grouped Joern service paths and inspect PostgreSQL fields with editable read-only SQL. Versioned recipes, source-bound corrections and JSON/SVG exports preserve evidence and assumptions ([guide](docs/ui-trace.md)).
-- **API client & reusable workflows.** Browse service routes or nested collections, select a cached Consul replica and send through the backend. Mix HTTP, UI steps, Postgres queries across databases/environments, Elasticsearch, Kafka checkpoints/waits and produces in one editable workflow, with live progress, cancellation and retained results ([guide](docs/browser-api-workbench.md)).
+- **API client & reusable workflows.** Browse service routes or nested collections, select a cached Consul replica and send through the backend. Mix HTTP, UI steps, Postgres and ClickHouse queries across databases/environments, Elasticsearch, Kafka checkpoints/waits and produces in one editable workflow, with live progress, cancellation and retained results ([guide](docs/browser-api-workbench.md)).
 - **Isolated test infrastructure.** Versioned [scenario packages](docs/scenario-runtime.md), [prefilled PostgreSQL templates and private clones](docs/postgres-templates.md), and [collection suites](docs/collection-suites.md) expose preparation, execution, inspection, assertions and cleanup as separate tools.
 - **Composable Open WebUI tools.** The default `qwen` profile starts with seven tools for workspace continuity, service boundaries, impact analysis, automated scenarios and tool discovery. Choose `direct` for more tools by name. Versioned JSON contracts let you replace individual implementations. Markdown, JSON, OpenAPI and AsyncAPI knowledge sources update independently; Confluence is optional ([Open WebUI](docs/openwebui-workflows.md), [architecture](docs/composable-architecture.md), [implementation status and limits](docs/platform-implementation-status.md)).
 - **Developer challenge verification.** [28 mapped scenarios](docs/developer-scenarios.md), independently graded fixes, Node/JVM red/green execution, scoped column lineage, reviewed targets, exact differential checks and [isolated task evaluation](docs/task-model-evaluation.md). [Implemented readiness repairs](docs/readiness-implementation.md) distinguish correct fixes, supported tool execution and actual model/deployment evidence.
@@ -216,6 +216,10 @@ Two files in the config folder:
   "envs": {
     "dev": {
       "postgres": { "orders": "${DEV_ORDERS_DB_URL}", "billing": "${DEV_BILLING_DB_URL}" },
+      "clickhouse": {
+        "analytics": { "url": "${DEV_CLICKHOUSE_URL}", "user": "${DEV_CLICKHOUSE_USER}", "password": "${DEV_CLICKHOUSE_PASSWORD}" },
+        "archive": "${DEV_ARCHIVE_CLICKHOUSE_URL}"
+      },
       "elasticsearch": { "hosts": ["http://es-dev:9200"], "user": "${DEV_ES_USER}", "password": "${DEV_ES_PASSWORD}" },
       "kafkaUi": "http://kafka-ui-dev:8080", "schemaRegistry": "http://schema-registry-dev:8081", "consul": "http://consul-dev:8500",
       "logs": { "hosts": ["http://elk-dev:9200"], "index": "logs-*", "kibana": "http://kibana-dev:5601" }
@@ -231,6 +235,19 @@ Two files in the config folder:
 ```
 
 Saving `config.json` (on `/admin`, or in an editor) applies it without a restart. Each `logs.fields` entry maps a field name, with ECS names as the defaults.
+
+**ClickHouse.** Put HTTP(S) endpoints and credentials in `.env`. Use a dedicated account with SELECT access to the intended data and metadata. The `db` argument selects a key under `envs.<environment>.clickhouse`. Each entry accepts either a URL like `https://reader:password@host:8443/analytics` or the object shown above. The database defaults to the URL path or the key if the path is empty. Set `database` explicitly to use a different physical name and keep the URL path as a proxy prefix. Use `defaultClickhouseDb` on the environment to choose a default key. Otherwise the first configured key wins. Database keys select connections. Restrict access to other databases through server grants.
+
+```sh
+node cli.js tool clickhouse_databases '{"env":"dev"}'
+node cli.js tool clickhouse_schema '{"env":"dev","db":"analytics","q":"events"}'
+node cli.js clickhouse "SELECT number, number * number AS square FROM numbers(10)" --env dev --db analytics
+node cli.js tool clickhouse_query '{"env":"dev","db":"analytics","sql":"SELECT number FROM numbers(10) WHERE number >= {start:UInt64}","params":{"start":5}}'
+```
+
+Open **API client → Database inspector → ClickHouse** to browse the live schema, edit a SELECT, run it and [save it in a workflow](docs/browser-api-workbench.md). The inline table supports filtering, sorting, export and data bars for numeric columns. **Edit query** prepares the query in Workbench for review. Keep secrets out of SQL and parameter values because result snapshots and investigation recipes retain them.
+
+The client uses HTTP POST with `readonly=1`, a 60-second timeout and a maximum of 10,000 rows or 1 MiB. Supply one read statement without SETTINGS, FORMAT or OUTFILE. Use `max_rows` to lower the cap and `limit` to adjust the preview. When `truncated` is true, `total` counts retained rows only. Named parameters bind scalar values through the [ClickHouse HTTP interface](https://clickhouse.com/docs/interfaces/http). Pass large integer identifiers as strings. The `clickhouse` tool group and `/openapi/clickhouse.json` expose the three tools.
 
 **Read-only Jira.** Put `JIRA_URL=https://jira.example.com` and `JIRA_TOKEN` in the config folder’s `.env`. Include the Jira context path if applicable. Use a Data Center personal access token or, for Cloud, set `JIRA_USER` to the account email and use its API token. The optional `jira` object accepts `url`, `token`, `user` and `type` (`server` or `cloud`). The configured account determines visibility. Use a dedicated account with browse permissions and restrict who can run the group.
 
@@ -262,6 +279,7 @@ Use `nextStart` as `start`, Cloud search’s `nextCursor` as `cursor`, or `nextO
 | `DT_PUBLIC_URL` | `server.publicUrl` | Base URL of result links and embeds, as the user's browser sees it |
 | `DT_TOOLS` | `tools.enable`/`disable` | Override as a list, e.g. `all,-confluence,-browser` |
 | `DT_RATE_PER_SEC` | `server.ratePerSec` = 1 | Live requests per second per system and env; `0` turns it off |
+| `DT_CLICKHOUSE_QUERY_TIMEOUT_MS` | `timeouts.clickhouseQueryMs` = 60000 | ClickHouse query and schema requests |
 | `DT_PG_QUERY_TIMEOUT_MS` | `timeouts.pgQueryMs` = 60000 | Per statement for `pg_query` and SQL tools |
 | `DT_PG_INDEX_TIMEOUT_MS` | `timeouts.pgIndexMs` = 120000 | Per catalog query when indexing a database (big databases need minutes) |
 | `DT_CATALOG_SYNC_WAIT_MS` | `timeouts.catalogSyncWaitMs` = 50000 | How long `catalog_sync` waits before answering "running" with a job id |
@@ -890,6 +908,7 @@ Secrets (`.env`) are never shown or edited there.
 | Group | Tools |
 | --- | --- |
 | catalog | `find`, `catalog_sync` |
+| clickhouse | `clickhouse_databases`, `clickhouse_schema`, `clickhouse_query` |
 | pg | `pg_table`, `pg_function`, `pg_usage`, `field_trace` (each field of a function or table to the SQL, row mapper, model field and accessor calls that read it, with deprecations and links), `pg_query` |
 | es | `es_search`, `es_health` |
 | kafka | `kafka_topic`, `kafka_last`, `kafka_lag` |

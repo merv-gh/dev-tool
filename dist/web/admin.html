@@ -527,6 +527,10 @@ function renderSources() {
       <td class="mono muted">${esc(d.host || '')}</td><td class="num">${d.tables != null ? `${d.tables} tables · ${d.functions ?? 0} fn · ${d.triggers ?? 0} trg` : ''}</td><td>${d.configured ? ago(d.syncedAt) : ''}</td><td class="num">${dur(d.ms)}</td>
       <td>${d.configured ? btn('pg', d.db) : ''}</td></tr>`);
   }
+  for (const d of e.clickhouse || []) {
+    const draft = new URLSearchParams({tool:'clickhouse_query',args:JSON.stringify({env:e.env,db:d.db,sql:'SELECT 1 AS value'})});
+    rows.push(`<tr class="group ${d.configured ? '' : 'off'}"><td>ClickHouse · ${esc(d.db)}</td><td colspan="5" class="muted">${d.configured ? 'Queried live' : 'Missing URL'}</td><td>${d.configured ? `<a href="/admin#workbench?${esc(draft.toString())}">Prepare query</a>` : ''}</td></tr>`);
+  }
   for (const [what, label, unit] of [['es', 'Elasticsearch', 'indices'], ['kafka', 'Kafka', 'topics'], ['consul', 'Consul', 'services'], ['confluence', 'Confluence', 'pages']]) {
     const x = e[what];
     rows.push(`<tr class="group ${x.configured ? '' : 'off'}"><td>${label}</td><td>${statusOf(x, k(what))}${x.error ? `<div class="err-text">${esc(x.error)}</div>` : ''}</td><td></td>

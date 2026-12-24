@@ -3,7 +3,7 @@
   else root.DTWorkflow = factory();
 })(globalThis, function() {
   'use strict';
-  const types = { http:'HTTP request', open:'Open UI page', browser:'UI action', pg_query:'Postgres query', es_search:'Elasticsearch query', kafka_checkpoint:'Kafka checkpoint', kafka_wait:'Kafka wait', kafka_produce:'Kafka produce', tool:'Other tool', script:'Saved script', set:'Set values', js:'JavaScript' };
+  const types = { http:'HTTP request', open:'Open UI page', browser:'UI action', pg_query:'Postgres query', clickhouse_query:'ClickHouse query', es_search:'Elasticsearch query', kafka_checkpoint:'Kafka checkpoint', kafka_wait:'Kafka wait', kafka_produce:'Kafka produce', tool:'Other tool', script:'Saved script', set:'Set values', js:'JavaScript' };
   function kind(step) { return step.tool ? (Object.hasOwn(types, step.tool) ? step.tool : 'tool') : Object.keys(step).find(k => Object.hasOwn(types,k)) || 'advanced'; }
   function create(type, env) {
     if (type === 'http') return {http:'GET https://',as:'response'};
@@ -12,7 +12,7 @@
     if (type === 'script') return {script:'collection/name',params:{}};
     if (type === 'set') return {set:{orderId:'{{uuid}}'}};
     if (type === 'js') return {js:'return vars;',as:'result'};
-    const presets = {pg_query:{db:'',sql:'select 1 as value',params:[]},es_search:{index:'',query:'',size:20},kafka_checkpoint:{topic:''},kafka_wait:{topic:'',checkpoint:'{{checkpoint}}',match:{'value.orderId':'{{orderId}}'},timeout_ms:30000},kafka_produce:{topic:'',partition:0,key:null,value:{orderId:'{{orderId}}'}}};
+    const presets = {clickhouse_query:{db:'',sql:'SELECT number, number * number AS square FROM numbers(10)',params:{}},pg_query:{db:'',sql:'select 1 as value',params:[]},es_search:{index:'',query:'',size:20},kafka_checkpoint:{topic:''},kafka_wait:{topic:'',checkpoint:'{{checkpoint}}',match:{'value.orderId':'{{orderId}}'},timeout_ms:30000},kafka_produce:{topic:'',partition:0,key:null,value:{orderId:'{{orderId}}'}}};
     return {tool:type === 'tool' ? '' : type,args:{env,...(presets[type] || {})},as:type === 'kafka_checkpoint' ? 'checkpoint' : 'result'};
   }
   function title(step) { return step.http || step.open || (step.browser ? 'UI · '+step.browser : step.tool ? step.tool : step.script ? 'Script · '+step.script : step.js !== undefined ? 'JavaScript' : step.set ? 'Set values' : 'Advanced step'); }

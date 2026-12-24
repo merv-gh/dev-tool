@@ -397,9 +397,11 @@
       const targets=(wfTargets.get(state.env)?.services||state.services).flatMap(s=>s.targets.map(t=>({label:s.name+' · '+t.url,value:t.url})));
       wfField('Use service base URL','',v=>{if(!v)return;step.http=step.http.split(/\s+/)[0]+' '+v+(urlParts(step.http.split(/\s+/).slice(1).join(' ')).path||'/');wfSync();renderWorkflowStep();},{options:[{label:'Keep current URL',value:''},...targets]});
       wfField('Headers',step.headers||{},v=>step.headers=v,{json:'object'});wfField('Body (JSON value)',step.body??null,v=>{if(v===null)delete step.body;else step.body=v;},{json:'any',hint:'Use null for no body, a quoted string for text, or a JSON object.'});
-    } else if(type==='pg_query'){
-      wfField('Database',step.args.db||'',v=>arg('db',v),{list:resources.databases||[],resource:'databases',hint:'Configured database name; SQL stays read-only.'});
-      wfField('SQL',step.args.sql||'',v=>arg('sql',v),{rows:6});wfField('Bound parameters ($1, $2, …)',step.args.params||[],v=>arg('params',v),{json:'array'});
+    } else if(type==='pg_query'||type==='clickhouse_query'){
+      const ch=type==='clickhouse_query', resource=ch?'clickhouse':'databases';
+      wfField('Database',step.args.db||'',v=>arg('db',v),{list:resources[resource]||[],resource,hint:'Configured database name. SQL stays read-only.'});
+      wfField('SQL',step.args.sql||'',v=>arg('sql',v),{rows:6});
+      wfField(ch?'Named parameters ({name:Type})':'Bound parameters ($1, $2, …)',step.args.params||(ch?{}:[]),v=>arg('params',v),{json:ch?'object':'array'});
     } else if(type==='es_search'){
       wfField('Index or alias',step.args.index||'',v=>arg('index',v),{list:resources.indices||[],resource:'indices'});wfField('Query or JSON DSL',step.args.query||'',v=>arg('query',v),{rows:5});
     } else if(type.startsWith('kafka_')){
@@ -562,33 +564,94 @@
   action($('shared-import'),async()=>{
     const r=await tool('workflow_share',{action:'import',name:sharedRecord.name,revision:sharedRecord.revision,prefix:$('shared-prefix').value.trim()});await openWorkflow(await tool('script_get',{id:r.id}));await refreshLibrary();notice('Workflow copied into your task. Review targets and parameters before running.');
   });
-  let dbNext=null;const dbReads=new SM.Revision();
+  let dbNext=null;
+  const dbReads=new SM.Revision(), dbRuns=new SM.Revision(), drafts=new Map();
+  const isClickHouse=()=>$('db-engine').value==='clickhouse';
+  const queryTool=()=>$('db-engine').value+'_query';
+  function queryChanged(){
+    dbRuns.advance();
+    $('db-result').hidden=true;
+    if(!$('db-query-result').hidden)idleResult('workflow');
+  }
+  $('db-sql').oninput=$('db-params').oninput=queryChanged;
+  function clearObjects(){
+    dbNext=null;$('db-objects').replaceChildren();$('db-more').hidden=true;
+  }
   async function databaseNames(){
-    const env=$('db-env').value,epoch=dbReads.advance();$('db-name').disabled=true;
-    try{const r=await tool('api_client_catalog',{env,resources_only:true});if(!dbReads.current(epoch))return;$('db-name').replaceChildren(...r.resources.databases.map(n=>new Option(n,n)));$('db-status').textContent=r.resources.databases.length?'Choose Browse schema. No live query has run.':'No databases configured in this environment.';$('db-objects').replaceChildren();dbNext=null;$('db-more').hidden=true;}
+    const env=$('db-env').value,epoch=dbReads.advance(),ch=isClickHouse();
+    queryChanged();clearObjects();$('db-name').replaceChildren();$('db-name').disabled=true;
+    $('db-status').textContent='Loading configured databases…';
+    $('db-browse').textContent=ch?'Browse live schema':'Browse schema';
+    document.querySelector('[for=db-search]').textContent=ch?'Find tables':'Find tables or functions';
+    document.querySelector('[for=db-params]').textContent=ch?'Named parameters (JSON object for {name:Type})':'Bound parameters (JSON array)';
+    try{
+      const r=await tool('api_client_catalog',{env,resources_only:true});
+      if(!dbReads.current(epoch))return;
+      const names=(ch?r.resources.clickhouse:r.resources.databases)||[];
+      $('db-name').replaceChildren(...names.map(n=>new Option(n,n)));
+      $('db-status').textContent=names.length?(ch?'Browse reads live ClickHouse metadata. Run query executes the SQL below.':'Choose Browse schema. No live query has run.'):'No databases configured in this environment.';
+    }catch(e){if(dbReads.current(epoch))$('db-status').textContent=e.message;}
     finally{if(dbReads.current(epoch))$('db-name').disabled=false;}
   }
   $('inspect-database').onclick=()=>{$('db-inspector').open=true;$('db-env').focus();};
-  $('db-env').onchange=()=>databaseNames().catch(e=>notice(e.message,true));
-  $('db-name').onchange=()=>{dbReads.advance();$('db-objects').replaceChildren();$('db-more').hidden=true;$('db-status').textContent='Database changed. Browse schema to inspect it.';};
-  $('db-search').oninput=()=>{dbReads.advance();dbNext=null;$('db-more').hidden=true;$('db-status').textContent='Search changed. Browse schema to update the list.';};
+  $('db-env').onchange=databaseNames;
+  $('db-engine').onchange=()=>{
+    drafts.set(isClickHouse()?'pg_query':'clickhouse_query',{sql:$('db-sql').value,params:$('db-params').value});
+    const draft=drafts.get(queryTool()),preset=W.create(queryTool()).args;
+    $('db-sql').value=draft?.sql??preset.sql;
+    $('db-params').value=draft?.params??JSON.stringify(preset.params);
+    databaseNames();
+  };
+  $('db-name').onchange=()=>{dbReads.advance();queryChanged();clearObjects();$('db-status').textContent='Database changed. Browse schema to inspect it.';};
+  $('db-search').oninput=()=>{if($('db-name').disabled)return;dbReads.advance();clearObjects();$('db-status').textContent='Search changed. Browse schema to update the list.';};
+  function selectedDb(){
+    if(!$('db-name').value)throw Error('Choose a configured database first.');
+    return {env:$('db-env').value,db:$('db-name').value};
+  }
   async function browseDatabase(more=false){
-    const epoch=dbReads.advance(),env=$('db-env').value,db=$('db-name').value;$('db-status').textContent='Reading cached schema…';
-    try{const r=await tool('api_database_inspect',{env,db,q:$('db-search').value,offset:more?dbNext:0});if(!dbReads.current(epoch))return;
+    const target=selectedDb(),epoch=dbReads.advance(),ch=isClickHouse();
+    $('db-status').textContent=ch?'Reading live schema…':'Reading cached schema…';
+    try{const r=await tool(ch?'clickhouse_schema':'api_database_inspect',{...target,q:$('db-search').value,offset:more?dbNext:0});if(!dbReads.current(epoch))return;
       const root=$('db-objects');if(!more)root.replaceChildren();
       for(const o of r.objects){const d=node('details'),summary=node('summary',o.name+' · '+o.kind);d.append(summary);
         if(o.columns){const table=node('table'),head=node('tr');head.append(node('th','Column'),node('th','Type'));table.append(head);for(const c of o.columns){const tr=node('tr');tr.append(node('td',c.name),node('td',c.type||c.data_type||''));table.append(tr);}d.append(table);}else d.append(node('pre',JSON.stringify({arguments:o.arguments,body:o.body},null,2)));
-        if(o.sql){const b=node('button','Use SELECT query');b.onclick=()=>{$('db-sql').value=o.sql;$('db-params').value='[]';$('db-result').hidden=true;};d.append(b);}root.append(d);}
-      dbNext=r.nextOffset;$('db-more').hidden=dbNext===null;$('db-status').textContent=r.gap||`${root.children.length} cached objects${dbNext!==null?' · more available':''}. SELECT drafts never execute automatically.`;
+        if(o.columnsTruncated)d.append(node('p','Showing 100 columns. Use DESCRIBE for the full list.'));
+        if(o.sql){const b=node('button','Use SELECT query');b.onclick=()=>{$('db-sql').value=o.sql;$('db-params').value=ch?'{}':'[]';queryChanged();};d.append(b);}root.append(d);}
+      dbNext=r.nextOffset;$('db-more').hidden=dbNext===null;$('db-status').textContent=r.gap||`${root.children.length} ${ch?'live':'cached'} objects${dbNext!==null?' · more available':''}. SELECT drafts never execute automatically.`;
     }catch(e){if(dbReads.current(epoch))$('db-status').textContent='Inspection failed: '+e.message;throw e;}
   }
   action($('db-browse'),()=>browseDatabase());action($('db-more'),()=>browseDatabase(true));
-  const dbArgs=()=>({env:$('db-env').value,db:$('db-name').value,sql:$('db-sql').value,params:W.value($('db-params').value,'array')});
-  action($('db-run'),async()=>{const args=dbArgs();idleResult('workflow');$('response-content').hidden=$('response-empty').hidden=true;$('request-failure').hidden=true;$('db-query-result').hidden=false;$('result-title').textContent='Query results';$('db-target').textContent=args.env+' / '+args.db;$('db-view').hidden=true;$('db-output').textContent='Running read-only query…';$('db-result').hidden=false;$('db-result').textContent=args.env+' / '+args.db+' · Query running. Results appear in the right pane.';try{const r=await tool('pg_query',args);$('db-output').textContent=JSON.stringify(r,null,2);$('db-result').textContent=args.env+' / '+args.db+' · Query complete. Results in the right pane.';$('response-meta').textContent='Query complete';if(r.view){$('db-view').href=r.view;$('db-view').hidden=false;}notice('Query complete. Add it to a workflow to reproduce it.');}catch(e){$('db-output').textContent='Query failed: '+e.message;$('db-result').textContent='Query failed · '+args.env+' / '+args.db;$('response-meta').textContent='Query failed';throw e;}});
-  action($('db-add'),async()=>{if(sending.value)throw Error('Wait for the active request or run.');const step={tool:'pg_query',args:dbArgs(),as:'queryResult'};if(!$('workflow-editor').hidden){wfPending();delete step.as;wf.steps.push(step);wfIndex=wf.steps.length-1;wfChange();renderWorkflowStep();}else{if(!canReplace())return;await openWorkflow({description:'Inspect database state',steps:[step]});changed();}notice('Query added. Save the workflow to keep this reproducible step.');});
+  const dbArgs=()=>({...selectedDb(),sql:$('db-sql').value,params:W.value($('db-params').value,isClickHouse()?'object':'array')});
+  action($('db-run'),async()=>{
+    const args=dbArgs(),epoch=dbRuns.advance(),name=queryTool();
+    idleResult('workflow');$('response-empty').hidden=true;$('db-query-result').hidden=false;
+    $('result-title').textContent='Query results';$('db-target').textContent=args.env+' / '+args.db;
+    $('db-view').hidden=$('db-chart').hidden=true;$('db-output').hidden=false;$('db-output').textContent='Running read-only query…';
+    $('db-result').hidden=false;$('db-result').textContent=args.env+' / '+args.db+' · Query running. Results appear in the right pane.';
+    try{
+      const r=await tool(name,args);
+      if(!dbRuns.current(epoch)||$('db-query-result').hidden)return;
+      $('db-output').textContent=JSON.stringify(r,null,2);
+      $('db-result').textContent=args.env+' / '+args.db+' · Query complete. Results in the right pane.';
+      $('response-meta').textContent='Query complete';
+      const path=r.view&&new URL(r.view,location.href).pathname;
+      if(/^\/view\/[a-z0-9]+$/.test(path)){
+        $('db-view').href=path;$('db-view').hidden=false;
+        if(name==='clickhouse_query'){
+          $('db-chart').src=path+'?embed=1&open=1';$('db-chart').hidden=false;$('db-output').hidden=true;
+        }
+      }
+      notice('Query complete. Add it to a workflow to reproduce it.');
+    }catch(e){
+      if(!dbRuns.current(epoch)||$('db-query-result').hidden)return;
+      $('db-output').textContent='Query failed: '+e.message;$('db-result').textContent='Query failed · '+args.env+' / '+args.db;
+      $('response-meta').textContent='Query failed';throw e;
+    }
+  });
+  action($('db-add'),async()=>{if(sending.value)throw Error('Wait for the active request or run.');const step={tool:queryTool(),args:dbArgs(),as:'queryResult'};if(!$('workflow-editor').hidden){wfPending();delete step.as;wf.steps.push(step);wfIndex=wf.steps.length-1;wfChange();renderWorkflowStep();}else{if(!canReplace())return;await openWorkflow({description:'Inspect database state',steps:[step]});changed();}notice('Query added. Save the workflow to keep this reproducible step.');});
   async function initialize() {
     await services(navigation.advance());
-    $('db-env').replaceChildren(...[...$('apiEnvironment').options].map(o=>new Option(o.text,o.value)));$('db-env').value=state.env;databaseNames().catch(e=>notice(e.message,true));
+    $('db-env').replaceChildren(...[...$('apiEnvironment').options].map(o=>new Option(o.text,o.value)));$('db-env').value=state.env;$('db-engine').disabled=false;databaseNames();
     if(query.has('shared')){await openShared(query.get('shared'),query.get('revision'));$('source-collections').click();}
     else if(query.has('workflow')){await openWorkflow(await tool('script_get',{id:query.get('workflow')}));if(query.has('run')||query.has('job')){wfRun=query.get('run');wfJob=query.get('job');wfLife.to('running');wfLock(true);observeWorkflow();}}
     else if (query.has('exchange')) await openExchange(query.get('exchange'), true);

@@ -86,6 +86,9 @@
           "title": "Query rows, documents or messages",
           "tools": [
             "pg_query",
+            "clickhouse_query",
+            "clickhouse_schema",
+            "clickhouse_databases",
             "es_search",
             "kafka_last",
             "kafka_topic"

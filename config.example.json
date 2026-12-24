@@ -6,6 +6,9 @@
         "billing": "${DEV_BILLING_DB_URL}"
       },
       "defaultDb": "orders",
+      "clickhouse": {
+        "analytics": { "url": "${DEV_CLICKHOUSE_URL}", "user": "${DEV_CLICKHOUSE_USER}", "password": "${DEV_CLICKHOUSE_PASSWORD}" }
+      },
       "elasticsearch": { "hosts": ["http://es-dev:9200"], "user": "${DEV_ES_USER}", "password": "${DEV_ES_PASSWORD}" },
       "kafkaUi": "http://kafka-ui-dev:8080",
       "schemaRegistry": "http://schema-registry-dev:8081",
@@ -113,7 +116,7 @@
   "api": { "authProfiles": {} },
   "scripts": { "js": true, "jsTimeoutMs": 5000 },
 
-  "timeouts": { "pgQueryMs": 60000, "pgIndexMs": 120000, "catalogSyncWaitMs": 50000 },
+  "timeouts": { "pgQueryMs": 60000, "clickhouseQueryMs": 60000, "pgIndexMs": 120000, "catalogSyncWaitMs": 50000 },
 
   "pg": { "dictionaries": "^d_", "dictionaryRows": 10000 },
   "push": { "enabled": false, "protect": [], "author": "" },
