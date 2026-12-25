@@ -278,7 +278,7 @@ Use `nextStart` as `start`, Cloud search’s `nextCursor` as `cursor`, or `nextO
 | `DT_TRUST_NETWORK` | `1` in compose | Trust every client that can reach the port. Compose binds it to `DT_BIND` (127.0.0.1) |
 | `DT_PUBLIC_URL` | `server.publicUrl` | Base URL of result links and embeds, as the user's browser sees it |
 | `DT_TOOLS` | `tools.enable`/`disable` | Override as a list, e.g. `all,-confluence,-browser` |
-| `DT_RATE_PER_SEC` | `server.ratePerSec` = 1 | Live requests per second per system and env; `0` turns it off |
+| `DT_RATE_PER_SEC` | `server.ratePerSec` = 4 | Live requests start 250 ms apart per system and environment by default. Set `0` to disable pacing. |
 | `DT_CLICKHOUSE_QUERY_TIMEOUT_MS` | `timeouts.clickhouseQueryMs` = 60000 | ClickHouse query and schema requests |
 | `DT_PG_QUERY_TIMEOUT_MS` | `timeouts.pgQueryMs` = 60000 | Per statement for `pg_query` and SQL tools |
 | `DT_PG_INDEX_TIMEOUT_MS` | `timeouts.pgIndexMs` = 120000 | Per catalog query when indexing a database (big databases need minutes) |
@@ -1040,8 +1040,12 @@ dt runs it once at start and prints the problems to the log.
 **Sizes:**
 - the log rotates at `log.maxMb` (50) MB and keeps `log.files` (3) files;
 - the call history keeps 5,000 calls and at most `log.maxMb` (50) MB;
-- stored results: the newest 500, at most `results.maxMb` (500) MB;
+- each principal and chat keeps up to 500 unpinned results, newest first, with a combined limit of `results.maxMb` (500 MiB by default). Named views and pinned task results are exempt.
 - clean workspaces unused for `tests.workspaceDays` (7) days may be removed; edits, untracked files, local commits, context links, active builds and unknown Git state protect them. Set `tests.workspaceDays: 0` to disable automatic workspace cleanup.
+
+**Removing old results.** In **Admin → Runtime → Result storage**, check the selected principal and chat, choose 1, 7, 30 or 90 days and select **Preview cleanup**. An administrator can confirm the count and size before deleting. Age uses the file's last modification time. Removed links stop working. This leaves pinned results, task memory, workspaces and other chats intact. A changed selection requires a new preview.
+
+The panel shows free space on the filesystem holding `cache/results`. Below 10 GB, dt adds a low-space note to the call trace when saving a result, at most once per minute per process. `dt doctor` checks this filesystem separately from workspaces and reports a failure below 2 GB. A warning alone never triggers deletion.
 
 **Workspaces and builds:**
 - `workspace_open` first reuses the matching repo/ref in the authenticated task, preserving edits and prepared builds across reconnects and process restarts. Reuse does not pull, reset or contact Bitbucket. `fresh=true` creates a separate checkout; existing work stays intact. A new checkout can copy an already-fetched commit locally.
@@ -1052,6 +1056,14 @@ dt runs it once at start and prints the problems to the log.
 - Measured research prototypes cover [Java 21/Lombok incremental builds](docs/gradle-workspace-performance.md) and [multiple Testcontainers dependencies versus owned warm leases](docs/testcontainers-workspace-performance.md). Both accept explicit toolchain and resource overrides. Use the [test-adapter guide and compact model profile](docs/test-lease-adapters.md) to wire existing tests correctly. These experiments do not change the production runner's build strategy.
 
 ## Troubleshooting
+
+**Docker Desktop reports an unexpected WSL error mentioning `getty`, `console=hvc0` and `/etc/securetty`.** The [LinuxKit startup script](https://github.com/linuxkit/linuxkit/blob/master/pkg/getty/usr/bin/rungetty.sh#L47-L53) prints this warning and continues starting the login prompt. The guest’s [root login policy](https://man7.org/linux/man-pages/man5/securetty.5.html) excludes that virtual console. Leave `securetty` alone. The warning alone cannot explain why WSL stopped or establish resource pressure.
+
+1. Match the failure time to [Docker Desktop's VM log](https://docs.docker.com/engine/daemon/logs/) at `%LOCALAPPDATA%\Docker\log\vm\init.log` and the full `wsl-bootstrap` error. Look for `Out of memory`, `Killed process`, `no space left on device`, I/O errors or failed mounts. If startup fails before logging, [gather Docker diagnostics](https://docs.docker.com/desktop/troubleshoot-and-support/troubleshoot/).
+2. Check the Windows drive holding Docker data and the dt home folder. In PowerShell, `Get-PSDrive -PSProvider FileSystem` shows host space. `wsl -l -v` lists distributions and `wsl -d <distro> -- df -h /` checks a running distribution's [virtual disk](https://learn.microsoft.com/windows/wsl/disk-space). The guest may report more free space than the host has.
+3. If failures coincide with builds or code analysis, watch `docker stats` during that work. [Memory exhaustion](https://docs.docker.com/engine/daemon/troubleshoot/) can stop containers or the daemon. The default Joern scheduler allows 24 GiB of reservations across one parse (12 GiB) and two queries (6 GiB each). Actual usage varies. To isolate it, wait for active jobs to finish, stop an existing worker with `./run.sh stop semantic`, then use `./run.sh --no-semantic up -d` for a comparison.
+
+**Live calls still start a second apart.** Older copies of `config.json` can set `server.ratePerSec` to `1`. Change that value to `4` or set `DT_RATE_PER_SEC=4` in the Compose `.env` and run `./run.sh up -d`. Per-target `server.networkBudgets` overrides still take priority. Faster pacing can increase downstream load. The concurrency and queue limits still apply.
 
 **Docker Desktop on Windows (or macOS): Gradle hangs, `could not write cache value … daemon … registry.bin`, builds slow.** The config folder is a bind mount of a Windows (or macOS) folder. Those mounts (`9p`, `drvfs`, `fakeowner`, SMB) have no reliable file locks or memory-mapped files, and Gradle's daemon registry, its caches and each project's `.gradle` folder need both. In compose these live on Docker volumes, which are real Linux filesystems inside Docker's VM and much faster too:
 - workspaces: `DT_WORK_DIR=/var/dt-work`;

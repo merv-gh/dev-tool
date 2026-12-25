@@ -94,7 +94,36 @@ async function runtimeLoadTrace(id) {
   } catch (error) { if (scope === runtimeScopeVersion.value && id === runtimeSelected) $('rtTrace').innerHTML = '<div class="rt-error">' + rtEsc(error.message) + '</div>'; }
 }
 function rtSystemFacts(value, names) { return rtFacts(names.map(([label, key]) => [label, value?.[key]])); }
+async function runtimeCleanupResults() {
+  const button = $('rtResultsPreview'), age = $('rtResultsDays'), report = $('rtResultsReport');
+  const scope = runtimeScopeVersion.value, days = Number(age.value);
+  const endpoint = '/api/admin/runtime/results/cleanup';
+  button.disabled = age.disabled = true;
+  report.textContent = 'Checking saved results…';
+  try {
+    const preview = await api(endpoint, { days });
+    if (scope !== runtimeScopeVersion.value) return;
+    if (!preview.count) { report.textContent = 'No eligible results.'; return; }
+    const size = bytes => bytes < 1024 ? bytes + ' B' : bytes < 1048576 ? (bytes / 1024).toFixed(1) + ' KiB' : (bytes / 1048576).toFixed(1) + ' MiB';
+    const summary = preview.count + (preview.count === 1 ? ' result' : ' results') + ' (' + size(preview.bytes) + ')';
+    const owner = runtimeState.identity;
+    if (!confirm('Permanently remove ' + summary + ' older than ' + age.selectedOptions[0].textContent + ' from ' + owner.principalId + ' / ' + owner.storyId + '? Links to these results will stop working.')) {
+      report.textContent = summary + ' eligible. Nothing removed.';
+      return;
+    }
+    const result = await api(endpoint, { days, confirm: preview.revision });
+    if (scope !== runtimeScopeVersion.value) return;
+    report.textContent = 'Removed ' + result.removed + ' (' + size(result.removedBytes) + ').' + (result.skipped ? ' Skipped ' + result.skipped + ' busy or unavailable results.' : '');
+    await loadRuntime();
+  } catch (error) {
+    if (scope === runtimeScopeVersion.value) report.textContent = error.message;
+  } finally { button.disabled = age.disabled = false; }
+}
 function runtimeRenderSystem() {
+  const disk = runtimeState.resultStorage;
+  $('rtResults').hidden = runtimeState.identity?.role !== 'admin';
+  $('rtResultsFree').textContent = disk ? (disk.low ? 'Low space · ' : '') + (disk.freeBytes / 1e9).toFixed(1) + ' GB free' : 'Free space unavailable';
+  $('rtResultsFree').className = disk?.low ? 'err-text' : 'muted';
   const { storage = {}, scheduler = {}, runtimes = {}, config = {} } = runtimeState;
   const queues = Object.entries(scheduler).filter(([, value]) => value && typeof value === 'object').map(([resource, value]) => ({ resource, running: value.running, queued: value.queued, limit: value.concurrency, queueLimit: value.maxQueued, stories: value.scopes }));
   const engines = Array.isArray(runtimes) ? runtimes.map(engine => ({ engine: engine.engine, status: engine.status, tools: engine.tools, files: engine.files, network: engine.network, memoryMb: engine.memoryMb })) : [];
@@ -250,6 +279,7 @@ async function runtimeChangeScope(event) {
   if(typeof clearCapabilities==='function')clearCapabilities();
   if(typeof clearServiceEnvironments==='function')clearServiceEnvironments();
   if (runtimeState) runtimeState = { ...runtimeState, executions: [], jobs: [] };
+  $('rtResultsReport').textContent = '';
   $('rtExecutions').replaceChildren(); $('rtMetadataList').replaceChildren();
   $('rtExecution').innerHTML = '<div class="empty">Select an execution in this chat / task.</div>'; $('rtMetadataEditor').innerHTML = '<div class="empty">Select a record in this chat / task.</div>';
   $('rtCodeOutput').replaceChildren(); runtimeCodeSchema(true); runtimeMessage('Reading selected scope…');
@@ -281,6 +311,8 @@ function runtimeViewMessage(event) {
   frame.style.height = Math.max(72, Math.min(1100, Math.ceil(event.data.height))) + 'px';
 }
 function runtimeInit() {
+  $('rtResultsPreview').onclick = runtimeCleanupResults;
+  $('rtResultsDays').onchange = () => { $('rtResultsReport').textContent = ''; };
   $('rtScopeForm').onsubmit = runtimeChangeScope; $('rtRefresh').onclick = () => loadRuntime();
   $('rtSearch').oninput = runtimeRenderExecutions; $('rtState').onchange = runtimeRenderExecutions;
   $('rtLive').onchange = () => { clearTimeout(runtimeTimer); if ($('rtLive').checked) loadRuntime(); };

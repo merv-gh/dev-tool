@@ -1182,7 +1182,7 @@ var require_config = __commonJS({
         apiKey: e.DT_API_KEY || c.apiKey || null,
         trustNetwork: e.DT_TRUST_NETWORK !== void 0 ? e.DT_TRUST_NETWORK === "1" : !!c.trustNetwork,
         accessTokens: accessTokens(c.accessTokens),
-        ratePerSec: Number(e.DT_RATE_PER_SEC !== void 0 && e.DT_RATE_PER_SEC !== "" ? e.DT_RATE_PER_SEC : c.ratePerSec ?? 1)
+        ratePerSec: Number(e.DT_RATE_PER_SEC !== void 0 && e.DT_RATE_PER_SEC !== "" ? e.DT_RATE_PER_SEC : c.ratePerSec ?? 4)
       };
     }
     function endpoint(name, kind) {
@@ -18330,7 +18330,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "cdc2dc1fee30827fca03e573f9dc0a5eaa90352c2ef516c8ca0b5664877e0df9",
+      sourceDigest: "54a920f79a7ed7be969dfaea580d51d1f0b46c20755deb69eede6ce22599e1a9",
       machines: [
         {
           id: "IO.atomic-file",
@@ -23969,16 +23969,16 @@ var require_limit = __commonJS({
     var next = /* @__PURE__ */ new Map();
     var { create } = require_state_machine2();
     var admission = require_lifecycles().admission;
-    async function take(key, { signal = require_execution().signal() } = {}) {
+    async function take(key, { signal = require_execution().signal() } = {}, limits = budget(key)) {
       const E = require_execution();
       E.check();
       if (signal?.aborted) throw E.abortError(signal.reason);
-      const RATE = budget(key).ratePerSec;
+      const RATE = limits.ratePerSec;
       if (!RATE || !key) return 0;
       const gap = 1e3 / RATE, now = Date.now(), at = Math.max(now, next.get(key) || 0), wait = at - now;
-      if (wait > budget(key).maxWaitMs) throw Object.assign(new Error("rate limit: live target is busy; retry later or batch the question"), { code: "DT_RATE_LIMIT", statusCode: 429, retryAfter: Math.ceil(wait / 1e3) });
-      if (next.size > 4096) {
-        for (const [k, t] of next) if (t < now) next.delete(k);
+      if (wait > limits.maxWaitMs) throw Object.assign(new Error("rate limit: live target is busy; retry later or batch the question"), { code: "DT_RATE_LIMIT", statusCode: 429, retryAfter: Math.ceil(wait / 1e3) });
+      if (next.size >= 4096) {
+        for (const [k, t] of next) if (t <= now) next.delete(k);
       }
       if (next.size >= 4096 && !next.has(key)) throw Object.assign(Error("Target admission capacity reached"), { code: "DT_QUEUE_FULL", statusCode: 429, retryAfter: 30 });
       next.set(key, at + gap);
@@ -24099,9 +24099,10 @@ var require_limit = __commonJS({
       return E.track(schedulers.get(resource).run(bound, options));
     }
     var networkSchedulers = /* @__PURE__ */ new Map();
-    function budget(key) {
-      const map = require_config().getServer().networkBudgets || {}, v = map[key] || map[key.split(":")[0] + ":*"] || {};
-      return { ratePerSec: v.ratePerSec ?? rate(), concurrency: v.concurrency || 4, maxQueued: v.maxQueued || 100, maxWaitMs: v.maxWaitMs ?? MAX_WAIT };
+    function budget(key = "") {
+      const { networkBudgets: map, ratePerSec } = require_config().getServer();
+      const v = map[key] || map[key.split(":")[0] + ":*"] || {};
+      return { ratePerSec: v.ratePerSec ?? ratePerSec, concurrency: v.concurrency || 4, maxQueued: v.maxQueued || 100, maxWaitMs: v.maxWaitMs ?? MAX_WAIT };
     }
     async function network(key, fn, { signal = require_execution().signal() } = {}) {
       const b = budget(key), E = require_execution();
@@ -24119,7 +24120,7 @@ var require_limit = __commonJS({
       const timeout = AbortSignal.timeout(b.maxWaitMs), admission2 = signal ? AbortSignal.any([signal, timeout]) : timeout, t = Date.now();
       try {
         return await E.track(scheduler.run(async () => {
-          await take(key, { signal: admission2 });
+          await take(key, { signal: admission2 }, b);
           if (timeout.aborted) throw Error("Admission deadline exceeded");
           began = true;
           require_operational_metrics().record("admission", Date.now() - t);
@@ -24538,6 +24539,344 @@ var require_catalog_store = __commonJS({
   }
 });
 
+// lib/utf8.js
+var require_utf8 = __commonJS({
+  "lib/utf8.js"(exports2, module2) {
+    var locale = process.platform === "linux" ? "C.UTF-8" : "en_US.UTF-8";
+    function environment(input = process.env) {
+      const options = String(input.JAVA_TOOL_OPTIONS || "").replace(/(^|\s)(?:"-Dfile\.encoding=[^"]*"|'-Dfile\.encoding=[^']*'|-Dfile\.encoding=\S+)/g, "$1").trim();
+      return {
+        ...input,
+        LANG: locale,
+        LC_ALL: locale,
+        LC_CTYPE: locale,
+        JAVA_TOOL_OPTIONS: [options, "-Dfile.encoding=UTF-8"].filter(Boolean).join(" ")
+      };
+    }
+    function streams(...readable) {
+      for (const stream of readable) stream?.setEncoding("utf8");
+    }
+    module2.exports = { environment, streams };
+  }
+});
+
+// lib/process-tree.js
+var require_process_tree = __commonJS({
+  "lib/process-tree.js"(exports2, module2) {
+    var { spawn } = require("child_process");
+    function spawnTree(cmd, args, options = {}) {
+      const p = spawn(cmd, args, { ...options, env: require_utf8().environment(options.env), detached: process.platform !== "win32" });
+      const directKill = p.kill.bind(p);
+      p.kill = (signal = "SIGTERM") => {
+        if (!p.pid) return false;
+        if (process.platform === "win32") {
+          require("child_process").spawn("taskkill", ["/pid", String(p.pid), "/T", ...signal === "SIGKILL" ? ["/F"] : []], { stdio: "ignore" });
+          return true;
+        }
+        try {
+          process.kill(-p.pid, signal);
+          return true;
+        } catch (e) {
+          if (e.code === "ESRCH") return false;
+          return directKill(signal);
+        }
+      };
+      return p;
+    }
+    function stop(p, graceMs = 1e3) {
+      const lifecycle = require_state_machine2().create(require_lifecycles().process);
+      lifecycle.to("terminating");
+      try {
+        p.kill("SIGTERM");
+      } catch {
+      }
+      return new Promise((resolve2) => {
+        let poll;
+        const done = () => {
+          lifecycle.to("exited");
+          clearTimeout(timer);
+          clearInterval(poll);
+          resolve2();
+        };
+        const timer = setTimeout(() => {
+          lifecycle.to("killing");
+          try {
+            p.kill("SIGKILL");
+          } catch {
+          }
+          done();
+        }, graceMs);
+        timer.unref();
+        if (p.pid && process.platform !== "win32") {
+          poll = setInterval(() => {
+            try {
+              process.kill(-p.pid, 0);
+            } catch (e) {
+              if (e.code === "ESRCH") done();
+            }
+          }, 20);
+          poll.unref();
+        }
+      });
+    }
+    module2.exports = { spawnTree, stop };
+  }
+});
+
+// lib/trace.js
+var require_trace4 = __commonJS({
+  "lib/trace.js"(exports2, module2) {
+    var fs3 = require("fs");
+    var path3 = require("path");
+    var { AsyncLocalStorage } = require("async_hooks");
+    var { bind } = require_state_machine2();
+    var spanLifecycle = require_lifecycles().span;
+    var als = new AsyncLocalStorage();
+    var running = /* @__PURE__ */ new Map();
+    var callSecrets = /* @__PURE__ */ new WeakMap();
+    var scope = () => als.getStore();
+    var context2 = () => scope()?.call || null;
+    var visible = (c) => require_access().visible(c.owner);
+    var seq = 0;
+    var level = () => process.env.DT_LOG || "steps";
+    var secs = (ms) => ms >= 1e3 ? `${(ms / 1e3).toFixed(1)}s` : `${ms}ms`;
+    var clock = () => (/* @__PURE__ */ new Date()).toISOString().slice(11, 19);
+    function limits() {
+      let c = {};
+      try {
+        c = require_config().load().raw.log || {};
+      } catch {
+      }
+      return { maxBytes: Math.max(1, Number(process.env.DT_LOG_MAX_MB || c.maxMb || 50)) * 1048576, files: Math.max(1, Number(c.files || 3)) };
+    }
+    var logFile = () => path3.join(require_util2().CACHE, "logs", "dt.log");
+    var written = 0;
+    function append(file, line, { maxBytes, files }) {
+      fs3.mkdirSync(path3.dirname(file), { recursive: true });
+      fs3.appendFileSync(file, line + "\n");
+      written += line.length;
+      if (written < 1048576) return;
+      written = 0;
+      if (fs3.statSync(file).size < maxBytes) return;
+      for (let i = files - 1; i >= 1; i--) {
+        const a = `${file}.${i}`, b = `${file}.${i + 1}`;
+        if (fs3.existsSync(a)) {
+          if (i + 1 > files - 1) fs3.rmSync(a, { force: true });
+          else fs3.renameSync(a, b);
+        }
+      }
+      if (files > 1) fs3.renameSync(file, `${file}.1`);
+      else fs3.rmSync(file, { force: true });
+    }
+    function jsonStderr() {
+      try {
+        return (process.env.DT_LOG_FORMAT || require_config().load().raw.log?.format) === "json";
+      } catch {
+        return process.env.DT_LOG_FORMAT === "json";
+      }
+    }
+    function write(event, c = context2()) {
+      const trace2 = require_telemetry().carrier();
+      if (trace2?.traceparent) {
+        const [, traceId, spanId] = trace2.traceparent.split("-");
+        event = { ...event, traceId, otelSpanId: spanId };
+      }
+      try {
+        const line = JSON.stringify(require_redact().clean({ at: (/* @__PURE__ */ new Date()).toISOString(), owner: c?.owner || require_access().owner(), ...event }, { known: callSecrets.get(c) || [] }));
+        append(logFile(), line, limits());
+        if (event.kind !== "tool-server" && jsonStderr() && level() !== "quiet") process.stderr.write(line + "\n");
+      } catch {
+      }
+    }
+    function say(text, c = context2()) {
+      if (level() !== "quiet" && !jsonStderr()) process.stderr.write(`${clock()} dt ${require_redact().clean(text, { known: callSecrets.get(c) || [] })}
+`);
+    }
+    var short = (args) => {
+      const s = JSON.stringify(require_redact().clean(args || {}));
+      return s.length > 160 ? `${s.slice(0, 160)}\u2026}` : s;
+    };
+    async function call(tool, args, { source, session, kind = "call", redactions = [] } = {}, fn) {
+      const parent = context2();
+      const c = { owner: require_access().owner(), parentId: parent?.id || null, parentSpanId: scope()?.span || null, executionId: require_execution().current()?.id || null, activeSpans: /* @__PURE__ */ new Map(), spanSeq: 0, id: `${(++seq).toString(36)}${require("crypto").randomBytes(5).toString("hex")}`, kind, tool, source: source || "api", session: session || null, args: require_redact().clean(args), startedAt: Date.now(), steps: [], current: null, depth: 0, notes: [] };
+      bind(c, spanLifecycle);
+      callSecrets.set(c, [...callSecrets.get(parent) || [], ...redactions, ...require_redact().values(args)]);
+      const execution = require_execution().current();
+      if (execution) execution.redactions.push(...callSecrets.get(c));
+      running.set(c.id, c);
+      say(`${kind} ${tool}#${c.id} start ${short(args)} (${c.source})`);
+      write({ event: "start", kind, id: c.id, tool, source: c.source, session: c.session, owner: c.owner, parentId: c.parentId, parentSpanId: c.parentSpanId, executionId: c.executionId, args });
+      try {
+        const r = await require_telemetry().run("tool." + tool, { "dt.kind": kind, "dt.tool.name": tool, "dt.call.id": c.id, "dt.execution.id": c.executionId }, () => als.run({ call: c, span: null, depth: 0 }, fn));
+        finish(c, { ok: true });
+        return r;
+      } catch (e) {
+        finish(c, { ok: false, error: e.message, cancelled: e.code === "DT_CANCELLED" || e.name === "AbortError" });
+        throw e;
+      } finally {
+        running.delete(c.id);
+      }
+    }
+    function finish(c, { ok, error, cancelled }) {
+      require_operational_metrics().record(c.kind, Date.now() - c.startedAt, cancelled ? "cancelled" : ok ? "succeeded" : "failed");
+      c.state = ok ? "succeeded" : "failed";
+      c.ms = Date.now() - c.startedAt;
+      const slow = c.steps.filter((s) => s.depth === 0).map((s) => `${s.name} ${secs(s.ms)}${s.ok ? "" : " FAILED"}`).join(" \xB7 ");
+      const failedStep = c.steps.filter((s) => !s.ok).pop();
+      if (ok) say(`${c.kind} ${c.tool}#${c.id} ok ${secs(c.ms)}${slow ? `  ${slow}` : ""}`, c);
+      else say(`${c.kind} ${c.tool}#${c.id} FAILED ${secs(c.ms)}${failedStep ? ` in ${failedStep.name}` : ""}: ${String(error).split("\n")[0].slice(0, 300)}`, c);
+      write({ event: ok ? "ok" : "failed", kind: c.kind, id: c.id, parentId: c.parentId, executionId: c.executionId, owner: c.owner, tool: c.tool, ms: c.ms, steps: c.steps, notes: c.notes, ...error ? { error: String(error).slice(0, 4e3) } : {} }, c);
+    }
+    async function step(name, fn, detail) {
+      const parent = scope(), c = parent?.call;
+      if (!c) return fn();
+      const t0 = Date.now(), depth = parent.depth, id = `${c.id}:${require("crypto").randomBytes(6).toString("hex")}`, parentId = parent.span;
+      const span = bind({ id, parentId, name, depth, startedAt: t0 }, spanLifecycle);
+      c.activeSpans.set(id, span);
+      c.current = name;
+      try {
+        const r = await require_telemetry().run(require_telemetry().stepName(name), { "dt.kind": "step", "dt.execution.id": c.executionId }, () => als.run({ call: c, span: id, depth: depth + 1 }, fn));
+        done(true);
+        return r;
+      } catch (e) {
+        done(false, e);
+        throw e;
+      }
+      function done(ok, e) {
+        span.state = ok ? "succeeded" : "failed";
+        c.activeSpans.delete(id);
+        c.current = [...c.activeSpans.values()].at(-1)?.name || null;
+        const s = { id, parentId, name, startedAt: new Date(t0).toISOString(), ms: Date.now() - t0, ok, depth, ...detail ? { detail: String(detail).slice(0, 200) } : {}, ...e ? { error: String(e.message).split("\n")[0].slice(0, 300) } : {} };
+        if (c.steps.length < 200) c.steps.push(s);
+        if (level() === "steps" && (!ok || s.ms >= 1e3)) say(`  ${c.tool}#${c.id} ${"\xB7 ".repeat(depth)}${name} ${ok ? secs(s.ms) : `FAILED after ${secs(s.ms)}: ${s.error}`}`);
+        write({ event: "step", id: c.id, owner: c.owner, executionId: c.executionId, tool: c.tool, ...s, spanId: id, id: c.id }, c);
+      }
+    }
+    function child(proc) {
+      const c = context2();
+      if (!c || !proc) return proc;
+      (c.children ||= /* @__PURE__ */ new Set()).add(proc);
+      const release = require_execution().resource(() => require_process_tree().stop(proc, 500));
+      proc.once(typeof proc.pid === "number" ? "close" : "exit", () => {
+        release();
+        c.children.delete(proc);
+      });
+      return proc;
+    }
+    function kill(id, why = "cancelled") {
+      const c = running.get(id);
+      if (!c || !visible(c)) return 0;
+      c.cancelled = why;
+      let n = 0;
+      if (c.executionId) {
+        try {
+          n = require_execution().cancel(c.executionId, why).stopped;
+        } catch {
+        }
+      }
+      for (const p of c.children || []) {
+        try {
+          p.kill("SIGTERM");
+          if (!c.executionId) n++;
+          setTimeout(() => {
+            try {
+              p.kill("SIGKILL");
+            } catch {
+            }
+          }, 5e3).unref();
+        } catch {
+        }
+      }
+      say(`${c.kind} ${c.tool}#${c.id} ${why}: ${n} process${n === 1 ? "" : "es"} stopped`);
+      write({ event: "cancel", id, owner: c.owner, executionId: c.executionId, tool: c.tool, why, processes: n });
+      return n;
+    }
+    function note(text) {
+      const c = context2();
+      const t = String(text).slice(0, 300);
+      if (c) {
+        c.notes.push(t);
+        if (level() !== "quiet") say(`  ${c.tool}#${c.id} note: ${t}`);
+        write({ event: "note", id: c.id, owner: c.owner, executionId: c.executionId, tool: c.tool, text: t });
+      } else say(`note: ${t}`);
+    }
+    var current = context2;
+    function list() {
+      return [...running.values()].filter(visible).map((c) => ({ owner: c.owner, parentId: c.parentId, parentSpanId: c.parentSpanId, executionId: c.executionId, spans: [...c.activeSpans.values()], id: c.id, kind: c.kind, tool: c.tool, source: c.source, startedAt: new Date(c.startedAt).toISOString(), runningMs: Date.now() - c.startedAt, step: c.current, steps: c.steps.filter((s) => s.depth === 0).map((s) => `${s.name} ${secs(s.ms)}${s.ok ? "" : " FAILED"}`).join(", ") }));
+    }
+    function tail({ lines = 200, failed = false, tool, q } = {}) {
+      const out2 = [];
+      const words = String(q || "").toLowerCase().split(/\s+/).filter(Boolean);
+      for (const f of [logFile(), `${logFile()}.1`]) {
+        let text = "";
+        try {
+          const fd = fs3.openSync(f, "r");
+          try {
+            const size = fs3.fstatSync(fd).size, start = Math.max(0, size - 8 * 1048576), buffer = Buffer.alloc(Math.min(size, 8 * 1048576));
+            fs3.readSync(fd, buffer, 0, buffer.length, start);
+            text = buffer.toString("utf8");
+            if (start) text = text.slice(text.indexOf("\n") + 1);
+          } finally {
+            fs3.closeSync(fd);
+          }
+        } catch {
+          continue;
+        }
+        const ls = text.split("\n").filter(Boolean).reverse();
+        for (const l of ls) {
+          let e;
+          try {
+            e = JSON.parse(l);
+          } catch {
+            continue;
+          }
+          if (!require_access().visible(e.owner)) continue;
+          if (failed && e.event !== "failed" && !(e.event === "step" && !e.ok)) continue;
+          if (tool && e.tool !== tool) continue;
+          if (words.length && !words.every((w) => l.toLowerCase().includes(w))) continue;
+          out2.push(e);
+          if (out2.length >= lines) break;
+        }
+        if (out2.length >= lines) break;
+      }
+      return out2.reverse();
+    }
+    function carrier() {
+      const c = context2();
+      return c ? { id: c.id, spanId: scope()?.span, depth: scope()?.depth, session: c.session, owner: c.owner } : null;
+    }
+    function runCarrier(carrier2, fn) {
+      if (!carrier2) return fn();
+      const c = { id: carrier2.id, owner: carrier2.owner, session: carrier2.session, executionId: require_execution().current()?.id, steps: [], notes: [], activeSpans: /* @__PURE__ */ new Map(), spanSeq: 0, tool: "worker" };
+      return als.run({ call: c, span: carrier2.spanId || null, depth: carrier2.depth || 0 }, fn);
+    }
+    function exportTrace({ executionId, lines = 1e3 } = {}) {
+      const records = tail({ lines: Math.min(2e3, lines) });
+      if (!executionId) return records;
+      const executions = require_execution().list({ limit: 500 }), ids = /* @__PURE__ */ new Set([executionId]), traceIds = /* @__PURE__ */ new Set();
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const execution of executions) if (ids.has(execution.parentId) && !ids.has(execution.id)) {
+          ids.add(execution.id);
+          changed = true;
+        }
+      }
+      for (const record of records) if (ids.has(record.executionId)) traceIds.add(record.id);
+      changed = true;
+      while (changed) {
+        changed = false;
+        for (const record of records) if (traceIds.has(record.parentId) && !traceIds.has(record.id)) {
+          traceIds.add(record.id);
+          changed = true;
+        }
+      }
+      return records.filter((record) => ids.has(record.executionId) || traceIds.has(record.id));
+    }
+    module2.exports = { write, export: exportTrace, carrier, runCarrier, call, step, note, child, kill, current, list, tail, secs, append, logFile };
+  }
+});
+
 // lib/results.js
 var require_results = __commonJS({
   "lib/results.js"(exports2, module2) {
@@ -24569,22 +24908,139 @@ var require_results = __commonJS({
         lifecycle.to("failed");
         throw error;
       }
+      maintain();
+    }
+    var RETAINED = path3.join(DIR, "_retained");
+    var sizes = /* @__PURE__ */ new Map();
+    function resultSize(file) {
+      if (!sizes.has(file)) {
+        const stat = fs3.lstatSync(path3.join(DIR, file), { throwIfNoEntry: false });
+        if (!stat?.isFile()) return 0;
+        if (sizes.size >= 4096) sizes.delete(sizes.keys().next().value);
+        sizes.set(file, stat.size);
+      }
+      return sizes.get(file);
+    }
+    function names(dir) {
+      try {
+        return fs3.readdirSync(dir);
+      } catch (error) {
+        if (error.code === "ENOENT") return [];
+        throw error;
+      }
+    }
+    function disposable() {
+      const pinned = new Set(names(RETAINED));
+      return names(DIR).filter((file) => file.endsWith(".json") && inScope(file) && !pinned.has(file)).sort();
+    }
+    function withResultLock(file, fn) {
+      const lock = path3.join(DIR, file + ".lock");
+      try {
+        fs3.mkdirSync(lock);
+      } catch (error) {
+        if (error.code === "EEXIST") return false;
+        throw error;
+      }
+      try {
+        return fn();
+      } finally {
+        fs3.rmdirSync(lock);
+      }
+    }
+    function remove(file, expected) {
+      return withResultLock(file, () => {
+        if (fs3.lstatSync(path3.join(RETAINED, file), { throwIfNoEntry: false })) return false;
+        if (expected) {
+          const current = fs3.lstatSync(path3.join(DIR, file), { throwIfNoEntry: false });
+          if (!current?.isFile() || current.mtimeMs !== expected.mtime || current.size !== expected.size) return false;
+        }
+        try {
+          fs3.unlinkSync(path3.join(DIR, file));
+        } catch (error) {
+          if (error.code === "ENOENT") return false;
+          throw error;
+        }
+        sizes.delete(file);
+        return true;
+      });
     }
     function prune() {
-      const files = fs3.readdirSync(DIR).filter((f) => f.endsWith(".json") && inScope(f) && !fs3.existsSync(path3.join(DIR, "_retained", f))).sort();
-      for (const f of files.slice(0, Math.max(0, files.length - KEEP))) fs3.unlinkSync(path3.join(DIR, f));
-      let maxMb = 500;
+      const files = disposable();
+      const maxMb = Number(process.env.DT_RESULTS_MAX_MB || require_config().load().raw.results?.maxMb || 500);
+      if (!Number.isFinite(maxMb) || maxMb < 0) throw Error("Invalid result size limit");
+      let remaining = maxMb * 1048576;
+      for (let i = files.length - 1; i >= 0; i--) {
+        if (files.length - i <= KEEP && remaining >= 0) {
+          remaining -= resultSize(files[i]);
+          if (remaining >= 0) continue;
+        }
+        remove(files[i]);
+      }
+    }
+    function storage() {
       try {
-        maxMb = Number(process.env.DT_RESULTS_MAX_MB || require_config().load().raw.results?.maxMb || 500);
+        const stat = fs3.statfsSync(fs3.existsSync(DIR) ? DIR : CACHE2);
+        const freeBytes = stat.bavail * stat.bsize;
+        return { freeBytes, low: freeBytes < 1e10, critical: freeBytes < 2e9 };
       } catch {
+        return null;
       }
-      const kept = files.slice(Math.max(0, files.length - KEEP)).map((f) => ({ f, size: fs3.statSync(path3.join(DIR, f)).size }));
-      let total = kept.reduce((n, x) => n + x.size, 0);
-      for (const x of kept) {
-        if (total <= maxMb * 1048576) break;
-        fs3.unlinkSync(path3.join(DIR, x.f));
-        total -= x.size;
+    }
+    var nextCheck = 0;
+    function maintain() {
+      if (Date.now() >= nextCheck) {
+        nextCheck = Date.now() + 6e4;
+        const disk = storage();
+        if (disk?.low) require_trace4().note(`Low result storage (${(disk.freeBytes / 1e9).toFixed(1)} GB free). Review old results in Admin \u2192 Runtime \u2192 Result storage.`);
       }
+      try {
+        prune();
+      } catch (error) {
+        require_trace4().note("Result cleanup failed (" + (error.code || "unknown error") + ")");
+      }
+    }
+    async function cleanup(input) {
+      const access = require_access();
+      access.requireAdmin();
+      const days = input?.days;
+      if (!Number.isInteger(days) || days < 1 || days > 3650)
+        throw Object.assign(Error("Choose an age from 1 to 3650 whole days"), { statusCode: 400 });
+      const cutoff = Date.now() - days * 864e5;
+      const prefix = scopePrefix();
+      const candidates = [];
+      let bytes = 0;
+      for (const file of disposable()) {
+        if (!/^[a-z0-9]{7,10}[a-f0-9]{18}\.json$/.test(file.slice(prefix.length))) continue;
+        let stat;
+        try {
+          stat = await fs3.promises.lstat(path3.join(DIR, file));
+        } catch (error) {
+          if (error.code === "ENOENT") continue;
+          throw error;
+        }
+        if (!stat.isFile() || stat.mtimeMs >= cutoff) continue;
+        candidates.push({ file, size: stat.size, mtime: stat.mtimeMs });
+        bytes += stat.size;
+      }
+      const revision = crypto.createHash("sha256").update(JSON.stringify([prefix, days, candidates])).digest("hex");
+      if (input.confirm === void 0) return { count: candidates.length, bytes, revision };
+      if (input.confirm !== revision)
+        throw Object.assign(Error("Results changed. Preview the cleanup again."), { statusCode: 409 });
+      let removed = 0, removedBytes = 0, skipped = 0;
+      for (const item of candidates) {
+        await new Promise((resolve2) => setImmediate(resolve2));
+        try {
+          if (!remove(item.file, item)) {
+            skipped++;
+            continue;
+          }
+          removed++;
+          removedBytes += item.size;
+        } catch {
+          skipped++;
+        }
+      }
+      return { removed, removedBytes, skipped };
     }
     var PAGES = { map: "map", "map-preview": "map-preview", logs: "logs", trace: "logs", pr: "pr" };
     function save(kind, rows, meta) {
@@ -24600,10 +25056,6 @@ var require_results = __commonJS({
         truncated: meta?.truncated || rows.length > MAX_ROWS || void 0,
         rows: rows.slice(0, MAX_ROWS)
       }));
-      try {
-        prune();
-      } catch {
-      }
       return `${publicUrl()}/${PAGES[kind] || "view"}/${id}`;
     }
     function saveView(view, data, meta = {}, { page = "show" } = {}) {
@@ -24612,10 +25064,6 @@ var require_results = __commonJS({
       const text = JSON.stringify({ ...meta, id, kind: "view", owner: require_access().owner(), view, at: (/* @__PURE__ */ new Date()).toISOString(), data });
       if (text.length > 2e7) throw new Error(`too much data to show (${Math.round(text.length / 1e6)} MB; max 20)`);
       install(id, text);
-      try {
-        prune();
-      } catch {
-      }
       return `${publicUrl()}/${page}/${id}`;
     }
     function saveTool(tool, text) {
@@ -24625,10 +25073,6 @@ var require_results = __commonJS({
       const id = newId();
       const header = { id, kind: "view", view: "json", owner: require_access().owner(), at: (/* @__PURE__ */ new Date()).toISOString(), title: tool + " \xB7 full tool response", tool, toolResponse: true, bodyBytes };
       install(id, JSON.stringify(header).slice(0, -1) + ',"data":' + text + "}");
-      try {
-        prune();
-      } catch {
-      }
       return `${publicUrl()}/show/${id}`;
     }
     function toolMeta(id) {
@@ -24659,11 +25103,16 @@ var require_results = __commonJS({
       return value && require_access().visible(value.owner) ? value : null;
     }
     function retain(id, reference) {
-      if (!load(id)) throw require_access().deny();
+      if (typeof id !== "string" || !/^[a-z0-9]+$/.test(id)) throw require_access().deny();
       if (typeof reference !== "string" || reference.length > 200) throw Error("Invalid result retention reference");
-      const file = path3.join(DIR, "_retained", id + ".json");
-      require_atomic_file().atomicFile(file, JSON.stringify({ id, reference }), { mode: 384 });
-      return { id, retained: true };
+      const file = id + ".json";
+      const retained = withResultLock(file, () => {
+        if (!load(id)) throw require_access().deny();
+        require_atomic_file().atomicFile(path3.join(RETAINED, file), JSON.stringify({ id, reference }), { mode: 384 });
+        return true;
+      });
+      if (!retained) throw Object.assign(Error("Result is busy. Retry retention."), { statusCode: 409 });
+      return { id, retained };
     }
     function list(limit = 50) {
       try {
@@ -24700,7 +25149,7 @@ var require_results = __commonJS({
         return null;
       }
     }
-    module2.exports = { referenceId, save, saveView, saveTool, toolMeta, load, raw, list, retain, publicUrl, sign, verify };
+    module2.exports = { cleanup, storage, referenceId, save, saveView, saveTool, toolMeta, load, raw, list, retain, publicUrl, sign, verify };
   }
 });
 
@@ -29775,344 +30224,6 @@ var require_consul = __commonJS({
       return { services: res.length, ms: Date.now() - started };
     }
     module2.exports = { service, instances, sync };
-  }
-});
-
-// lib/utf8.js
-var require_utf8 = __commonJS({
-  "lib/utf8.js"(exports2, module2) {
-    var locale = process.platform === "linux" ? "C.UTF-8" : "en_US.UTF-8";
-    function environment(input = process.env) {
-      const options = String(input.JAVA_TOOL_OPTIONS || "").replace(/(^|\s)(?:"-Dfile\.encoding=[^"]*"|'-Dfile\.encoding=[^']*'|-Dfile\.encoding=\S+)/g, "$1").trim();
-      return {
-        ...input,
-        LANG: locale,
-        LC_ALL: locale,
-        LC_CTYPE: locale,
-        JAVA_TOOL_OPTIONS: [options, "-Dfile.encoding=UTF-8"].filter(Boolean).join(" ")
-      };
-    }
-    function streams(...readable) {
-      for (const stream of readable) stream?.setEncoding("utf8");
-    }
-    module2.exports = { environment, streams };
-  }
-});
-
-// lib/process-tree.js
-var require_process_tree = __commonJS({
-  "lib/process-tree.js"(exports2, module2) {
-    var { spawn } = require("child_process");
-    function spawnTree(cmd, args, options = {}) {
-      const p = spawn(cmd, args, { ...options, env: require_utf8().environment(options.env), detached: process.platform !== "win32" });
-      const directKill = p.kill.bind(p);
-      p.kill = (signal = "SIGTERM") => {
-        if (!p.pid) return false;
-        if (process.platform === "win32") {
-          require("child_process").spawn("taskkill", ["/pid", String(p.pid), "/T", ...signal === "SIGKILL" ? ["/F"] : []], { stdio: "ignore" });
-          return true;
-        }
-        try {
-          process.kill(-p.pid, signal);
-          return true;
-        } catch (e) {
-          if (e.code === "ESRCH") return false;
-          return directKill(signal);
-        }
-      };
-      return p;
-    }
-    function stop(p, graceMs = 1e3) {
-      const lifecycle = require_state_machine2().create(require_lifecycles().process);
-      lifecycle.to("terminating");
-      try {
-        p.kill("SIGTERM");
-      } catch {
-      }
-      return new Promise((resolve2) => {
-        let poll;
-        const done = () => {
-          lifecycle.to("exited");
-          clearTimeout(timer);
-          clearInterval(poll);
-          resolve2();
-        };
-        const timer = setTimeout(() => {
-          lifecycle.to("killing");
-          try {
-            p.kill("SIGKILL");
-          } catch {
-          }
-          done();
-        }, graceMs);
-        timer.unref();
-        if (p.pid && process.platform !== "win32") {
-          poll = setInterval(() => {
-            try {
-              process.kill(-p.pid, 0);
-            } catch (e) {
-              if (e.code === "ESRCH") done();
-            }
-          }, 20);
-          poll.unref();
-        }
-      });
-    }
-    module2.exports = { spawnTree, stop };
-  }
-});
-
-// lib/trace.js
-var require_trace4 = __commonJS({
-  "lib/trace.js"(exports2, module2) {
-    var fs3 = require("fs");
-    var path3 = require("path");
-    var { AsyncLocalStorage } = require("async_hooks");
-    var { bind } = require_state_machine2();
-    var spanLifecycle = require_lifecycles().span;
-    var als = new AsyncLocalStorage();
-    var running = /* @__PURE__ */ new Map();
-    var callSecrets = /* @__PURE__ */ new WeakMap();
-    var scope = () => als.getStore();
-    var context2 = () => scope()?.call || null;
-    var visible = (c) => require_access().visible(c.owner);
-    var seq = 0;
-    var level = () => process.env.DT_LOG || "steps";
-    var secs = (ms) => ms >= 1e3 ? `${(ms / 1e3).toFixed(1)}s` : `${ms}ms`;
-    var clock = () => (/* @__PURE__ */ new Date()).toISOString().slice(11, 19);
-    function limits() {
-      let c = {};
-      try {
-        c = require_config().load().raw.log || {};
-      } catch {
-      }
-      return { maxBytes: Math.max(1, Number(process.env.DT_LOG_MAX_MB || c.maxMb || 50)) * 1048576, files: Math.max(1, Number(c.files || 3)) };
-    }
-    var logFile = () => path3.join(require_util2().CACHE, "logs", "dt.log");
-    var written = 0;
-    function append(file, line, { maxBytes, files }) {
-      fs3.mkdirSync(path3.dirname(file), { recursive: true });
-      fs3.appendFileSync(file, line + "\n");
-      written += line.length;
-      if (written < 1048576) return;
-      written = 0;
-      if (fs3.statSync(file).size < maxBytes) return;
-      for (let i = files - 1; i >= 1; i--) {
-        const a = `${file}.${i}`, b = `${file}.${i + 1}`;
-        if (fs3.existsSync(a)) {
-          if (i + 1 > files - 1) fs3.rmSync(a, { force: true });
-          else fs3.renameSync(a, b);
-        }
-      }
-      if (files > 1) fs3.renameSync(file, `${file}.1`);
-      else fs3.rmSync(file, { force: true });
-    }
-    function jsonStderr() {
-      try {
-        return (process.env.DT_LOG_FORMAT || require_config().load().raw.log?.format) === "json";
-      } catch {
-        return process.env.DT_LOG_FORMAT === "json";
-      }
-    }
-    function write(event, c = context2()) {
-      const trace2 = require_telemetry().carrier();
-      if (trace2?.traceparent) {
-        const [, traceId, spanId] = trace2.traceparent.split("-");
-        event = { ...event, traceId, otelSpanId: spanId };
-      }
-      try {
-        const line = JSON.stringify(require_redact().clean({ at: (/* @__PURE__ */ new Date()).toISOString(), owner: c?.owner || require_access().owner(), ...event }, { known: callSecrets.get(c) || [] }));
-        append(logFile(), line, limits());
-        if (event.kind !== "tool-server" && jsonStderr() && level() !== "quiet") process.stderr.write(line + "\n");
-      } catch {
-      }
-    }
-    function say(text, c = context2()) {
-      if (level() !== "quiet" && !jsonStderr()) process.stderr.write(`${clock()} dt ${require_redact().clean(text, { known: callSecrets.get(c) || [] })}
-`);
-    }
-    var short = (args) => {
-      const s = JSON.stringify(require_redact().clean(args || {}));
-      return s.length > 160 ? `${s.slice(0, 160)}\u2026}` : s;
-    };
-    async function call(tool, args, { source, session, kind = "call", redactions = [] } = {}, fn) {
-      const parent = context2();
-      const c = { owner: require_access().owner(), parentId: parent?.id || null, parentSpanId: scope()?.span || null, executionId: require_execution().current()?.id || null, activeSpans: /* @__PURE__ */ new Map(), spanSeq: 0, id: `${(++seq).toString(36)}${require("crypto").randomBytes(5).toString("hex")}`, kind, tool, source: source || "api", session: session || null, args: require_redact().clean(args), startedAt: Date.now(), steps: [], current: null, depth: 0, notes: [] };
-      bind(c, spanLifecycle);
-      callSecrets.set(c, [...callSecrets.get(parent) || [], ...redactions, ...require_redact().values(args)]);
-      const execution = require_execution().current();
-      if (execution) execution.redactions.push(...callSecrets.get(c));
-      running.set(c.id, c);
-      say(`${kind} ${tool}#${c.id} start ${short(args)} (${c.source})`);
-      write({ event: "start", kind, id: c.id, tool, source: c.source, session: c.session, owner: c.owner, parentId: c.parentId, parentSpanId: c.parentSpanId, executionId: c.executionId, args });
-      try {
-        const r = await require_telemetry().run("tool." + tool, { "dt.kind": kind, "dt.tool.name": tool, "dt.call.id": c.id, "dt.execution.id": c.executionId }, () => als.run({ call: c, span: null, depth: 0 }, fn));
-        finish(c, { ok: true });
-        return r;
-      } catch (e) {
-        finish(c, { ok: false, error: e.message, cancelled: e.code === "DT_CANCELLED" || e.name === "AbortError" });
-        throw e;
-      } finally {
-        running.delete(c.id);
-      }
-    }
-    function finish(c, { ok, error, cancelled }) {
-      require_operational_metrics().record(c.kind, Date.now() - c.startedAt, cancelled ? "cancelled" : ok ? "succeeded" : "failed");
-      c.state = ok ? "succeeded" : "failed";
-      c.ms = Date.now() - c.startedAt;
-      const slow = c.steps.filter((s) => s.depth === 0).map((s) => `${s.name} ${secs(s.ms)}${s.ok ? "" : " FAILED"}`).join(" \xB7 ");
-      const failedStep = c.steps.filter((s) => !s.ok).pop();
-      if (ok) say(`${c.kind} ${c.tool}#${c.id} ok ${secs(c.ms)}${slow ? `  ${slow}` : ""}`, c);
-      else say(`${c.kind} ${c.tool}#${c.id} FAILED ${secs(c.ms)}${failedStep ? ` in ${failedStep.name}` : ""}: ${String(error).split("\n")[0].slice(0, 300)}`, c);
-      write({ event: ok ? "ok" : "failed", kind: c.kind, id: c.id, parentId: c.parentId, executionId: c.executionId, owner: c.owner, tool: c.tool, ms: c.ms, steps: c.steps, notes: c.notes, ...error ? { error: String(error).slice(0, 4e3) } : {} }, c);
-    }
-    async function step(name, fn, detail) {
-      const parent = scope(), c = parent?.call;
-      if (!c) return fn();
-      const t0 = Date.now(), depth = parent.depth, id = `${c.id}:${require("crypto").randomBytes(6).toString("hex")}`, parentId = parent.span;
-      const span = bind({ id, parentId, name, depth, startedAt: t0 }, spanLifecycle);
-      c.activeSpans.set(id, span);
-      c.current = name;
-      try {
-        const r = await require_telemetry().run(require_telemetry().stepName(name), { "dt.kind": "step", "dt.execution.id": c.executionId }, () => als.run({ call: c, span: id, depth: depth + 1 }, fn));
-        done(true);
-        return r;
-      } catch (e) {
-        done(false, e);
-        throw e;
-      }
-      function done(ok, e) {
-        span.state = ok ? "succeeded" : "failed";
-        c.activeSpans.delete(id);
-        c.current = [...c.activeSpans.values()].at(-1)?.name || null;
-        const s = { id, parentId, name, startedAt: new Date(t0).toISOString(), ms: Date.now() - t0, ok, depth, ...detail ? { detail: String(detail).slice(0, 200) } : {}, ...e ? { error: String(e.message).split("\n")[0].slice(0, 300) } : {} };
-        if (c.steps.length < 200) c.steps.push(s);
-        if (level() === "steps" && (!ok || s.ms >= 1e3)) say(`  ${c.tool}#${c.id} ${"\xB7 ".repeat(depth)}${name} ${ok ? secs(s.ms) : `FAILED after ${secs(s.ms)}: ${s.error}`}`);
-        write({ event: "step", id: c.id, owner: c.owner, executionId: c.executionId, tool: c.tool, ...s, spanId: id, id: c.id }, c);
-      }
-    }
-    function child(proc) {
-      const c = context2();
-      if (!c || !proc) return proc;
-      (c.children ||= /* @__PURE__ */ new Set()).add(proc);
-      const release = require_execution().resource(() => require_process_tree().stop(proc, 500));
-      proc.once(typeof proc.pid === "number" ? "close" : "exit", () => {
-        release();
-        c.children.delete(proc);
-      });
-      return proc;
-    }
-    function kill(id, why = "cancelled") {
-      const c = running.get(id);
-      if (!c || !visible(c)) return 0;
-      c.cancelled = why;
-      let n = 0;
-      if (c.executionId) {
-        try {
-          n = require_execution().cancel(c.executionId, why).stopped;
-        } catch {
-        }
-      }
-      for (const p of c.children || []) {
-        try {
-          p.kill("SIGTERM");
-          if (!c.executionId) n++;
-          setTimeout(() => {
-            try {
-              p.kill("SIGKILL");
-            } catch {
-            }
-          }, 5e3).unref();
-        } catch {
-        }
-      }
-      say(`${c.kind} ${c.tool}#${c.id} ${why}: ${n} process${n === 1 ? "" : "es"} stopped`);
-      write({ event: "cancel", id, owner: c.owner, executionId: c.executionId, tool: c.tool, why, processes: n });
-      return n;
-    }
-    function note(text) {
-      const c = context2();
-      const t = String(text).slice(0, 300);
-      if (c) {
-        c.notes.push(t);
-        if (level() !== "quiet") say(`  ${c.tool}#${c.id} note: ${t}`);
-        write({ event: "note", id: c.id, owner: c.owner, executionId: c.executionId, tool: c.tool, text: t });
-      } else say(`note: ${t}`);
-    }
-    var current = context2;
-    function list() {
-      return [...running.values()].filter(visible).map((c) => ({ owner: c.owner, parentId: c.parentId, parentSpanId: c.parentSpanId, executionId: c.executionId, spans: [...c.activeSpans.values()], id: c.id, kind: c.kind, tool: c.tool, source: c.source, startedAt: new Date(c.startedAt).toISOString(), runningMs: Date.now() - c.startedAt, step: c.current, steps: c.steps.filter((s) => s.depth === 0).map((s) => `${s.name} ${secs(s.ms)}${s.ok ? "" : " FAILED"}`).join(", ") }));
-    }
-    function tail({ lines = 200, failed = false, tool, q } = {}) {
-      const out2 = [];
-      const words = String(q || "").toLowerCase().split(/\s+/).filter(Boolean);
-      for (const f of [logFile(), `${logFile()}.1`]) {
-        let text = "";
-        try {
-          const fd = fs3.openSync(f, "r");
-          try {
-            const size = fs3.fstatSync(fd).size, start = Math.max(0, size - 8 * 1048576), buffer = Buffer.alloc(Math.min(size, 8 * 1048576));
-            fs3.readSync(fd, buffer, 0, buffer.length, start);
-            text = buffer.toString("utf8");
-            if (start) text = text.slice(text.indexOf("\n") + 1);
-          } finally {
-            fs3.closeSync(fd);
-          }
-        } catch {
-          continue;
-        }
-        const ls = text.split("\n").filter(Boolean).reverse();
-        for (const l of ls) {
-          let e;
-          try {
-            e = JSON.parse(l);
-          } catch {
-            continue;
-          }
-          if (!require_access().visible(e.owner)) continue;
-          if (failed && e.event !== "failed" && !(e.event === "step" && !e.ok)) continue;
-          if (tool && e.tool !== tool) continue;
-          if (words.length && !words.every((w) => l.toLowerCase().includes(w))) continue;
-          out2.push(e);
-          if (out2.length >= lines) break;
-        }
-        if (out2.length >= lines) break;
-      }
-      return out2.reverse();
-    }
-    function carrier() {
-      const c = context2();
-      return c ? { id: c.id, spanId: scope()?.span, depth: scope()?.depth, session: c.session, owner: c.owner } : null;
-    }
-    function runCarrier(carrier2, fn) {
-      if (!carrier2) return fn();
-      const c = { id: carrier2.id, owner: carrier2.owner, session: carrier2.session, executionId: require_execution().current()?.id, steps: [], notes: [], activeSpans: /* @__PURE__ */ new Map(), spanSeq: 0, tool: "worker" };
-      return als.run({ call: c, span: carrier2.spanId || null, depth: carrier2.depth || 0 }, fn);
-    }
-    function exportTrace({ executionId, lines = 1e3 } = {}) {
-      const records = tail({ lines: Math.min(2e3, lines) });
-      if (!executionId) return records;
-      const executions = require_execution().list({ limit: 500 }), ids = /* @__PURE__ */ new Set([executionId]), traceIds = /* @__PURE__ */ new Set();
-      let changed = true;
-      while (changed) {
-        changed = false;
-        for (const execution of executions) if (ids.has(execution.parentId) && !ids.has(execution.id)) {
-          ids.add(execution.id);
-          changed = true;
-        }
-      }
-      for (const record of records) if (ids.has(record.executionId)) traceIds.add(record.id);
-      changed = true;
-      while (changed) {
-        changed = false;
-        for (const record of records) if (traceIds.has(record.parentId) && !traceIds.has(record.id)) {
-          traceIds.add(record.id);
-          changed = true;
-        }
-      }
-      return records.filter((record) => ids.has(record.executionId) || traceIds.has(record.id));
-    }
-    module2.exports = { write, export: exportTrace, carrier, runCarrier, call, step, note, child, kill, current, list, tail, secs, append, logFile };
   }
 });
 
@@ -79508,6 +79619,14 @@ var require_doctor = __commonJS({
         add("folders", "free disk", free < 2 ? "fail" : free < 10 ? "warn" : "ok", `${free.toFixed(1)} GB free`, free < 10 ? "workspaces, Maven/Gradle caches and indexes need room: workspace_drop old workspaces" : null);
       } catch {
       }
+      const disk = require_results().storage();
+      if (disk) add(
+        "folders",
+        "result storage",
+        disk.critical ? "fail" : disk.low ? "warn" : "ok",
+        `${(disk.freeBytes / 1e9).toFixed(1)} GB free`,
+        disk.low ? "Review old results in Admin \u2192 Runtime \u2192 Result storage" : null
+      );
       const g = await run("git", ["--version"]);
       add("git", "git", g.ok ? "ok" : "fail", g.ok ? g.out : g.error, g.ok ? null : "install git in the image (node:22-bookworm has it)");
       const bb = cfg.getPersonal().bitbucket;
@@ -91742,7 +91861,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "cdc2dc1fee30827fca03e573f9dc0a5eaa90352c2ef516c8ca0b5664877e0df9";
+      if (true) return "54a920f79a7ed7be969dfaea580d51d1f0b46c20755deb69eede6ce22599e1a9";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -108442,10 +108561,15 @@ var require_runtime_admin = __commonJS({
         await S.flush();
       } catch {
       }
-      return { identity: A.owner(), executions: E.list({ limit: 100 }), jobs: require_jobs().list(50), storage: S.status(), config: { ...require_tools().registryStatus(), ...require_config().generation(), registryRevision: require_tools().registryStatus().revision }, scheduler: require_limit().status(), ...A.current().role === "admin" ? { operations: require_operational_metrics().snapshot(), catalogs: require_config().envNames().map((env) => ({ env, ...require_catalog_store().status(env) })) } : {}, runtimes: require_js().runtimes(), cells: require_js().cells(), trace: require_trace4().export({ lines: 300 }) };
+      return { identity: A.owner(), executions: E.list({ limit: 100 }), jobs: require_jobs().list(50), storage: S.status(), config: { ...require_tools().registryStatus(), ...require_config().generation(), registryRevision: require_tools().registryStatus().revision }, scheduler: require_limit().status(), ...A.current().role === "admin" ? { resultStorage: require_results().storage(), operations: require_operational_metrics().snapshot(), catalogs: require_config().envNames().map((env) => ({ env, ...require_catalog_store().status(env) })) } : {}, runtimes: require_js().runtimes(), cells: require_js().cells(), trace: require_trace4().export({ lines: 300 }) };
     }
     async function handle(req, res, url, send, readBody) {
       const p = url.pathname;
+      if (req.method === "POST" && p === "/api/admin/runtime/results/cleanup") {
+        A.requireAdmin();
+        send(res, 200, await require_results().cleanup(await readBody(req)));
+        return true;
+      }
       if (req.method === "GET" && p === "/api/admin/runtime/events") {
         send(res, 200, await require_observations().list(Object.fromEntries(url.searchParams)));
         return true;

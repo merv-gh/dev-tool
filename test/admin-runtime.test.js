@@ -72,3 +72,27 @@ test('standalone code cell views expose output, returns, errors, cursors and own
   const failed = render({ id: 'cell-2', state: 'failed', result: { error: 'tool rejected' } }); assert.equal(failed('#cc-result').open, true); assert.equal(failed('#cc-error').textContent, 'tool rejected');
   const active = render({ id: 'cell-3', state: 'draining' }); assert.equal(active('#cc-notice').hidden, false); assert.match(active('#cc-next').textContent, /does not restart/);
 });
+
+test('result storage shows low space, previews before confirmation and respects cancellation', async () => {
+  const state = { identity: { role: 'admin', principalId: 'local', storyId: 'default' }, resultStorage: { low: true, freeBytes: 3e9 } };
+  const h = harness(async (url, body) => {
+    if (!body) return state;
+    assert.equal(url, '/api/admin/runtime/results/cleanup');
+    assert.equal(body.days, 7);
+    if (!body.confirm) return { count: 2, bytes: 4096, revision: 'r1' };
+    assert.equal(body.confirm, 'r1');
+    return { removed: 2, removedBytes: 4096, skipped: 0 };
+  });
+  h.run('runtimeState=' + JSON.stringify(state) + '; runtimeScopeInitialized=true; runtimeRenderSystem()');
+  assert.match(h.$('rtResultsFree').textContent, /Low space.*3.0 GB/);
+  Object.assign(h.$('rtResultsDays'), { value: '7', selectedOptions: [{ textContent: '7 days' }] });
+  h.discard(false);
+  await h.run('runtimeCleanupResults()');
+  assert.equal(h.requests.length, 1);
+  assert.match(h.$('rtResultsReport').textContent, /2 results.*4.0 KiB.*Nothing removed/);
+  h.discard(true);
+  await h.run('runtimeCleanupResults()');
+  assert.match(h.$('rtResultsReport').textContent, /Removed 2/);
+  h.run("runtimeState.identity.role='user'; runtimeRenderSystem()");
+  assert.equal(h.$('rtResults').hidden, true);
+});

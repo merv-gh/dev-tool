@@ -191,7 +191,7 @@
       <span class="muted" id="indexSummary"></span>
     </div>
     <div class="card scroll"><table class="src"><thead><tr><th>Source</th><th>Status</th><th>Where</th><th class="num">Objects</th><th>Synced</th><th class="num">Took</th><th></th></tr></thead><tbody id="sources"></tbody></table></div>
-    <p class="hint">Live syncs are rate limited (one request per second per system and env). A job that is already running is joined, not started twice.</p>
+    <p class="hint">Live syncs are rate limited (one request every 250 ms per system and environment by default). A job that is already running is joined, not started twice.</p>
   </section>
 
   <section id="tab-explore" hidden>
@@ -385,6 +385,16 @@
     <div id="rtMessage" class="hint" role="status" aria-live="polite"></div>
     <div class="workspace-mode-tabs" aria-label="Runtime views"><button data-diagnostics-mode="activity" aria-pressed="true">Activity</button><button data-diagnostics-mode="events" aria-pressed="false">Requests & models</button><button data-diagnostics-mode="traces" aria-pressed="false">Traces & observability</button><button data-diagnostics-mode="coverage" aria-pressed="false">Test coverage</button></div>
     <div id="dgAdminPanel" hidden><div class="row" style="margin:14px 0"><div id="dgTraceControls" hidden><button id="dgTraceToggle">Enable tracing in this chat</button></div><button id="dgAdminRefresh">Refresh evidence</button></div><div id="dgAdminOutput" aria-live="polite"></div></div>
+    <details id="rtResults" class="rt-section" hidden>
+      <summary>Result storage · <span id="rtResultsFree"></span></summary>
+      <p class="hint">Clean up saved tool results in the selected chat or task. Named views and pinned task results stay available. Links to removed results will stop working.</p>
+      <div class="row">
+        <label for="rtResultsDays">Older than</label>
+        <select id="rtResultsDays"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option><option value="90">90 days</option></select>
+        <button id="rtResultsPreview">Preview cleanup</button>
+        <span id="rtResultsReport" role="status" class="hint"></span>
+      </div>
+    </details>
     <div id="rtActivityBody">
     <div class="rt-layout">
       <div class="card rt-activity"><div class="rt-toolbar"><label class="rt-search-label" for="rtSearch">Find execution</label><input id="rtSearch" placeholder="Tool, execution or error…"><label class="rt-search-label" for="rtState">State</label><select id="rtState"><option value="">All states</option><option>queued</option><option>running</option><option>cancelling</option><option>draining</option><option>failed</option><option>cancelled</option><option>done</option><option>interrupted</option></select></div><div id="rtExecutions" class="rt-executions" aria-label="Execution tree"></div></div>
