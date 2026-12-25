@@ -7,6 +7,11 @@
       "description": "Start from its boundaries and follow the evidence.",
       "intents": [
         {
+          "id": "feature-draft",
+          "title": "Model a feature and its side effects",
+          "tools": ["feature_list", "feature_get", "feature_save", "feature_view", "feature_prepare", "tla_path", "architecture_save"]
+        },
+        {
           "id": "service-boundaries",
           "title": "Inspect a service and its connections",
           "tools": [

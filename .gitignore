@@ -57,3 +57,4 @@ node_modules/
 
 # Principal-owned cross-chat project execution and memory.
 /global-contexts/
+/features/

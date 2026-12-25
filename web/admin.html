@@ -137,6 +137,7 @@
     <span class="muted" id="authInfo"></span>
     <span class="spacer"></span>
     <a href="/tasks">Task desk</a>
+    <a id="openRadial" href="/workbench?radial=1">Tool map</a>
     <a href="/view" target="_blank" rel="noopener">Results</a>
     <a href="/openapi.json" target="_blank" rel="noopener">OpenAPI</a>
   </div>
@@ -493,6 +494,11 @@
 <script src="/static/admin-semantic.js"></script><script src="/static/admin-architecture.js"></script>
 <script src="/static/handbook.js"></script><script src="/static/admin-handbook.js"></script>
 <script>
+document.getElementById('openRadial').onclick = function () {
+  const params = new URLSearchParams({radial:'1',env:env()});
+  for (const [name,value] of Object.entries(adminRequestHeaders())) params.set(name.slice(5),value);
+  this.href = '/workbench?' + params;
+};
 let S = null, tab = 'workbench', selectedJob = null, timer = null;
 const api = async (p, body, { identityOnly = false, signal } = {}) => {
   const scope = adminRequestScope();

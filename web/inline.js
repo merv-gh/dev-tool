@@ -141,11 +141,12 @@ const dtInline = {
     } else if (view === 'ci') {
       failed ||= ['failed','build_failed','changes_requested','unstable','aborted','unknown','needs_attention','superseded','not_built','cancelled'].includes(d.state)||d.revision?.match===false||!!d.counts?.failed;
       summary=[d.state?.replaceAll('_',' ')||d.kind,d.build?'#'+d.build:null,(d.sha||d.revision?.expected)?.slice(0,12),d.wait?.state==='pending'?'wait ended · resumable':null].filter(Boolean).join(' · ');
-    } else if (view === 'table') summary = `${(Array.isArray(data) ? data : d.rows || []).length} rows`;
+    } else if (view === 'feature-model') summary = (d.model?.entities?.length || 0) + ' entities · ' + (d.model?.relations?.length || 0) + ' relationships';
+    else if (view === 'table') summary = `${(Array.isArray(data) ? data : d.rows || []).length} rows`;
     else if (view === 'json') summary = Array.isArray(data) ? `${data.length} items` : data && typeof data === 'object' ? `${Object.keys(data).length} fields` : 'Result';
     else if (view === 'list-diff') summary = d.counts ? `${(c.onlyFirst || 0) + (c.onlyLast || 0)} differences` : 'Compare values';
     else if (view === 'text-diff') summary = 'Compare changes';
-    return { title: meta.title || ({ code: 'JavaScript', 'code-cell': 'Code cell', 'semantic-analysis': 'Semantic analysis', 'passport-ports': 'Passport ports', tests: 'Test run', 'collection-report': d.collection || 'Collection suite', patch: `${d.repo || 'Workspace'} patch` })[view] || view.replace(/-/g, ' '), summary, open: failed || view === 'semantic-snapshot' || view === 'semantic-path-trace' && !!d.sides?.length || view === 'semantic-flow-map' && !!d.flowMap?.nodes?.length || ['diagram', 'knowledge-map', 'tla-path'].includes(view) || view === 'code-cell' && ['queued', 'running', 'cancelling', 'draining'].includes(d.state) || view === 'semantic-analysis' && ['paths', 'slice'].includes(d.operation) && !!(d.results?.length || d.repositoryEffects?.length || d.transportEndpoints), failed };
+    return { title: meta.title || ({ code: 'JavaScript', 'code-cell': 'Code cell', 'semantic-analysis': 'Semantic analysis', 'passport-ports': 'Passport ports', tests: 'Test run', 'collection-report': d.collection || 'Collection suite', patch: `${d.repo || 'Workspace'} patch` })[view] || view.replace(/-/g, ' '), summary, open: failed || view === 'semantic-snapshot' || view === 'semantic-path-trace' && !!d.sides?.length || view === 'semantic-flow-map' && !!d.flowMap?.nodes?.length || ['diagram', 'knowledge-map', 'tla-path', 'feature-model'].includes(view) || view === 'code-cell' && ['queued', 'running', 'cancelling', 'draining'].includes(d.state) || view === 'semantic-analysis' && ['paths', 'slice'].includes(d.operation) && !!(d.results?.length || d.repositoryEffects?.length || d.transportEndpoints), failed };
   },
 
   mount(target, { title = 'Tool result', summary = '', open = false, failed = false } = {}) {

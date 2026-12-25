@@ -1,0 +1,123 @@
+<!-- {"description":"Explore a declared feature, its entities, field mappings and ordered code between effects. Use feature_view to create a snapshot.","sample":{"model":{"title":"Order placed","entities":[{"id":"order","name":"Order","kind":"Entity"},{"id":"event","name":"Created","kind":"Event"}],"relations":[{"sourceId":"order","targetId":"event","label":"emits","start":"Save order","end":"Publish event","steps":[{"name":"map","guard":"If new"}]}]}}} -->
+<style>
+  #feature {
+    overflow-wrap: anywhere;
+  }
+  #feature header,
+  #feature nav,
+  #feature .flow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin: 12px 0;
+  }
+  #feature header strong {
+    font-size: 18px;
+    margin-right: auto;
+  }
+  #feature button[aria-pressed='true'] {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  #feature article {
+    background: var(--soft);
+    border-radius: 8px;
+    padding: 12px;
+    flex: 1;
+    min-width: 120px;
+  }
+  #feature small {
+    display: block;
+    color: var(--muted);
+  }
+  #feature details {
+    padding: 10px 12px;
+    border-left: 1px solid var(--accent);
+    margin-left: 12px;
+  }
+  #feature summary {
+    cursor: pointer;
+  }
+  #feature pre {
+    white-space: pre-wrap;
+  }
+</style>
+<section id="feature">
+  <header></header>
+  <nav aria-label="Relationships"></nav>
+  <main></main>
+</section>
+<script>
+  (() => {
+    const { model: m, id, revision, story } = DATA,
+      root = document.querySelector('#feature');
+    const el = (tag, text) => {
+      const n = document.createElement(tag);
+      n.textContent = text || '';
+      return n;
+    };
+    const head = root.querySelector('header'),
+      menu = root.querySelector('nav'),
+      detail = root.querySelector('main');
+    head.append(el('strong', m.title), el('small', revision ? 'Snapshot · r' + revision : 'Preview'));
+    if (id) {
+      const link = el('a', 'Edit latest draft');
+      link.href = '/workbench?' + new URLSearchParams({ radial: '1', feature: id, story: story || 'default' });
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      head.append(link);
+    }
+    const nodes = new Map(m.entities.map((n) => [n.id, n]));
+    function entity(n) {
+      const block = el('article');
+      block.append(
+        el('small', n.kind),
+        el('strong', n.name),
+        el('div', n.fields),
+        el('small', n.ref),
+        el('small', n.source),
+      );
+      return block;
+    }
+    function select(index) {
+      [...menu.children].forEach((b, i) => b.setAttribute('aria-pressed', String(i === index)));
+      const r = m.relations[index],
+        row = el('div');
+      row.className = 'flow';
+      detail.replaceChildren(row);
+      if (!r) {
+        row.append(...m.entities.map(entity));
+        return;
+      }
+      const verb = el('b', r.label + ' →');
+      verb.append(el('small', r.card));
+      row.append(entity(nodes.get(r.sourceId)), verb, entity(nodes.get(r.targetId)));
+      if (r.from) detail.append(el('code', r.from + ' → ' + r.to));
+      detail.append(el('p', r.start || nodes.get(r.sourceId).name));
+      for (const s of r.steps || []) {
+        const step = el('details');
+        step.append(
+          el('summary', s.name + ' · ' + (s.kind || 'Proposed')),
+          el('small', s.loc),
+          el('div', s.guard),
+          el('pre', s.body),
+        );
+        detail.append(step);
+      }
+      detail.append(
+        el('p', r.end || nodes.get(r.targetId).name),
+        el('small', r.source || 'Declared relationship · runtime delivery unverified'),
+      );
+    }
+    m.relations.forEach((r, i) => {
+      const b = el('button', nodes.get(r.sourceId).name + ' → ' + nodes.get(r.targetId).name);
+      b.onclick = () => select(i);
+      menu.append(b);
+    });
+    const all = el('button', 'All entities · ' + m.entities.length);
+    all.onclick = () => select(m.relations.length);
+    menu.append(all);
+    select(0);
+  })();
+</script>

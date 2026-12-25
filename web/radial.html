@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Tool map · dt Workbench</title>
+    <link rel="stylesheet" href="/static/radial.css" />
+  </head>
+  <body>
+    <div id="dt-feature" aria-label="Progressive tool map">
+      <div class="top strip">
+        <a class="logo" href="/admin" title="Admin">dt</a><strong>Workbench</strong>
+        <nav class="tabs" aria-label="Workspace">
+          <button id="explore" aria-pressed="true">Tool map <kbd>T</kbd></button>
+          <button id="fm-open">Feature model <kbd>F</kbd></button>
+        </nav>
+        <span id="scope">Loading permitted tools…</span
+        ><select id="env" aria-label="Environment"></select>
+        <details id="keys">
+          <summary>Shortcuts</summary>
+          <p>
+            1–4 select · / focus · Enter open or apply · Esc back · ← → pages · M more inputs · R reuse · H hints ·
+            Ctrl/⌘ Enter run
+          </p>
+          <p>T tool map · F feature · E entity · L link · W step · Ctrl/⌘ S save draft · Ctrl/⌘ Z undo</p>
+        </details>
+      </div>
+      <div id="notice" role="alert"></div>
+      <div id="fm-board" hidden>
+        <header class="fm-title strip spread">
+          <div><strong id="fm-name"></strong><small id="fm-state"></small></div>
+          <div class="strip">
+            <select id="fm-library" aria-label="Open draft"></select
+            ><select id="fm-history" aria-label="Revision history"></select>
+            <button id="fm-new">New</button><button id="fm-rename">Rename</button>
+            <button id="fm-undo">Undo</button><button id="fm-save">Save draft</button>
+            <button id="fm-view">Inline view</button><button id="fm-publish">Review publication</button>
+          </div>
+        </header>
+        <div class="fm-layout">
+          <aside class="fm-list">
+            <div class="strip spread">
+              <strong>Entities</strong><button id="fm-add">+ Entity <kbd>E</kbd></button>
+            </div>
+            <div id="fm-entities"></div>
+            <div class="strip spread">
+              <strong>Relationships</strong><button id="fm-link">+ Link <kbd>L</kbd></button>
+            </div>
+            <div id="fm-links"></div>
+            <div class="caps">From tool results</div>
+            <div id="fm-results"></div>
+          </aside>
+          <div class="fm-work">
+            <div id="fm-detail"></div>
+            <div id="fm-status" role="status"></div>
+          </div>
+        </div>
+      </div>
+      <nav class="route" aria-label="Run history" hidden></nav>
+      <div class="split" hidden>
+        <div class="left">
+          <div class="strip spread">
+            <strong id="tool">Choose a tool</strong><button id="reset">All tools</button>
+          </div>
+          <div id="description"></div>
+          <div class="strip" id="fields"></div>
+          <div class="bridge" hidden></div>
+          <div class="strip spread"><strong>Code Mode</strong><button class="refs">Edit JavaScript</button></div>
+          <textarea class="draft" rows="8" aria-label="Code Mode" spellcheck="false" readonly></textarea>
+          <div class="advanced" hidden>
+            <label>Arguments · JSON <textarea rows="7" spellcheck="false"></textarea></label>
+            <div role="alert"></div>
+          </div>
+          <div class="strip runbar">
+            <button class="hint">Hints <kbd>H</kbd></button><button id="reuse">Reuse <kbd>R</kbd></button>
+            <button class="play" disabled>Run <kbd>Ctrl / ⌘ ↵</kbd></button
+            ><button id="cancel" hidden>Cancel run</button>
+          </div>
+          <div class="advice" hidden>
+            <label>What are you investigating?<input id="goal" maxlength="4000" /></label>
+            <button id="ask">Ask model</button>
+            <div id="suggestions"></div>
+          </div>
+          <div class="origin" hidden>
+            <select id="source" aria-label="Source call"></select>
+            <input
+              id="filter"
+              type="search"
+              placeholder="Filter result paths or values"
+              aria-label="Filter results"
+            />
+            <select id="values" size="5" aria-label="Result path"></select>
+            <div class="strip">
+              <select id="target" aria-label="Target field"></select
+              ><button id="bind">Use value</button> <button id="entity">+ Entity</button
+              ><button id="step">+ Code step</button>
+            </div>
+          </div>
+          <div class="output" aria-live="polite"></div>
+        </div>
+        <div class="explore">
+          <div class="strip spread">
+            <span class="caps depth"></span><button class="parent">↰ Back <kbd>Esc</kbd></button>
+          </div>
+          <nav class="crumbs" aria-label="Jump to a parent"></nav>
+          <div class="wheel">
+            <svg viewBox="0 0 100 100" aria-hidden="true"></svg>
+            <div class="options"></div>
+            <div class="middle">
+              <div class="caps place"></div>
+              <strong class="here"></strong>
+              <label for="dtf-value" class="fieldname"></label>
+              <input id="dtf-value" spellcheck="false" autocomplete="off" list="dtf-suggest" />
+              <datalist id="dtf-suggest"></datalist>
+              <button class="dive"></button>
+            </div>
+          </div>
+          <div id="info"></div>
+          <div class="foot strip">
+            <button class="prev">‹ Prev <kbd>←</kbd></button><span class="pages"></span
+            ><button class="next">Next <kbd>→</kbd> ›</button
+            ><button class="more">More inputs <kbd>M</kbd></button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script src="/static/radial-model.js"></script>
+    <script src="/static/radial.js"></script>
+  </body>
+</html>

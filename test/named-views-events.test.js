@@ -72,3 +72,28 @@ test('nested collection/panel/action widgets render escaped data, react to notic
  root.onclick({target:{closest:selector=>selector.includes('offset')?null:{dataset:{pageAction:'send'},disabled:false}}});await new Promise(r=>setImmediate(r));assert.equal(calls,1);mounted.destroy();replaced='';bus.emit({type:'orders.checked'});assert.equal(replaced,'');
  for(const change of [d=>d.actions[0].emits=['ui.forged'],d=>d.widgets[0].children[0].on[0].effect='action',d=>d.widgets[0].children.push({id:'send',type:'text',title:'Duplicate',text:'x'}),d=>d.widgets[0].children[1].action='missing']){const bad=definition();change(bad);assert.throws(()=>M.normalize(bad));}
 }));
+
+test('named-view writer rechecks a contender still initializing a later ticket', t => {
+  const dir = path.join(home, 'named-views', 'shared', 'ticket-order');
+  const store = require('../lib/durable-private-store').create(dir);
+  const peer = path.join(dir, 'publish.lock-' + process.pid + '-00000000-0000-4000-8000-000000000001');
+  const readdir = fs.readdirSync;
+  let scans = 0;
+  t.mock.method(fs, 'readdirSync', (folder, ...args) => {
+    if (folder === dir) {
+      // Interleave a second writer just after the first published its ticket.
+      scans++;
+      if (scans === 2) fs.mkdirSync(peer);
+      if (scans === 3) fs.writeFileSync(path.join(peer, 'ticket.json'), '{"ticket":2}');
+    }
+    return readdir(folder, ...args);
+  });
+  const release = store.lock('publish');
+  try {
+    assert.ok(scans >= 3);
+    assert.ok(fs.existsSync(peer));
+  } finally { release(); }
+  fs.writeFileSync(path.join(peer, 'ticket.json'), '{"ticket":1}');
+  assert.throws(() => store.lock('publish'), e => e.code === 'STATE_CONFLICT');
+  assert.ok(fs.existsSync(peer));
+});

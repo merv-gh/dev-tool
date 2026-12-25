@@ -1383,6 +1383,38 @@ DT_HOME=./work/map-demo node dev/eval-map-model.js --endpoint http://127.0.0.1:4
 
 For recorded usage limits, scratch PostgreSQL workflows, patch versus push, file archival and the Admin map URL behavior, see [Tooling workflows](docs/tooling-workflows.md).
 
+### Radial tool map and feature drafts
+
+Open **Admin → Tool map** or [/workbench?radial=1](http://127.0.0.1:4000/workbench?radial=1). Choose an intent, a source, or any enabled tool. Press **/** to search, **1–4** to pick a sector, **← / →** to page, **Esc** to go back, or click a breadcrumb. Use **M** for JSON, **H** for hints, and **Ctrl/⌘ Enter** to run. Asking the configured model sends the goal, arguments and selected result preview through Workbench help. Review suggestions before running. The generated call uses the selected tool directly. Edit JavaScript switches execution to the existing code sandbox.
+
+After running **bitbucket_repos**, choose **code_search** and press **R**. Select the combined project/repo value and bind it to repo. Browse glob one folder at a time. Bind a search hit’s file and line to **code_read**, then inspect callers with a retained Joern analysis. For data investigations, reuse an event ID from **kafka_last** in **pg_query** params and write a query with $1. Bind a row value to a named **clickhouse_query** placeholder such as {customer:UInt64}. Reuse the resulting trace ID in **es_search**. Each binding copies a typed snapshot from the chosen run. Earlier calls never replay. Editing JSON detaches references. Run history is local to the page.
+
+Use **F** for the feature editor. Add entities with **E**, links with **L**, steps between effects with **W**, and save with **Ctrl/⌘ S**. Capture selected results with **+ Entity** or **+ Code step**. Reorder steps, record assumptions and sources, and use the TLA path preview to prepare an effects diagram. Save drafts before leaving. Revisions live under DT_HOME/features/ in the current principal and story. Single-user default sessions share the local default story. Snapshot links follow ordinary result retention and access rules. Share links only with intended readers.
+
+Chat can discover these tools in the **feature-model** profile or through tool_search. **workbench_map** returns an editor URL for an optional tool and partial arguments. Pass field to get input choices. **feature_view** accepts an unsaved model or a saved ID and optional revision. For example, send this input to **feature_save** and then call **feature_view** with {"id":"checkout"}.
+
+~~~json
+{
+  "id": "checkout",
+  "expected_revision": null,
+  "model": {
+    "title": "Order placement",
+    "entities": [
+      {"id":"order","name":"Order","kind":"Entity","fields":"id"},
+      {"id":"created","name":"Order created","kind":"Event","fields":"order_id"}
+    ],
+    "relations": [{
+      "sourceId":"order","targetId":"created","label":"emits","card":"1 → 1",
+      "from":"id","to":"order_id","source":"Design hypothesis",
+      "start":"postgres: insert order","end":"kafka: order_created",
+      "steps":[{"name":"Map order","guard":"Only on insert","kind":"Proposed"}]
+    }]
+  }
+}
+~~~
+
+Use **feature_list** and **feature_get** to reopen a draft. Send the full model with the latest revision to save edits. Old revisions remain readable. For global publication, an admin can prepare a new architecture document using **feature_prepare**. Check citations and sensitive fields before explicitly running **architecture_save**. The prepared document includes step locations and conditions, omits source excerpts and defaults to creating a new document.
+
 ### Architecture observatory
 
 Explore a large service estate, C4 context/container/component views, named feature and data flows, and dev/UAT deployment slices on the vendored interactive canvas. Shared explanations are searchable; admins publish immutable revisions and everyone can read. Replica health and resource measurements keep their source, timestamp and gaps. Export SVG, PNG, JSON, Mermaid or PlantUML. See [setup, permissions and evidence](docs/architecture-observability.md).
