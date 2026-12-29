@@ -2,6 +2,7 @@
 //! deployment-specific route annotations and site configuration come from the
 //! existing registry. No user-supplied path, SQL or endpoint enters this API.
 mod index;
+mod results;
 use crate::{auth, digest, nonce};
 use anyhow::{Result, ensure};
 use axum::{
@@ -26,11 +27,11 @@ use tokio_util::sync::CancellationToken;
 #[derive(Debug)]
 struct Fault {
     code: &'static str,
-    message: &'static str,
+    message: String,
 }
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.message)
+        f.write_str(&self.message)
     }
 }
 impl std::error::Error for Fault {}
@@ -38,12 +39,16 @@ impl Fault {
     fn index(message: &'static str) -> Self {
         Self {
             code: "DT_CATALOG_INDEX",
-            message,
+            message: message.into(),
         }
     }
 }
 fn fail(code: &'static str, message: &'static str) -> anyhow::Error {
-    Fault { code, message }.into()
+    Fault {
+        code,
+        message: message.into(),
+    }
+    .into()
 }
 
 #[derive(Default, Deserialize)]
@@ -276,7 +281,7 @@ struct Request {
     protocol: String,
     request_id: String,
     tool: String,
-    arguments: Args,
+    arguments: Value,
     context: Option<Context>,
 }
 #[derive(Deserialize)]
@@ -304,6 +309,7 @@ struct Catalog {
     root: PathBuf,
     key: String,
     slots: Arc<Semaphore>,
+    result_slots: Arc<Semaphore>,
     team: bool,
 }
 
@@ -323,10 +329,24 @@ async fn read(
     // Dropping the HTTP future also interrupts a long FTS query or text scan.
     let _guard = stop.clone().drop_guard();
     let execute = async move {
-        let slot = c.slots.acquire_owned().await?;
+        let is_result = q.tool == "result_read";
+        let slot = if is_result { c.result_slots } else { c.slots }
+            .acquire_owned()
+            .await?;
         tokio::task::spawn_blocking(move || {
             let _slot = slot;
-            run(&c.root, &q.tool, q.arguments, stop)
+            let bad_args = |_| fail("DT_ARGUMENT_INVALID", "Invalid private tool arguments");
+            if is_result {
+                let args: results::Query = serde_json::from_value(q.arguments).map_err(bad_args)?;
+                let scope = q
+                    .context
+                    .as_ref()
+                    .map_or("legacy", |s| s.scope_key.as_str());
+                args.read(&c.root, scope, stop)
+            } else {
+                let args = serde_json::from_value(q.arguments).map_err(bad_args)?;
+                run(&c.root, &q.tool, args, stop)
+            }
         })
         .await?
     };
@@ -334,14 +354,12 @@ async fn read(
         Ok(Ok(value)) => response["result"] = value,
         Ok(Err(e)) => {
             let fault = e.downcast_ref::<Fault>();
-            response["error"] = json!({"code":fault.map_or("DT_CATALOG_INDEX",|f|f.code),"message":fault.map_or("Catalog read failed",|f|f.message)});
+            response["error"] = json!({"code":fault.map_or("DT_CATALOG_INDEX",|f|f.code),"message":fault.map_or("Local read failed",|f|f.message.as_str())});
             if fault.is_none() {
                 eprintln!("catalog read failed: {e}")
             }
         }
-        Err(_) => {
-            response["error"] = json!({"code":"DT_TIMEOUT","message":"Catalog read timed out"})
-        }
+        Err(_) => response["error"] = json!({"code":"DT_TIMEOUT","message":"Local read timed out"}),
     };
     Ok(Json(response))
 }
@@ -361,6 +379,7 @@ impl Service {
             root,
             key: key.clone(),
             slots: Arc::new(Semaphore::new(4)),
+            result_slots: Arc::new(Semaphore::new(2)),
             team,
         };
         let api = Router::new()

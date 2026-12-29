@@ -5,7 +5,8 @@ Run builds and optional Open WebUI on a Linux PC or Linux VM with Docker Engine.
 The Rust coordinator runs on the laptop, alongside the packaged Node server.
 The server still implements the existing tool registry, identity checks, rich views,
 catalog publication and web UI. Rust handles catalog reads, worker dispatch,
-remote job recovery and parsing of verified Node and JUnit reports. The [migration checklist](research/rust-executor-parity.csv)
+remote job recovery, retained result reads and parsing of verified Node and
+JUnit reports. The [migration checklist](research/rust-executor-parity.csv)
 tracks the remaining port. The [design](rust-executor.md) describes the longer-term
 architecture. This preview supports one paired worker per coordinator.
 
@@ -103,6 +104,44 @@ Legacy scans reject individual lines above 1 MiB and limit buffered matches
 to 16 MiB. Keep environment cache directories and index files at their
 configured locations without symlinks. Use the existing Compose launch
 command to return to the JS implementation. No catalog conversion is needed.
+
+## Read a saved test result
+
+Keep the `view` returned by `test_run`. Call `result_read` in the same story
+to inspect a saved run without contacting the worker. Use that URL or its
+last path segment for `id`. For example, count failed cases with this call.
+
+```json
+{
+  "name": "result_read",
+  "arguments": {
+    "id": "TEST_VIEW_ID",
+    "path": "/cases",
+    "where": {"status": "failed"},
+    "aggregate": "count"
+  }
+}
+```
+
+The count covers all matching retained cases. `retainedComplete` concerns
+the stored value. `sourceComplete` concerns the upstream source and remains
+false unless completeness can be proven. To page through case details, omit
+`where` and `aggregate`, keep the same ID and path, and pass each
+`nextCursor` as `cursor`. Join the UTF-8 text pieces before parsing JSON.
+A build recovered from the worker journal may have no saved UI view. Use
+`job_get` or `test_run` with `remote_run` for that evidence.
+
+Both native startup modes run retained reads on the laptop, with two slots
+separate from catalog reads and builds. They honor `DT_CACHE_DIR` and use the
+existing result files under `results/`. Keep the files and directory free of
+symlinks. Scope checks include the WebUI user when present. Root pages of
+saved tool responses read a bounded file range. For regular row results,
+Rust keeps the input bytes and decodes one row at a time for filtering,
+projection or aggregation. Requested output still takes memory. Other pointers
+and full views can require loading the entire record. An exceptional legacy
+record, such as a view beyond the native size or nesting limits or containing
+an unpaired UTF-16 surrogate, uses the compatibility reader. Explicit backends
+still take priority. Failed authentication and transport errors stop the call.
 
 ## Prerequisites and pairing
 

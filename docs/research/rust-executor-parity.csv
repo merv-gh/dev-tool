@@ -7,7 +7,7 @@ phase,workstream,kind,group,name,baseline_result_schema,baseline_test_file_refer
 1,core,tool,catalog,tool_profiles,no,2,planned,
 1,core,tool,catalog,tool_search,no,16,planned,
 1,core,tool,context,job_get,no,2,contract,native/smoke.cjs and native/paired-smoke.cjs for scoped worker jobs and restart recovery
-1,core,tool,context,result_read,no,11,planned,
+1,core,tool,context,result_read,no,11,contract,native/results-parity.cjs + native/smoke.cjs for scoped Rust reads and aggregates with exceptional record formats on Node
 1,core,tool,history,call_history,no,2,planned,
 1,core,tool,history,call_patterns,no,0,planned,
 1,core,tool,history,doctor,no,0,planned,

@@ -1,6 +1,6 @@
 {
   "protocol": "dt.release-inventory/v1",
-  "sourceDigest": "bb7dad144150658714f90bdee8598ff527cdd3054d4d27515aaf53acbbf2cac4",
+  "sourceDigest": "04b635e50a2066940fa4e4549b2a6eb374e2bef40314edbfad3e5b9939160f61",
   "tools": [
     {
       "name": "find",

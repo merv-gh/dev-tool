@@ -32,6 +32,28 @@ PostgreSQL 16 and a socat relay. The inputs were synthetic.
   values, conflicting files, rejected credentials and preservation of the
   source configuration. The PowerShell launcher still needs a Windows run.
 
+## Retained results
+
+* `node native/catalog-parity.cjs` and its `--local` variant each compared
+  58 retained reads with the existing Node implementation, plus 23 invalid
+  or unauthorized reads. The server process rejected JavaScript reads of
+  fixture result files. The oracle ran separately. Cases covered UTF-8 byte
+  boundaries, pointer escapes, numerical precision, projected columns,
+  suggested filter corrections, linked views, source coverage, owner and
+  story isolation, and rejection of altered or expired records.
+* A 128,000-row test selected 64,000 rows and returned the expected sum of
+  256,000. Replacing the final numeric field with a string failed on row
+  127,999. The reader retained the original row count and did not publish
+  a partial calculation.
+* A second two-host check used Open WebUI v0.12.5-slim on Linux with
+  the worker from `a98a70c`. The updated Mac coordinator served the saved
+  cases from one Node and two Gradle tests via `result_read`. WebUI checked
+  the count against the original verdict and verified the source view.
+  The second Gradle run had zero uploads and one cached compilation task.
+* The local MCP smoke test read the saved test view across a restart and
+  denied the same call from another story. The regular Node suite ran
+  separately without the native launcher.
+
 ## Separate checks
 
 * The Linux-only fixture in [the native workflow](../../.github/workflows/native.yml)
@@ -53,7 +75,7 @@ PostgreSQL 16 and a socat relay. The inputs were synthetic.
   at idle and 11.86 ms during two local Node builds. The small difference is
   within the scope of one sample. This does not measure workstation memory
   savings, paired throughput or a speedup over Compose.
-* `cargo test --locked --manifest-path native/Cargo.toml` passed 31 tests.
+* `cargo test --locked --manifest-path native/Cargo.toml` passed 36 tests.
   The Node suite passed 1,685 tests with 80 skipped. Both catalog startup
   modes passed 52 comparisons and four rejection checks each.
 * Inspected 320 files per archive and verified checksums. Ran the extracted

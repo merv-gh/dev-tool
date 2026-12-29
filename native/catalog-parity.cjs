@@ -32,9 +32,9 @@ function publish(lines,signature,edges){
  }catch(e){w.abort();throw e}
 }
 let child,seq=0,passed=0;
-async function call(name,args){
+async function call(name,args,headers={'x-dt-story':'compare'}){
  const resp=await fetch('http://127.0.0.1:'+(local?'14888':'4001')+'/mcp',{method:'POST',
-  headers:{authorization:'Bearer '+token,'content-type':'application/json','x-dt-story':'compare'},
+  headers:{authorization:'Bearer '+token,'content-type':'application/json',...headers},
   body:JSON.stringify({id:++seq,jsonrpc:'2.0',method:'tools/call',params:{name,arguments:args}}),signal:AbortSignal.timeout(30000)});
  const body=await resp.json();
  if(!body.result||body.result.isError)throw Error(body.result?.content?.[0]?.text || JSON.stringify(body));
@@ -64,6 +64,14 @@ async function main(){
  fs.writeFileSync(path.join(cache,'routes.json'),JSON.stringify({routes:{one:{host:'shop',method:'GET',path:'/refund',count:3,statuses:{200:3}}}}));
  const preload=path.join(home,'oracle-guard.cjs');
  fs.writeFileSync(preload,`const sqlite=require('node:sqlite');
+   const fs=require('node:fs'),path=require('node:path');
+   for(const name of ['openSync','readFileSync']){
+     const original=fs[name];
+     fs[name]=function(file,...args){
+       if(typeof file==='string' && path.dirname(file)===path.join(process.env.DT_CACHE_DIR,'results') && file.endsWith('.json'))throw Error('retained read in JS');
+       return original.call(this,file,...args);
+     };
+   }
    sqlite.DatabaseSync=class extends sqlite.DatabaseSync {
     constructor(file,...options){
      if(require('node:path').basename(String(file))==='catalog.sqlite')throw Error('catalog read in JS');
@@ -102,6 +110,7 @@ async function main(){
  fs.rmSync(path.join(cache,'routes.json'));
  await compare('find',{env:'dev',q:'refund'});
  await Promise.all(Array.from({length:8},(_,i)=>compare('catalog_search',{env:'dev',q:i%2?'refund':'id'})));
+ await require('./results-parity.cjs')(call,cache);
  console.log('Native catalog parity passed for '+passed+' comparisons and four denied requests');
 }
 main().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{

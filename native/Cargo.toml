@@ -11,7 +11,9 @@ futures-util = "0.3"
 rand = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["json","stream"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "raw_value"] }
+ryu-js = "1"
+url = "2"
 sha2 = "0.10"
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"

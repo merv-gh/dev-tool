@@ -74,8 +74,8 @@ async def run(profile):
         })
         tools = await client.list_tool_specs()
         available = {tool["name"] for tool in tools}
-        if not {"test_targets", "workspace_create", "test_run"} <= available:
-            raise RuntimeError("The token does not have the three required tools")
+        if not {"test_targets", "workspace_create", "test_run", "result_read"} <= available:
+            raise RuntimeError("The token does not have the required test and result tools")
 
         async def call(name, args):
             result = await client.call_tool(name, args)
@@ -105,6 +105,14 @@ async def run(profile):
                 result = await call("test_run", {"workspace": workspace, "job": result["job"]})
             if result.get("outcome") != "passed" or result["counts"]["passed"] != 1:
                 raise RuntimeError("WebUI MCP build failed, inspect the test job on the laptop")
+            saved = await call("result_read", {
+                "id": result["view"], "path": "/cases", "aggregate": "count",
+                "where": {"status": "passed"}
+            })
+            if (saved["value"] != 1 or saved["matchedRows"] != 1
+                    or not saved["retainedComplete"] or saved["sourceComplete"]
+                    or saved["sourceView"] != result["view"]):
+                raise RuntimeError("Retained cases did not match the remote verdict")
             host = result["execution"]["host"]
             receipt = await call("test_run", {**common, "remote_run": host["run"]})
             if (receipt["reportBundle"]["source"] != "coordinator"

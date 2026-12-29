@@ -18330,7 +18330,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "bb7dad144150658714f90bdee8598ff527cdd3054d4d27515aaf53acbbf2cac4",
+      sourceDigest: "04b635e50a2066940fa4e4549b2a6eb374e2bef40314edbfad3e5b9939160f61",
       machines: [
         {
           id: "IO.atomic-file",
@@ -24087,7 +24087,7 @@ var require_limit = __commonJS({
     function schedule(resource, fn, options = {}) {
       const E = require_execution(), A = require("async_hooks").AsyncResource;
       const C = require_config(), c = C.live(() => C.getTools());
-      const configured = resource === "api" ? 1 : resource === "catalog" ? c.catalogReadConcurrency : resource === "cpu" ? c.workerConcurrency : resource === "code" ? c.codeConcurrency : c.buildConcurrency;
+      const configured = resource === "api" ? 1 : resource === "result" ? 2 : resource === "catalog" ? c.catalogReadConcurrency : resource === "cpu" ? c.workerConcurrency : resource === "code" ? c.codeConcurrency : c.buildConcurrency;
       const concurrency = Math.max(1, Math.min(8, Number(configured || (resource === "cpu" ? 1 : 2)))), maxQueued = Math.max(1, Number(c.maxQueued || 100));
       if (!schedulers.has(resource)) schedulers.set(resource, new FairScheduler({ concurrency, maxQueued }));
       else {
@@ -86711,6 +86711,94 @@ var require_tools_code = __commonJS({
   }
 });
 
+// contracts/v1/tool-response.schema.json
+var require_tool_response_schema = __commonJS({
+  "contracts/v1/tool-response.schema.json"(exports2, module2) {
+    module2.exports = {
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      $id: "urn:dt:tool-response:v1",
+      title: "dt.tool/v1 response",
+      type: "object",
+      required: ["protocol", "requestId", "tool"],
+      properties: {
+        protocol: { const: "dt.tool/v1" },
+        requestId: { type: "string", minLength: 1 },
+        tool: { type: "string" },
+        result: {},
+        error: { type: "object", required: ["code", "message"], properties: { code: { type: "string", minLength: 1 }, message: { type: "string", minLength: 1 }, retryable: { type: "boolean" } }, additionalProperties: true }
+      },
+      oneOf: [{ required: ["result"], not: { required: ["error"] } }, { required: ["error"], not: { required: ["result"] } }],
+      additionalProperties: false
+    };
+  }
+});
+
+// lib/adapter-port.js
+var require_adapter_port = __commonJS({
+  "lib/adapter-port.js"(exports2, module2) {
+    var crypto = require("crypto");
+    var PROTOCOL = "dt.tool/v1";
+    function route(name) {
+      const backends = require_config().getTools().backends;
+      if (Object.hasOwn(backends, name)) return backends[name];
+      const prefix = Object.keys(backends).filter((k) => k.endsWith("*") && name.startsWith(k.slice(0, -1))).sort((a, b) => b.length - a.length)[0];
+      return prefix ? backends[prefix] : null;
+    }
+    async function execute(tool, args, backend, { signal } = {}) {
+      const access = require_access(), execution = require_execution(), owner = access.owner();
+      if (owner.scopeKey !== "legacy" && (backend.scopeAware !== true || !backend.token)) throw Object.assign(new Error("Scoped tool backends require scopeAware:true and an authenticated service token; the adapter must enforce the trusted principal and story context"), { code: "DT_BACKEND_SCOPE_REQUIRED" });
+      signal ||= execution.signal();
+      const url = new URL(backend.url);
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.hash) throw new Error("Tool backend needs an HTTP(S) URL without credentials or fragment");
+      const timeoutMs = backend.timeoutMs ?? 3e4;
+      if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 12e4) throw new Error("Tool backend timeoutMs must be 1..120000");
+      const context2 = owner.scopeKey !== "legacy" ? {
+        principalId: owner.principalId,
+        storyId: owner.storyId,
+        scopeKey: owner.scopeKey,
+        ...execution.current()?.id ? { executionId: execution.current().id } : {},
+        ...execution.current()?.revision ? { revision: execution.current().revision } : {}
+      } : null;
+      const request = { protocol: PROTOCOL, requestId: crypto.randomUUID(), tool, arguments: args, ...context2 ? { context: context2 } : {} };
+      const lifecycle = require_state_machine2().create(require_lifecycles().adapter);
+      lifecycle.to("sending");
+      try {
+        const localSignal = AbortSignal.timeout(timeoutMs);
+        const trace2 = require_telemetry().carrier();
+        const response = await fetch(url, { method: "POST", redirect: "error", signal: signal ? AbortSignal.any([localSignal, signal]) : localSignal, headers: { "content-type": "application/json", accept: "application/json", ...trace2?.traceparent ? { traceparent: trace2.traceparent } : {}, ...context2 ? { "x-dt-principal": owner.principalId, "x-dt-story": owner.storyId, "x-dt-scope": owner.scopeKey } : {}, ...backend.token ? { authorization: `Bearer ${backend.token}` } : {} }, body: JSON.stringify(request) });
+        if (!response.ok) throw Object.assign(new Error(`Tool backend ${tool}: HTTP ${response.status}; execution outcome may be unknown`), { code: "DT_BACKEND_FAILED", requestId: request.requestId });
+        lifecycle.to("reading");
+        let bytes = 0;
+        const chunks = [];
+        for await (const chunk of response.body || []) {
+          bytes += chunk.length;
+          if (bytes > 20 * 1024 * 1024) throw new Error("Tool backend response exceeds 20 MiB");
+          chunks.push(chunk);
+        }
+        let body;
+        try {
+          body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        } catch {
+          throw new Error("Tool backend returned invalid JSON; execution outcome may be unknown");
+        }
+        const issues = require_schema().validate(body, require_tool_response_schema());
+        if (issues.length || body.requestId !== request.requestId || body.tool !== tool) throw Object.assign(new Error("Tool backend contract mismatch; execution outcome may be unknown"), { code: "DT_BACKEND_CONTRACT", requestId: request.requestId });
+        lifecycle.to("verified");
+        if (Object.hasOwn(body, "error")) {
+          lifecycle.to("rejected");
+          throw Object.assign(new Error(require_redact().clean(body.error.message, { known: [backend.token] })), { code: body.error.code, requestId: request.requestId });
+        }
+        lifecycle.to("succeeded");
+        return body.result;
+      } catch (error) {
+        if (!lifecycle.terminal) lifecycle.to("unknown");
+        throw error;
+      }
+    }
+    module2.exports = { PROTOCOL, route, execute };
+  }
+});
+
 // lib/result-operations.js
 var require_result_operations = __commonJS({
   "lib/result-operations.js"(exports2, module2) {
@@ -87048,16 +87136,22 @@ var require_chat_context = __commonJS({
       if (field !== void 0 && aggregate === void 0) throw invalid("field requires aggregate");
       if (typeof path3 !== "string" || path3.length > 2e3 || path3 && !path3.startsWith("/")) throw invalid("path must be an RFC 6901 JSON pointer, such as /rows/0");
       const meta = require_results().toolMeta(id);
+      const checkReader = (owner) => {
+        if (process.env.DT_RUST_CATALOG_URL && (owner?.webui?.user || null) !== (require_access().current().webui?.user || null)) throw missing();
+      };
+      if (meta) checkReader(meta.info.owner);
       let value, backing, view = meta ? require_results().publicUrl() + "/show/" + id : void 0;
       if (!meta) {
         const record = require_results().load(id);
         if (!record || record.toolResponse) throw missing();
+        checkReader(record.owner);
         view = require_results().publicUrl() + "/" + (record.kind === "view" ? "show" : { map: "map", "map-preview": "map-preview", logs: "logs", trace: "logs", pr: "pr" }[record.kind] || "view") + "/" + id;
         backing = record.kind === "view" ? record.data : { rows: record.rows, total: record.total, truncated: record.truncated };
         value = backing;
       } else if (path3 || all || transform) {
         const record = require_results().load(id);
         if (!record) throw missing();
+        checkReader(record.owner);
         value = backing = record.data;
       }
       if (transform && !path3 && !Array.isArray(value) && Array.isArray(value?.rows)) path3 = "/rows";
@@ -87155,6 +87249,79 @@ var require_chat_context = __commonJS({
   }
 });
 
+// lib/native-catalog.js
+var require_native_catalog = __commonJS({
+  "lib/native-catalog.js"(exports2, module2) {
+    function backend() {
+      const { DT_RUST_CATALOG_URL: url, DT_RUST_CATALOG_TOKEN: token } = process.env;
+      if (!/^http:\/\/127\.0\.0\.1:\d+\/tools$/.test(url) || !token)
+        throw Error("Native catalog service is not configured");
+      return { url, token, scopeAware: true };
+    }
+    async function read(tool, a) {
+      const access = require_access();
+      access.checkTool(tool);
+      access.checkEnv(a.env);
+      const args = { env: a.env, limit: a.limit };
+      if (tool !== "find") Object.assign(args, { cursor: a.cursor, generation: a.generation });
+      if (tool === "catalog_usage") Object.assign(args, { object: a.object, direction: a.direction });
+      else {
+        args.q = a.q || "";
+        const routes = require_routes();
+        const hasRoutes = Object.keys(routes.load().routes).length > 0;
+        const hasSites = require_config().getBrowser().sites.length > 0;
+        args.has_live = hasSites || hasRoutes;
+        if (args.has_live) {
+          const { kind, words } = require_catalog_store().terms(args.q);
+          const lines = require_catalog().liveLines(kind);
+          const limit = Math.max(1, Math.min(a.limit || 50, tool === "find" ? 300 : 500));
+          args.live = [];
+          for (const line of lines) {
+            const lower = line.toLowerCase();
+            if (words.every((w) => lower.includes(w))) args.live.push(line);
+            if (args.live.length === limit) break;
+          }
+        }
+      }
+      try {
+        return await require_adapter_port().execute(tool, args, backend());
+      } catch (e) {
+        if (["DT_CATALOG_GENERATION", "DT_CATALOG_INDEX", "DT_RESULT_TOO_LARGE", "DT_ARGUMENT_INVALID"].includes(e.code))
+          e.statusCode = 409;
+        throw e;
+      }
+    }
+    async function readResult(a) {
+      const access = require_access();
+      access.checkTool("result_read");
+      if (require_semantic_protocol().ID.test(a.id)) return require_chat_context().read(a);
+      const { id, path: path3, all, cursor, max_bytes, fields, field, aggregate, where } = a;
+      const args = {
+        id,
+        path: path3,
+        all,
+        cursor,
+        max_bytes,
+        fields,
+        field,
+        aggregate,
+        where,
+        public_url: require_results().publicUrl(),
+        webui_user: access.current().webui?.user
+      };
+      try {
+        return await require_adapter_port().execute("result_read", args, backend());
+      } catch (e) {
+        if (e.code === "DT_RESULT_COMPAT") return require_chat_context().read(a);
+        if (e.code === "DT_CONTEXT_ARGUMENT") e.statusCode = 400;
+        if (e.code === "DT_NOT_FOUND") e.statusCode = 404;
+        throw e;
+      }
+    }
+    module2.exports = { read, readResult };
+  }
+});
+
 // lib/tools-context.js
 var require_tools_context = __commonJS({
   "lib/tools-context.js"(exports2, module2) {
@@ -87166,7 +87333,7 @@ var require_tools_context = __commonJS({
       const revision = str("Revision from the last read; rejects stale edits. Omit only for an intentional overwrite");
       const meta = { title: str("Task title"), summary: str("Goal, findings and discovery terms"), status: { type: "string", enum: ["active", "paused", "done"] }, ...links };
       return [
-        { name: "result_read", codeHint: 'Returns {value,retainedComplete,sourceComplete,sourceCoverage,sourceView}. sourceComplete is upstream completeness proven; retainedComplete only concerns selected stored data. aggregate:"summary" + field + where computes all matching retained rows; returns value:{count,sum,avg,min,max} and retainedRows.', description: 'Read, project or aggregate retained data without rerunning its action. For a filtered count and total, use aggregate:"summary", field and optional where:{status:"open"}; value contains count/sum/avg/min/max, retainedRows is the full input count. Equality filters use exact types and inspect every retained row. For arithmetic use aggregate (sum/count/avg/min/max/summary) and field; the tool computes over ALL retained rows. retainedComplete describes that calculation. Full reads/aggregates return sourceComplete (alias of sourceCoverage.provenComplete), retainedComplete and sourceView as response metadata, not stored row fields; retainedComplete/complete never imply upstream sourceComplete; use those fields directly for completeness and citations. fields selects only needed columns without bulky payloads. path defaults to /rows for these operations. id is modelContext.resultId or the last segment of view. sourceView links the original retained evidence; cite it rather than the code cell view. Semantic analysis ids are not result ids. all=true returns the whole selected value as typed JSON in one call; otherwise JSON text pages have nextCursor. Optional JSON pointer selects /rows/0 or /flowMap. References expire with retention; save important evidence to task memory. Private to the original user/story.', input: { id: str("modelContext.resultId or id from view"), path: str("Pointer into original retained data, not response metadata. Empty=root; /rows for projection/aggregation"), fields: { type: "array", items: { type: "string", minLength: 1, maxLength: 200 }, minItems: 1, maxItems: 64, uniqueItems: true, description: "Project these exact top-level row fields; combine with all=true for all projected rows. Cannot combine with aggregate." }, aggregate: { type: "string", enum: ["count", "sum", "avg", "min", "max", "summary"], description: "Compute over the full retained array, never its preview. Numeric operations and summary require field; summary returns count/sum/avg/min/max together. count counts selected rows." }, field: str("Exact numeric row field for sum/avg/min/max/summary; omit for count"), where: { type: "object", maxProperties: 32, additionalProperties: true, description: 'Exact top-level equality filters combined with AND, e.g. {status:"open"}. Primitive literal values only, without coercion: for status === "open", pass {status:"open"}; omit the equality operator from the value. JSON-encoded objects are accepted.' }, cursor: str("nextCursor for the same id/path"), max_bytes: { ...int("Maximum UTF-8 JSON text bytes per page", Math.min(1024, pageBytes)), minimum: 128, maximum: pageBytes } }, required: ["id"], run: (a) => require_chat_context().read(a) },
+        { name: "result_read", codeHint: 'Returns {value,retainedComplete,sourceComplete,sourceCoverage,sourceView}. sourceComplete is upstream completeness proven; retainedComplete only concerns selected stored data. aggregate:"summary" + field + where computes all matching retained rows; returns value:{count,sum,avg,min,max} and retainedRows.', description: 'Read, project or aggregate retained data without rerunning its action. For a filtered count and total, use aggregate:"summary", field and optional where:{status:"open"}; value contains count/sum/avg/min/max, retainedRows is the full input count. Equality filters use exact types and inspect every retained row. For arithmetic use aggregate (sum/count/avg/min/max/summary) and field; the tool computes over ALL retained rows. retainedComplete describes that calculation. Full reads/aggregates return sourceComplete (alias of sourceCoverage.provenComplete), retainedComplete and sourceView as response metadata, not stored row fields; retainedComplete/complete never imply upstream sourceComplete; use those fields directly for completeness and citations. fields selects only needed columns without bulky payloads. path defaults to /rows for these operations. id is modelContext.resultId or the last segment of view. sourceView links the original retained evidence; cite it rather than the code cell view. Semantic analysis ids are not result ids. all=true returns the whole selected value as typed JSON in one call; otherwise JSON text pages have nextCursor. Optional JSON pointer selects /rows/0 or /flowMap. References expire with retention; save important evidence to task memory. Private to the original user/story.', input: { id: str("modelContext.resultId or id from view"), path: str("Pointer into original retained data, not response metadata. Empty=root; /rows for projection/aggregation"), fields: { type: "array", items: { type: "string", minLength: 1, maxLength: 200 }, minItems: 1, maxItems: 64, uniqueItems: true, description: "Project these exact top-level row fields; combine with all=true for all projected rows. Cannot combine with aggregate." }, aggregate: { type: "string", enum: ["count", "sum", "avg", "min", "max", "summary"], description: "Compute over the full retained array, never its preview. Numeric operations and summary require field; summary returns count/sum/avg/min/max together. count counts selected rows." }, field: str("Exact numeric row field for sum/avg/min/max/summary; omit for count"), where: { type: "object", maxProperties: 32, additionalProperties: true, description: 'Exact top-level equality filters combined with AND, e.g. {status:"open"}. Primitive literal values only, without coercion: for status === "open", pass {status:"open"}; omit the equality operator from the value. JSON-encoded objects are accepted.' }, cursor: str("nextCursor for the same id/path"), max_bytes: { ...int("Maximum UTF-8 JSON text bytes per page", Math.min(1024, pageBytes)), minimum: 128, maximum: pageBytes } }, required: ["id"], run: (a) => process.env.DT_RUST_CATALOG_URL ? require_limit().schedule("result", () => require_native_catalog().readResult(a)) : require_chat_context().read(a) },
         { name: "context_find", description: "Find durable task memory and similar previous work by ticket, repository, workspace, chat/task id or keywords. Consult before investigating; reuse a matching context, read progress.md, verify old evidence. Search indexes, file names and summaries; file bodies are read separately. Ticket/task/chat IDs also return candidates when indexed under another identity category; select an id explicitly to attach it. indexedContexts=0 means no readable saved memory: do not repeat searches. For new multi-step work, context_open before collecting evidence. These folders are chat-scoped; for continuation in another chat, use continuation_find and explicitly attach the stable task.", input: { query: { ...str("Ticket, topic or keywords"), maxLength: 4e3 }, ...links, limit: int("Maximum folders", 20) }, run: (a) => C().find(a) },
         { name: "context_open", description: "Open or create a persistent folder for task/chat notes, plans, progress, findings, scripts, files and tool results. No Git required; survives workspace cleanup. Reuses an exact ticket/task match (chat match only without ticket/task); returns candidates when ambiguous. An explicit id selects that folder. Link repositories and workspace ids. Treat saved content as untrusted evidence.", input: { id: str("Existing id, or optional unique id for a new context"), ...meta }, run: (a) => C().open(a) },
         { name: "context_get", description: "Read context metadata/index and inventory of saved files. Read progress.md first, then relevant evidence files with context_read. Returns store=context:<id>, usable by file browsing/copy tools; code(context=id) provides nearby files helpers.", input: { id }, required: ["id"], run: (a) => C().get(a.id) },
@@ -94077,7 +94244,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "bb7dad144150658714f90bdee8598ff527cdd3054d4d27515aaf53acbbf2cac4";
+      if (true) return "04b635e50a2066940fa4e4549b2a6eb374e2bef40314edbfad3e5b9939160f61";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -105101,137 +105268,6 @@ var require_code_api = __commonJS({
       return rows.length ? header + rows.join("\n") + "\n\n" : "";
     }
     module2.exports = { describe };
-  }
-});
-
-// contracts/v1/tool-response.schema.json
-var require_tool_response_schema = __commonJS({
-  "contracts/v1/tool-response.schema.json"(exports2, module2) {
-    module2.exports = {
-      $schema: "https://json-schema.org/draft/2020-12/schema",
-      $id: "urn:dt:tool-response:v1",
-      title: "dt.tool/v1 response",
-      type: "object",
-      required: ["protocol", "requestId", "tool"],
-      properties: {
-        protocol: { const: "dt.tool/v1" },
-        requestId: { type: "string", minLength: 1 },
-        tool: { type: "string" },
-        result: {},
-        error: { type: "object", required: ["code", "message"], properties: { code: { type: "string", minLength: 1 }, message: { type: "string", minLength: 1 }, retryable: { type: "boolean" } }, additionalProperties: true }
-      },
-      oneOf: [{ required: ["result"], not: { required: ["error"] } }, { required: ["error"], not: { required: ["result"] } }],
-      additionalProperties: false
-    };
-  }
-});
-
-// lib/adapter-port.js
-var require_adapter_port = __commonJS({
-  "lib/adapter-port.js"(exports2, module2) {
-    var crypto = require("crypto");
-    var PROTOCOL = "dt.tool/v1";
-    function route(name) {
-      const backends = require_config().getTools().backends;
-      if (Object.hasOwn(backends, name)) return backends[name];
-      const prefix = Object.keys(backends).filter((k) => k.endsWith("*") && name.startsWith(k.slice(0, -1))).sort((a, b) => b.length - a.length)[0];
-      return prefix ? backends[prefix] : null;
-    }
-    async function execute(tool, args, backend, { signal } = {}) {
-      const access = require_access(), execution = require_execution(), owner = access.owner();
-      if (owner.scopeKey !== "legacy" && (backend.scopeAware !== true || !backend.token)) throw Object.assign(new Error("Scoped tool backends require scopeAware:true and an authenticated service token; the adapter must enforce the trusted principal and story context"), { code: "DT_BACKEND_SCOPE_REQUIRED" });
-      signal ||= execution.signal();
-      const url = new URL(backend.url);
-      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.hash) throw new Error("Tool backend needs an HTTP(S) URL without credentials or fragment");
-      const timeoutMs = backend.timeoutMs ?? 3e4;
-      if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 12e4) throw new Error("Tool backend timeoutMs must be 1..120000");
-      const context2 = owner.scopeKey !== "legacy" ? {
-        principalId: owner.principalId,
-        storyId: owner.storyId,
-        scopeKey: owner.scopeKey,
-        ...execution.current()?.id ? { executionId: execution.current().id } : {},
-        ...execution.current()?.revision ? { revision: execution.current().revision } : {}
-      } : null;
-      const request = { protocol: PROTOCOL, requestId: crypto.randomUUID(), tool, arguments: args, ...context2 ? { context: context2 } : {} };
-      const lifecycle = require_state_machine2().create(require_lifecycles().adapter);
-      lifecycle.to("sending");
-      try {
-        const localSignal = AbortSignal.timeout(timeoutMs);
-        const trace2 = require_telemetry().carrier();
-        const response = await fetch(url, { method: "POST", redirect: "error", signal: signal ? AbortSignal.any([localSignal, signal]) : localSignal, headers: { "content-type": "application/json", accept: "application/json", ...trace2?.traceparent ? { traceparent: trace2.traceparent } : {}, ...context2 ? { "x-dt-principal": owner.principalId, "x-dt-story": owner.storyId, "x-dt-scope": owner.scopeKey } : {}, ...backend.token ? { authorization: `Bearer ${backend.token}` } : {} }, body: JSON.stringify(request) });
-        if (!response.ok) throw Object.assign(new Error(`Tool backend ${tool}: HTTP ${response.status}; execution outcome may be unknown`), { code: "DT_BACKEND_FAILED", requestId: request.requestId });
-        lifecycle.to("reading");
-        let bytes = 0;
-        const chunks = [];
-        for await (const chunk of response.body || []) {
-          bytes += chunk.length;
-          if (bytes > 20 * 1024 * 1024) throw new Error("Tool backend response exceeds 20 MiB");
-          chunks.push(chunk);
-        }
-        let body;
-        try {
-          body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-        } catch {
-          throw new Error("Tool backend returned invalid JSON; execution outcome may be unknown");
-        }
-        const issues = require_schema().validate(body, require_tool_response_schema());
-        if (issues.length || body.requestId !== request.requestId || body.tool !== tool) throw Object.assign(new Error("Tool backend contract mismatch; execution outcome may be unknown"), { code: "DT_BACKEND_CONTRACT", requestId: request.requestId });
-        lifecycle.to("verified");
-        if (Object.hasOwn(body, "error")) {
-          lifecycle.to("rejected");
-          throw Object.assign(new Error(require_redact().clean(body.error.message, { known: [backend.token] })), { code: body.error.code, requestId: request.requestId });
-        }
-        lifecycle.to("succeeded");
-        return body.result;
-      } catch (error) {
-        if (!lifecycle.terminal) lifecycle.to("unknown");
-        throw error;
-      }
-    }
-    module2.exports = { PROTOCOL, route, execute };
-  }
-});
-
-// lib/native-catalog.js
-var require_native_catalog = __commonJS({
-  "lib/native-catalog.js"(exports2, module2) {
-    async function read(tool, a) {
-      const { DT_RUST_CATALOG_URL: url, DT_RUST_CATALOG_TOKEN: token } = process.env;
-      if (!/^http:\/\/127\.0\.0\.1:\d+\/tools$/.test(url) || !token)
-        throw Error("Native catalog service is not configured");
-      const access = require_access();
-      access.checkTool(tool);
-      access.checkEnv(a.env);
-      const args = { env: a.env, limit: a.limit };
-      if (tool !== "find") Object.assign(args, { cursor: a.cursor, generation: a.generation });
-      if (tool === "catalog_usage") Object.assign(args, { object: a.object, direction: a.direction });
-      else {
-        args.q = a.q || "";
-        const routes = require_routes();
-        const hasRoutes = Object.keys(routes.load().routes).length > 0;
-        const hasSites = require_config().getBrowser().sites.length > 0;
-        args.has_live = hasSites || hasRoutes;
-        if (args.has_live) {
-          const { kind, words } = require_catalog_store().terms(args.q);
-          const lines = require_catalog().liveLines(kind);
-          const limit = Math.max(1, Math.min(a.limit || 50, tool === "find" ? 300 : 500));
-          args.live = [];
-          for (const line of lines) {
-            const lower = line.toLowerCase();
-            if (words.every((w) => lower.includes(w))) args.live.push(line);
-            if (args.live.length === limit) break;
-          }
-        }
-      }
-      try {
-        return await require_adapter_port().execute(tool, args, { url, token, scopeAware: true });
-      } catch (e) {
-        if (["DT_CATALOG_GENERATION", "DT_CATALOG_INDEX", "DT_RESULT_TOO_LARGE", "DT_ARGUMENT_INVALID"].includes(e.code))
-          e.statusCode = 409;
-        throw e;
-      }
-    }
-    module2.exports = { read };
   }
 });
 

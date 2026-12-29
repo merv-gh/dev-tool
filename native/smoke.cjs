@@ -136,6 +136,13 @@ async function main(){
  assert.equal(green.outcome,'passed',JSON.stringify(green));
  assert.equal(green.counts.passed,1);
  const run=green.execution.host.run;
+ const retained={id:green.view,path:'/cases',aggregate:'count',where:{status:'passed'}};
+ const evidence=await call('result_read',retained);
+ assert.equal(evidence.value,1);
+ assert.equal(evidence.sourceView,green.view);
+ assert.equal(evidence.retainedComplete,true);
+ assert.equal(evidence.sourceComplete,false);
+ await assert.rejects(call('result_read',retained,'other'),/unavailable/);
  const job={job:green.job};
  const original=await call('job_get',job);
  assert.equal(original.state,'done');
@@ -183,6 +190,7 @@ async function main(){
   await start();
   const recovered=await call('job_get',job);
   assert.equal(recovered.remote.run,run);
+  assert.equal((await call('result_read',retained)).value,1);
   assert.equal(recovered.result.recovered,true);
   assert.deepEqual(recovered.result.counts,green.counts);
   assert.equal(recovered.result.execution.manifestSha256,green.execution.manifestSha256);
