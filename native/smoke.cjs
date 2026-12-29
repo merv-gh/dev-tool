@@ -24,12 +24,22 @@ const bin=fs.existsSync(packaged)?packaged:path.resolve(__dirname,'target',proce
 let child;
 let n=0;
 const uri='http://127.0.0.1:4001';
-async function call(name,args,story='smoke'){
- const r=await fetch(uri+'/mcp',{method:'POST',headers:{'content-type':'application/json','authorization':'Bearer '+token,'x-dt-story':story},body:JSON.stringify({id:++n,jsonrpc:'2.0',method:'tools/call',params:{name,arguments:args}}),signal:AbortSignal.timeout(90000)});
+async function call(name,args,story='smoke',user){
+ const identity=user?{'x-openwebui-chat-id':story,'x-openwebui-user-id':user}:{'x-dt-story':story};
+ const r=await fetch(uri+'/mcp',{method:'POST',headers:{'content-type':'application/json','authorization':'Bearer '+token,...identity},body:JSON.stringify({id:++n,jsonrpc:'2.0',method:'tools/call',params:{name,arguments:args}}),signal:AbortSignal.timeout(90000)});
  const body=await r.json();
  assert(r.ok,JSON.stringify(body));
  if (body.result.isError) throw Error(body.result.content[0].text);
  return JSON.parse(body.result.content[0].text);
+}
+async function admin(route,cancel=false,story='smoke'){
+ const r=await fetch('http://127.0.0.1:14888/api/admin/'+route,{
+   method:cancel?'POST':'GET',headers:{authorization:'Bearer '+token,'x-dt-story':story,'content-type':'application/json'},
+   ...(cancel && {body:'{}'}),signal:AbortSignal.timeout(10000)
+ });
+ const data=await r.json();
+ if(!r.ok)throw Error(data.error||String(r.status));
+ return data;
 }
 async function start(probe='lab'){
  child=spawn(bin,['up'],{stdio:'inherit',env:{...process.env,DT_HOME:home,DT_CACHE_DIR:path.join(home,'cache'),DT_WORK_DIR:path.join(home,'work'),DT_PORT:'14888',DT_LOG:'quiet',DT_NO_DOCTOR:'1',DT_PARENT_SECRET:'hidden'}});
@@ -149,6 +159,29 @@ async function main(){
  assert.equal(original.remote.run,run);
  assert.equal(original.result.execution.host.run,run);
  assert(!original.result.recovered);
+ const execution={id:original.executionId};
+ const executionPage=async story=>(await call('execution_list',{limit:100,all:true},story)).executions;
+ const first=await call('execution_get',execution);
+ assert.equal(first.state,'done');
+ assert.equal(first.canCancel,false);
+ assert.equal(first.remote.run,run);
+ assert(first.parentId && first.registryRevision);
+ assert.equal(first.remote.reportState,'ready');
+ assert.equal(first.owner.tools,undefined);
+ assert.equal((await executionPage()).filter(e=>e.id===execution.id).length,1);
+ assert.equal((await call('execution_list',{limit:1})).executions.length,1);
+ assert(!(await executionPage('other')).some(e=>e.remote));
+ await assert.rejects(call('execution_get',execution,'other'),/not found/i);
+ for(const name of ['execution_get','execution_cancel']){
+  await assert.rejects(call(name,execution,'smoke','different-user'),/not available|not found|denied/i);
+ }
+ const hidden=await call('execution_list',{limit:100,all:true},'smoke','different-user');
+ assert(!hidden.executions.some(e=>e.id===execution.id));
+ await assert.rejects(call('execution_cancel',execution,'other'),/no execution|not found/i);
+ await assert.rejects(admin('execution/'+execution.id,false,'other'),/not found/i);
+ assert.equal((await admin('execution/'+execution.id)).remote.run,run);
+ assert.equal((await admin('job/'+green.job)).remote.run,run);
+ assert.equal((await admin('jobs')).find(j=>j.id===green.job).remote.run,run);
  await assert.rejects(call('job_get',job,'other'),/not found/i);
  await assert.rejects(call('job_cancel',job,'other'),/no job|not found/i);
  await assert.rejects(call('test_run',{...job,workspace:'other'}),/different workspace/);
@@ -189,6 +222,16 @@ async function main(){
   }
   await start();
   const recovered=await call('job_get',job);
+  const resumedExecution=await call('execution_get',execution);
+  assert.deepEqual(resumedExecution,first);
+  assert.equal((await call('execution_cancel',execution)).state,'done');
+  assert.equal((await executionPage()).find(e=>e.id===execution.id).remote.run,run);
+  const runtime=await admin('runtime');
+  assert.equal(runtime.executions.find(e=>e.id===execution.id).remote.run,run);
+  assert.equal(runtime.jobs.find(j=>j.id===green.job).remote.run,run);
+  assert.equal((await admin('execution/'+execution.id+'/cancel',true)).state,'done');
+  assert.equal((await admin('job/'+green.job+'/cancel',true)).state,'done');
+  assert.equal((await call('test_run',list)).runs.length,2);
   assert.equal(recovered.remote.run,run);
   assert.equal((await call('result_read',retained)).value,1);
   assert.equal(recovered.result.recovered,true);
@@ -229,31 +272,45 @@ async function main(){
  ]});
  const pair=await Promise.all([paired(workspace,'a','b'),paired(peer.id,'b','a')]);
  for(const result of pair)assert.equal(result.outcome,'passed',JSON.stringify(result));
- const pending=call('test_run',{workspace,target:'lab',tests:['slow.test.cjs'],files:[
-  {expected_revision:null,path:'slow.test.cjs',content:`
-    require('node:fs').writeFileSync('running','');
-    require('node:test')('blocked',async()=>new Promise(r=>setTimeout(r,20000)))`}
- ]});
- const work=path.join(home,'cache','native-worker','work');
- let slow;
- for(let i=0;i<150&&!slow;i++){
-  slow=fs.readdirSync(work).find(id=>fs.existsSync(path.join(work,id,'src','running')));
-  if(!slow)await delay(100);
+ for(const mode of ['job','execution','admin']){
+  const filename=mode+'.test.cjs';
+  const pending=call('test_run',{workspace,target:'lab',tests:[filename],files:[
+   {expected_revision:null,path:filename,content:`
+     require('node:fs').writeFileSync('running','');
+     require('node:test')('blocked',async()=>new Promise(r=>setTimeout(r,20000)))`}
+  ]});
+  const work=path.join(home,'cache','native-worker','work');
+  let slow;
+  for(let i=0;i<150&&!slow;i++){
+   slow=fs.readdirSync(work).find(id=>fs.existsSync(path.join(work,id,'src','running')));
+   if(!slow)await delay(100);
+  }
+  assert(slow,'slow test did not start');
+  const control={workspace,target:'lab',remote_run:slow};
+  const active=(await call('test_run',list)).runs.find(r=>r.run===slow);
+  assert.equal((await call('job_get',{job:active.job})).state,'running');
+  await assert.rejects(call('job_cancel',{job:active.job},'other'),/no job|not found/i);
+  const activeExecution={id:'job:'+active.job};
+  assert.equal((await call('execution_get',activeExecution)).canCancel,true);
+  await assert.rejects(call('execution_cancel',activeExecution,'other'),/no execution|not found/i);
+  const cancel=mode==='job' ? await call('job_cancel',{job:active.job})
+    : mode==='admin' ? await admin('execution/'+activeExecution.id+'/cancel',true)
+    : await call('execution_cancel',activeExecution);
+  assert.equal(cancel.remote.run,slow);
+  if(mode!=='job')assert.equal(cancel.canCancel,false);
+  assert(['cancelling','cancelled'].includes(cancel.state),JSON.stringify(cancel));
+  const stopped=await pending;
+  assert.match(stopped.error,/cancelled/);
+  assert.equal((await call('job_get',{job:active.job})).state,'cancelled');
+  const stoppedExecution=await call('execution_get',activeExecution);
+  assert.equal(stoppedExecution.state,'cancelled');
+  assert.equal(stoppedExecution.resources,0);
+  assert.equal(stoppedExecution.remote.cleanupPending,false);
+  const cancelled=await call('test_run',control);
+  assert.equal(cancelled.state,'cancelled');
+  assert.deepEqual(cancelled.events.map(e=>e.state),['queued','running','cancel_requested','cancelled']);
+  assert(!fs.existsSync(path.join(work,slow)));
  }
- assert(slow,'slow test did not start');
- const control={workspace,target:'lab',remote_run:slow};
- const active=(await call('test_run',list)).runs.find(r=>r.run===slow);
- assert.equal((await call('job_get',{job:active.job})).state,'running');
- await assert.rejects(call('job_cancel',{job:active.job},'other'),/no job|not found/i);
- const cancel=await call('job_cancel',{job:active.job});
- assert(['cancelling','cancelled'].includes(cancel.state),JSON.stringify(cancel));
- const stopped=await pending;
- assert.match(stopped.error,/cancelled/);
- assert.equal((await call('job_get',{job:active.job})).state,'cancelled');
- const cancelled=await call('test_run',control);
- assert.equal(cancelled.state,'cancelled');
- assert.deepEqual(cancelled.events.map(e=>e.state),['queued','running','cancel_requested','cancelled']);
- assert(!fs.existsSync(path.join(work,slow)));
  if(process.env.DT_GRADLE_SMOKE==='1'){
   const project=await call('workspace_create',{name:'gradle'});
   const files=[{expected_revision:null,path:'settings.gradle',content:"rootProject.name='dt-smoke'"}];
@@ -317,6 +374,12 @@ async function main(){
   config.tests.targets.lab.principals=['other'];
   fs.writeFileSync(path.join(home,'config.json'),JSON.stringify(config));
   await start('probe');
+  for(const name of ['execution_get','execution_cancel']){
+   await assert.rejects(call(name,{id:'job:'+red.job}),/principal|denied/i);
+  }
+  assert(!(await executionPage()).some(e=>e.id==='job:'+red.job || e.remote));
+  await assert.rejects(admin('execution/job:'+red.job),/principal|denied/i);
+  assert(!(await admin('jobs')).some(j=>j.id===red.job));
   for(const name of ['job_get','job_cancel','test_run']){
    await assert.rejects(call(name,{job:red.job}),/principal|denied/i);
   }

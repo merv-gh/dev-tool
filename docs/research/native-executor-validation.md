@@ -40,6 +40,28 @@ PostgreSQL 16 and a socat relay. The inputs were synthetic.
   and cache corruption. The native workflow includes a Windows runtime smoke
   test for the Linux-built pair. A Windows run is still unverified locally.
 
+## Remote execution controls
+
+* With a checkout based on `6568767`, the Intel Mac coordinator and a
+  separate Alpine Linux VM (3 vCPUs, 3.5 GiB RAM, Docker 29.5.2) ran
+  `native/paired-smoke.cjs`. The two test attempts survived separate
+  coordinator restarts. The first test connected to a disposable PostgreSQL
+  instance and returned its original verified receipt. On the second attempt,
+  `execution_get` returned the original run and parent, `execution_cancel`
+  requested a stop, and `execution_list` contained one cancelled entry for
+  that job. Confirmation took 1,612 ms in this run. The first report digest
+  was unchanged. History contained exactly two attempts. Docker showed no
+  remaining containers and only its default networks.
+* `native/smoke.cjs` checked MCP and Admin lookups after removing the
+  temporary Node and worker stores, denied another story and a different
+  WebUI user in the same story, and hid stale records after a target grant
+  was removed. It exercised three independent stop requests through
+  `job_cancel`, `execution_cancel` and the Admin execution endpoint.
+* The Rust journal tests upgraded a v3 job, rejected an unsupported page
+  size, filtered foreign owners and retired workers, included older pinned
+  records once, and preserved a pending cancellation across a restart.
+  The sample WebUI credential did not gain new grants.
+
 ## Retained results
 
 * `node native/catalog-parity.cjs` and its `--local` variant each compared

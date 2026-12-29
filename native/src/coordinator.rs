@@ -613,22 +613,69 @@ async fn job_binding(
     ))
 }
 
-async fn native_job(
-    State(c): State<Coordinator>,
-    Path((owner, job, scope)): Path<(String, String, String)>,
+async fn control(
+    c: &Coordinator,
+    owner: &str,
+    job: &str,
+    scope: &str,
     method: Method,
-) -> Api<Value> {
+) -> Result<crate::jobs::Job> {
     let lookup = || -> Result<crate::jobs::Job> {
         c.journal
-            .job(&owner, &job, &c.worker)?
+            .job(owner, job, &c.worker)?
             .filter(|b| b.scope == scope)
             .context("unknown job in this scope")
     };
     let mut record = lookup()?;
     if method == Method::DELETE && record.cancellable() {
-        c.status(&record.run, &scope, true, None).await?;
+        c.status(&record.run, scope, true, None).await?;
         record = lookup()?;
     }
+    Ok(record)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExecutionPage {
+    jobs: Vec<String>,
+    limit: usize,
+}
+
+async fn executions(
+    State(c): State<Coordinator>,
+    Path(owner): Path<String>,
+    Json(page): Json<ExecutionPage>,
+) -> Api<Value> {
+    let response = tokio::task::spawn_blocking(move || -> Result<Value> {
+        let found = c.journal.jobs(&owner, &c.worker, page.limit, &page.jobs)?;
+        let items: Vec<_> = found
+            .records
+            .into_iter()
+            .map(|j| json!({"binding":j.binding(),"execution":j.execution()}))
+            .collect();
+        Ok(json!({"items":items, "retired":found.retired}))
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
+    Ok(Json(response))
+}
+
+async fn execution(
+    State(c): State<Coordinator>,
+    Path((owner, job, scope)): Path<(String, String, String)>,
+    method: Method,
+) -> Api<Value> {
+    Ok(Json(
+        control(&c, &owner, &job, &scope, method).await?.execution(),
+    ))
+}
+
+async fn native_job(
+    State(c): State<Coordinator>,
+    Path((owner, job, scope)): Path<(String, String, String)>,
+    method: Method,
+) -> Api<Value> {
+    let record = control(&c, &owner, &job, &scope, method).await?;
     if !record.completed() {
         return Ok(Json(record.view(&job, None)));
     }
@@ -914,6 +961,11 @@ pub async fn up() -> Result<()> {
         .route("/build", post(start))
         .route("/history/{scope}", get(history))
         .route("/job/{owner}/{job}", get(job_binding))
+        .route("/executions/{owner}", post(executions))
+        .route(
+            "/execution/{owner}/{job}/{scope}",
+            get(execution).delete(execution),
+        )
         .route(
             "/job/{owner}/{job}/{scope}",
             get(native_job).delete(native_job),

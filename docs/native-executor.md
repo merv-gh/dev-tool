@@ -317,6 +317,20 @@ with its length as a four-byte big-endian integer. It excludes status events.
   jobs registered by this version. Use the same principal, story and WebUI
   identity. The workspace must still exist and the target must remain allowed.
   Reconnect using the original ID. Starting another test creates another run.
+* Use `execution_list` to find recent local executions and remote job
+  attempts together. For a known job, pass `{"id":"job:JOB_ID"}` to
+  `execution_get` or `execution_cancel`. The ID is also available as
+  `executionId` in `job_get`. The Admin Runtime and Jobs pages use the same
+  coordinator records. Access to remote executions requires the `test_run`
+  grant. The sample WebUI credential continues to use `job_get` and
+  `job_cancel`. Grant the three execution tools separately if needed.
+* Execution metadata comes from the laptop journal. Listing jobs reads no
+  report files and works during a worker outage. A `done` execution means
+  the attempt ended and its report arrived. Use `job_get` to verify the
+  report and see which tests passed. `remote.cancelPending` and
+  `remote.cleanupPending` track unconfirmed cancellation and cleanup.
+  The `stopped` count refers only to local processes. Remote cancellation
+  uses the original run ID and manifest and is retried on reconnect.
 * During an outage, `job_get` shows the last observed worker state under
   `remote`. A pending cancellation stays `cancelling` until the coordinator
   learns the outcome. A completed job can contain a failing test. Check
@@ -474,8 +488,9 @@ release and preloaded images. Stop any running preview on the test laptop.
 In its environment supply `DT_PAIR_ALIAS` and `DT_WORKER_TOKEN` for the worker,
 then run `node native/paired-smoke.cjs`. The test uses a temporary laptop
 home, starts a PostgreSQL connectivity test, restarts its own coordinator
-mid-build, and checks one run ID, ordered events and cleanup. It then cancels
-a second running test, reports the time to cleanup and checks the first
+mid-build, and checks one run ID, ordered events and cleanup. It then restarts
+during a second test, cancels the recovered execution, reports the time to
+cleanup and checks the first
 report again. The worker retains the test receipts and cache. Use an isolated
 worker for this check.
 
@@ -503,7 +518,12 @@ deployment for those capabilities. The broker uses SSH and per-run capabilities
 with separate application credentials. Mutual TLS, native storage migration,
 automatic cache reclamation and signed installers are still planned.
 
-To roll back, drain active jobs and stop the coordinator. Stop the worker with
+The coordinator upgrades its private SQLite journal to version 4 on startup.
+Older native binaries cannot open the upgraded journal. To retain an older
+native installation, stop it and back up the entire laptop home, including
+its cache, before upgrading. Keep that copy private.
+
+To roll back to Compose, drain active jobs and stop the coordinator. Stop the worker with
 `systemctl --user stop dt-worker.service`. If used, stop the PC WebUI project
 from its installation directory with
 `DT_WORKER_HOME="$PWD/.dt-worker" DT_WORKER_USER="$(id -u):$(id -g)" docker compose --env-file .env.webui -f native/compose.pc.yml down`.

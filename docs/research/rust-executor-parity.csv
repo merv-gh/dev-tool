@@ -13,10 +13,10 @@ phase,workstream,kind,group,name,baseline_result_schema,baseline_test_file_refer
 1,core,tool,history,doctor,no,0,planned,
 1,core,tool,history,dt_log,no,1,planned,
 1,core,tool,history,evaluation_evidence,no,2,planned,
-1,core,tool,history,job_cancel,no,3,contract,native/smoke.cjs and native/paired-smoke.cjs for worker cancellation only
-1,core,tool,runtime,execution_cancel,no,0,planned,
-1,core,tool,runtime,execution_get,no,0,planned,
-1,core,tool,runtime,execution_list,no,0,planned,
+1,core,tool,history,job_cancel,no,3,contract,native/smoke.cjs for worker cancellation only
+1,core,tool,runtime,execution_cancel,no,0,contract,native/smoke.cjs and native/paired-smoke.cjs for journaled remote test jobs only
+1,core,tool,runtime,execution_get,no,0,contract,native/smoke.cjs and native/paired-smoke.cjs for journaled remote test jobs only
+1,core,tool,runtime,execution_list,no,0,contract,native/smoke.cjs and native/paired-smoke.cjs for journaled remote test jobs only
 1,core,tool,runtime,metadata_edit,no,0,planned,
 1,core,tool,runtime,metadata_get,no,0,planned,
 1,core,tool,runtime,metadata_list,no,1,planned,

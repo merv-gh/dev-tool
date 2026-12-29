@@ -4,8 +4,22 @@
 use crate::{Tool, id};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+// Only correlation identifiers may be retained, never the full Node view
+// (which can carry logs, tool arguments, role grants and credentials).
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct Execution {
+    pub parent_id: Option<String>,
+    pub revision: Option<String>,
+    pub registry_revision: Option<String>,
+    pub trace_id: Option<String>,
+    pub span_id: Option<String>,
+    pub process_id: Option<u32>,
+    pub started_ms: Option<u64>,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -15,6 +29,8 @@ pub(crate) struct Binding {
     pub workspace: String,
     pub target_revision: String,
     pub profile: Tool,
+    #[serde(default)]
+    pub context: Execution,
 }
 fn valid_job(job: &str) -> bool {
     (8..=64).contains(&job.len()) && job.bytes().all(|c| c.is_ascii_alphanumeric())
@@ -44,15 +60,17 @@ impl Binding {
                     .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)),
             "invalid job binding"
         );
+        let context = serde_json::to_string(&self.context)?;
+        ensure!(context.len() <= 1024, "execution metadata too long");
         db.execute(
-            "INSERT INTO native_jobs VALUES(?,?,?,?,?,?)",
+            "INSERT INTO native_jobs(run,owner,job,workspace,target_revision,profile,context) VALUES(?,?,?,?,?,?,?)",
             params![
                 run,
                 self.owner,
                 self.job,
                 self.workspace,
                 self.target_revision,
-                serde_json::to_string(&self.profile)?
+                serde_json::to_string(&self.profile)?, context
             ],
         )?;
         Ok(())
@@ -60,6 +78,8 @@ impl Binding {
 }
 
 pub(crate) struct Job {
+    job: String,
+    context: Execution,
     pub run: String,
     pub scope: String,
     pub profile: Tool,
@@ -82,22 +102,103 @@ pub(crate) struct Job {
     uploaded: u64,
     events: Vec<Value>,
 }
+const SELECT: &str = "SELECT d.run,d.scope,j.profile,j.workspace,d.target,d.worker,d.manifest,j.target_revision,
+         d.state,d.active,d.cancel,d.pending,r.ready,d.created,d.updated,d.generation,d.ack,d.files,d.uploaded,j.job,j.context
+         FROM native_jobs j JOIN dispatch d ON d.run=j.run LEFT JOIN receipts r ON r.run=d.run";
+
+fn decode<T: serde::de::DeserializeOwned>(
+    r: &rusqlite::Row<'_>,
+    column: usize,
+) -> rusqlite::Result<T> {
+    serde_json::from_str(&r.get::<_, String>(column)?).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+fn read(r: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
+    let report: Option<bool> = r.get(12)?;
+    Ok(Job {
+        run: r.get(0)?,
+        scope: r.get(1)?,
+        profile: decode(r, 2)?,
+        workspace: r.get(3)?,
+        target: r.get(4)?,
+        worker: r.get(5)?,
+        manifest: r.get(6)?,
+        target_revision: r.get(7)?,
+        state: r.get(8)?,
+        active: r.get(9)?,
+        cancel: r.get(10)?,
+        cleanup: r.get(11)?,
+        ready: report == Some(true),
+        report,
+        created: r.get(13)?,
+        updated: r.get(14)?,
+        generation: r.get(15)?,
+        acknowledged: r.get(16)?,
+        files: r.get(17)?,
+        uploaded: r.get(18)?,
+        job: r.get(19)?,
+        context: decode(r, 20)?,
+        events: vec![],
+    })
+}
+
+pub(crate) struct Page {
+    pub records: Vec<Job>,
+    pub retired: Vec<String>,
+}
+
+// Include older local projections in the same read, so a stale running
+// record cannot survive the merge just because it fell outside the page.
+pub(crate) fn list(
+    db: &Connection,
+    owner: &str,
+    worker: &str,
+    limit: usize,
+    jobs: &[String],
+) -> Result<Page> {
+    ensure!(
+        id(owner)
+            && (1..=500).contains(&limit)
+            && jobs.len() <= 600
+            && jobs.iter().all(|j| valid_job(j)),
+        "invalid execution page"
+    );
+    let mut stmt=db.prepare(&format!("{SELECT} WHERE j.rowid IN (
+        SELECT rowid FROM (SELECT n.rowid AS rowid FROM native_jobs n JOIN dispatch d ON d.run=n.run
+          WHERE n.owner=?1 AND d.worker=?2 ORDER BY n.rowid DESC LIMIT ?3)
+        UNION SELECT rowid FROM native_jobs WHERE owner=?1 AND job IN (SELECT value FROM json_each(?4))
+    ) AND j.owner=?1 ORDER BY j.rowid DESC"))?;
+    let mut page = Page {
+        records: Vec::new(),
+        retired: Vec::new(),
+    };
+    for row in stmt.query_map(
+        params![owner, worker, limit, serde_json::to_string(jobs)?],
+        read,
+    )? {
+        let job = row?;
+        if job.worker == worker {
+            page.records.push(job);
+        } else {
+            page.retired.push(job.job);
+        }
+    }
+    Ok(page)
+}
 pub(crate) fn lookup(db: &Connection, owner: &str, job: &str, worker: &str) -> Result<Option<Job>> {
     ensure!(id(owner) && valid_job(job), "invalid job identity");
-    let row=db.query_row("SELECT d.run,d.scope,j.profile,j.workspace,d.target,d.worker,d.manifest,j.target_revision,
-         d.state,d.active,d.cancel,d.pending,r.ready,d.created,d.updated,d.generation,d.ack,d.files,d.uploaded
-         FROM native_jobs j JOIN dispatch d ON d.run=j.run LEFT JOIN receipts r ON r.run=d.run
-         WHERE j.owner=? AND j.job=? AND d.worker=?",params![owner,job,worker],|r|{
-        let profile:String=r.get(2)?;
-        let report:Option<bool>=r.get(12)?;
-        Ok(Job{run:r.get(0)?,scope:r.get(1)?,profile:serde_json::from_str(&profile)
-            .map_err(|e|rusqlite::Error::FromSqlConversionFailure(2,rusqlite::types::Type::Text,Box::new(e)))?,
-            workspace:r.get(3)?,target:r.get(4)?,worker:r.get(5)?,manifest:r.get(6)?,target_revision:r.get(7)?,
-            state:r.get(8)?,active:r.get(9)?,cancel:r.get(10)?,cleanup:r.get(11)?,ready:report==Some(true),
-            report,created:r.get(13)?,updated:r.get(14)?,generation:r.get(15)?,acknowledged:r.get(16)?,
-            files:r.get(17)?,uploaded:r.get(18)?,events:vec![]})
-    }).optional()?;
+    let row = db
+        .query_row(
+            &format!("{SELECT} WHERE j.owner=? AND j.job=?"),
+            params![owner, job],
+            read,
+        )
+        .optional()?;
     let Some(mut item) = row else { return Ok(None) };
+    // Returning None would allow a stale Node record to masquerade as
+    // local work after the operator switches to a different worker.
+    ensure!(item.worker == worker, "job belongs to a retired worker");
     let mut stmt =
         db.prepare("SELECT seq,state,at FROM transitions WHERE run=? ORDER BY seq LIMIT 64")?;
     item.events = stmt
@@ -120,19 +221,49 @@ impl Job {
             "scope":self.scope,"run":self.run,"targetRevision":self.target_revision})
     }
 
-    pub fn view(&self, job: &str, summary: Option<Value>) -> Value {
-        let (state, outcome) = if self.active && self.cancel {
+    fn state(&self, verified: bool) -> (&'static str, &'static str) {
+        if self.active && self.cancel {
             ("cancelling", "pending")
         } else if self.active || self.report == Some(false) {
             ("running", "pending")
         } else {
             match self.state.as_str() {
-                "finished" | "timeout" if self.ready && summary.is_some() => ("done", "completed"),
+                "finished" | "timeout" if self.ready && verified => ("done", "completed"),
                 "cancelled" => ("cancelled", "cancelled"),
                 "failed" | "rejected" | "aborted" => ("failed", "failed"),
                 _ => ("interrupted", "unknown"),
             }
-        };
+        }
+    }
+
+    // Execution completion describes the worker lifecycle only. Reading a
+    // test verdict still requires job_get and full evidence verification.
+    pub fn execution(&self) -> Value {
+        let (state, outcome) = self.state(true);
+        let pending = outcome == "pending";
+        let started = self.context.started_ms.unwrap_or(self.created * 1000);
+        let mut v = json!({"id":format!("job:{}",self.job),"job":self.job,"kind":"job","source":"job",
+            "state":state,"outcome":outcome,"canCancel":self.cancellable() && !self.cancel,
+            "resources":u8::from(self.active || self.cleanup),"children":0,"startedMs":started,
+            "workspace":self.workspace,"target":self.target,
+            "remote":{"worker":self.worker,"run":self.run,"generation":self.generation,
+                "manifest":self.manifest,"profile":self.profile,"state":self.state,
+                "acknowledged":self.acknowledged,"cleanupPending":self.cleanup,
+                "cancelPending":self.active && self.cancel,
+                "reportState":self.report.map(|r|if r{"ready"}else{"receiving"})}});
+        if !pending {
+            v["endedMs"] = json!((self.updated * 1000).max(started));
+        }
+        for (k, value) in json!(self.context).as_object().unwrap() {
+            if !value.is_null() {
+                v[k] = value.clone();
+            }
+        }
+        v
+    }
+
+    pub fn view(&self, job: &str, summary: Option<Value>) -> Value {
+        let (state, outcome) = self.state(summary.is_some());
         let mut v = json!({"id":job,"executionId":format!("job:{job}"),"state":state,"outcome":outcome,
         "title":format!("tests in {}",self.workspace),"workspace":self.workspace,"target":self.target,
         "started":self.created,"updated":self.updated,"remote":{

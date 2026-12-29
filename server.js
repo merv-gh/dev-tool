@@ -238,16 +238,16 @@ const routes = [
   ['GET', '/api/admin/workbench/run/*', true, (req, res, url) => send(res, 200, require('./lib/workbench').state(url.pathname.split('/').pop()))],
   ['GET', '/api/admin/workbench/evidence/*', true, (req, res, url) => send(res, 200, require('./lib/workbench').evidence(url.pathname.split('/').pop()))],
   ['POST', '/api/admin/workbench/assist', true, async (req, res) => { const body = await readJsonBody(req); send(res, 200, await require('./lib/execution').run({ kind: 'tool', tool: 'workbench_help', source: 'workbench', signal: req.dtSignal }, () => require('./lib/workbench').assist(body))); }],
-  ['POST', '/api/admin/job/*/cancel', true, (req, res, url) => {
-    try { send(res, 200, require('./lib/jobs').cancel(url.pathname.split('/').slice(-2)[0], 'cancelled from /admin')); } catch (e) { send(res, 404, { error: e.message }); }
+  ['POST', '/api/admin/job/*/cancel', true, async (req, res, url) => {
+    try { send(res, 200, await require('./lib/native-runner').controlJob(url.pathname.split('/').slice(-2)[0], {cancel:true,reason:'cancelled from /admin'})); } catch (e) { send(res, 404, { error: e.message }); }
   }],
   ['POST', '/api/admin/tools/reload', true, async (req, res) => send(res, 200, await tools.reload(await readJsonBody(req)))],
   ['POST', '/api/admin/refresh', true, async (req, res) => {
     try { const job = require('./lib/indexer').refresh(await readJsonBody(req)); send(res, 202, { id: job.id, key: job.key, state: job.state }); }
     catch (e) { send(res, 400, { error: e.message }); }
   }],
-  ['GET', '/api/admin/jobs', true, (req, res) => send(res, 200, require('./lib/jobs').list(50))],
-  ['GET', '/api/admin/job/*', true, (req, res, url) => { const j = require('./lib/jobs').get(url.pathname.split('/').pop()); j ? send(res, 200, j) : send(res, 404, { error: 'no such job' }); }],
+  ['GET', '/api/admin/jobs', true, async (req, res) => send(res, 200, (await require('./lib/native-runner').recent({limit:0,jobLimit:50})).jobs)],
+  ['GET', '/api/admin/job/*', true, async (req, res, url) => { const j = await require('./lib/native-runner').controlJob(url.pathname.split('/').pop()); j ? send(res, 200, j) : send(res, 404, { error: 'no such job' }); }],
   ['GET', '/api/admin/object', true, (req, res, url) => send(res, 200, admin.object(url.searchParams.get('env') || envNames()[0], url.searchParams.get('name') || ''))],
   ['GET', '/api/admin/config', true, (req, res) => send(res, 200, admin.readConfig())],
   ['POST', '/api/admin/config', true, async (req, res) => {

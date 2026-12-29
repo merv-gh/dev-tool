@@ -107,6 +107,9 @@ const server=new Server({hostKeys:[key]},client=>{
      });
    });
    forwards.push(listener);
+   // Like sshd, release the reverse port when its SSH session ends. A
+   // recovered coordinator must be able to acquire both forwards again.
+   client.once('close',()=>listener.close());
    listener.listen(bindPort,bindAddr,()=>accept());
  });
  client.on('tcpip',(accept,reject,info)=>{
@@ -158,6 +161,16 @@ async function main(){
  const verifyHttps=useHttps?await privateFixture(config):null;
  fs.writeFileSync(path.join(home,'config.json'),JSON.stringify(config));
  for(const name of ['dt-worker','dt']){
+  if(name==='dt' && process.env.DT_TEST_NATIVE_DOCKER==='1'){
+   // Reuse the isolated worker, SSH server and image set from this fixture.
+   // paired-smoke starts and stops its own coordinators on the same ports.
+   const pair=spawn(process.execPath,[path.join(__dirname,'paired-smoke.cjs')],{
+    stdio:'inherit',env:{...env,DT_PAIR_ALIAS:'synthetic',DT_WORKER_TOKEN:workerKey,DT_PAIR_UI_TOKEN:token}
+   });
+   children.push(pair);
+   const [code]=await once(pair,'exit');
+   assert.equal(code,0,'Recovery over the test SSH connection failed');
+  }
   const proc=spawn(exe(name),[],{stdio:'inherit',env,cwd:name==='dt-worker'?pc:process.cwd()});
   children.push(proc);
  }

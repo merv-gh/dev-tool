@@ -18330,7 +18330,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "04b635e50a2066940fa4e4549b2a6eb374e2bef40314edbfad3e5b9939160f61",
+      sourceDigest: "92ea1b793db13f0671fa397bd2ada5121ae2c89a8da5071838b161cf197c8495",
       machines: [
         {
           id: "IO.atomic-file",
@@ -19804,7 +19804,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/tools.js",
-              line: 1116,
+              line: 1115,
               snippet: "const activation=require('./state-machine').create(require('./lifecycles').registry,prior?'active':'missing');"
             }
           ],
@@ -62348,20 +62348,31 @@ var require_native_runner = __commonJS({
       const { scopeKey, webui } = A.current();
       return crypto.createHash("sha256").update(JSON.stringify([scopeKey, webui?.user || null])).digest("hex");
     }
-    async function job(id, { cancel = false, workspace, local } = {}) {
-      if (!process.env.DT_NATIVE_URL || typeof id !== "string" || !/^[a-zA-Z0-9]{8,64}$/.test(id)) return null;
-      if (local && !local.key?.startsWith("tests:")) return null;
-      if (local && (local.owner?.webui?.user || null) !== (A.current().webui?.user || null)) throw A.deny();
-      const route = "/job/" + jobOwner() + "/" + id;
-      const binding = await request(route, "GET");
-      if (!binding) return null;
+    var jobId = /^[a-zA-Z0-9]{8,64}$/;
+    var sameUser = (item) => (item.owner?.webui?.user || null) === (A.current().webui?.user || null);
+    function authorize(binding, { workspace, local } = {}, cache) {
       A.checkTool("test_run");
       if (workspace !== void 0 && binding.workspace !== workspace) throw Error("test job belongs to a different workspace");
       if (local && !local.key.startsWith("tests:" + binding.workspace + ":")) throw A.deny();
-      require_workspace().checkId(binding.workspace, { recordUse: false });
-      const t = require_test_targets().resolve(binding.target);
+      if (!cache?.workspaces.has(binding.workspace)) {
+        require_workspace().checkId(binding.workspace, { recordUse: false });
+        cache?.workspaces.add(binding.workspace);
+      }
+      const t = cache?.targets.get(binding.target) || require_test_targets().resolve(binding.target);
+      cache?.targets.set(binding.target, t);
       const key = scope(binding.workspace, binding.target);
       if (binding.scope !== key || t.worker !== binding.worker) throw A.deny();
+      return t;
+    }
+    async function job(id, { cancel = false, workspace, local } = {}) {
+      if (!process.env.DT_NATIVE_URL || typeof id !== "string" || !jobId.test(id)) return null;
+      if (local && !sameUser(local)) throw A.deny();
+      if (local && !local.key?.startsWith("tests:")) return null;
+      const route = "/job/" + jobOwner() + "/" + id;
+      const binding = await request(route, "GET");
+      if (!binding) return null;
+      const t = authorize(binding, { workspace, local });
+      const key = binding.scope;
       const v = await request(route + "/" + key, cancel ? "DELETE" : "GET");
       if (v.remote.run !== binding.run || v.id !== id) throw A.deny();
       if (t.metadata.manifestSha256 !== binding.targetRevision) v.remote.targetChanged = true;
@@ -62375,6 +62386,94 @@ var require_native_runner = __commonJS({
       }
       const privacy = require_execution_privacy();
       return privacy.clean(v, (s) => privacy.mask(s, Object.values(t.env)));
+    }
+    async function controlJob(id, { cancel = false, reason } = {}) {
+      const J = require_jobs();
+      const local = J.get(id);
+      return await job(id, { local, cancel }) || (cancel ? J.cancel(id, reason) : local);
+    }
+    function executionContext(id) {
+      const record = E.get("job:" + id);
+      if (!record) return {};
+      const { parentId, revision, registryRevision, traceId, spanId, processId, startedAt } = record;
+      return { parentId, revision, registryRevision, traceId, spanId, processId, startedMs: Date.parse(startedAt) };
+    }
+    function executionView(record, binding, target, local) {
+      const { startedMs, endedMs, ...item } = record;
+      if (item.remote.run !== binding.run || item.id !== "job:" + item.job || item.workspace !== binding.workspace || item.target !== binding.target) throw A.deny();
+      if (target.metadata.manifestSha256 !== binding.targetRevision) item.remote.targetChanged = true;
+      const { principalId, storyId, scopeKey, multiUser, webui } = A.current();
+      item.owner = { principalId, storyId, scopeKey, multiUser, ...webui && { webui: { chat: webui.chat, user: webui.user } } };
+      item.title = item.tool = "tests in " + item.workspace;
+      item.parentId ??= local?.parentId ?? null;
+      item.startedAt = new Date(startedMs).toISOString();
+      if (endedMs !== void 0) item.endedAt = new Date(endedMs).toISOString();
+      item.ms = Math.max(0, (endedMs ?? Date.now()) - startedMs);
+      return item;
+    }
+    async function execution(id, { cancel = false, reason } = {}) {
+      const fallback = () => cancel ? E.cancel(id, reason) : E.get(id);
+      if (!process.env.DT_NATIVE_URL) return fallback();
+      const local = E.get(id);
+      if (local && !sameUser(local)) throw A.deny();
+      const key = typeof id === "string" && id.startsWith("job:") && id.slice(4);
+      if (!key || !jobId.test(key)) return fallback();
+      const route = "/" + jobOwner() + "/" + key;
+      const binding = await request("/job" + route, "GET");
+      if (!binding) return fallback();
+      const t = authorize(binding);
+      const record = await request("/execution" + route + "/" + binding.scope, cancel ? "DELETE" : "GET");
+      if (record.id !== id) throw A.deny();
+      const result = executionView(record, binding, t, local);
+      if (cancel) result.stopped = 0;
+      return result;
+    }
+    async function recent({ limit = 100, jobLimit = 0 } = {}) {
+      const J = require_jobs();
+      if (!process.env.DT_NATIVE_URL) return {
+        executions: limit ? E.list({ limit }) : [],
+        jobs: jobLimit ? J.list(jobLimit) : []
+      };
+      limit = Math.max(0, Math.min(500, limit));
+      const executions = new Map((limit ? E.list({ limit: 500 }) : []).filter(sameUser).map((e) => [e.id, e]));
+      const jobs = new Map((jobLimit ? J.list(100) : []).filter(sameUser).map((j) => [j.id, j]));
+      const ids = /* @__PURE__ */ new Set([...jobs.keys(), ...[...executions.keys()].filter((id) => id.startsWith("job:")).map((id) => id.slice(4))]);
+      const page = await request("/executions/" + jobOwner(), "POST", {
+        limit: Math.max(limit, jobLimit, 1),
+        jobs: [...ids].filter((id) => jobId.test(id))
+      });
+      for (const id of page.retired) {
+        executions.delete("job:" + id);
+        jobs.delete(id);
+      }
+      const cache = { workspaces: /* @__PURE__ */ new Set(), targets: /* @__PURE__ */ new Map() };
+      for (const { binding, execution: record } of page.items) {
+        const local = executions.get(record.id);
+        const prior = jobs.get(record.job);
+        executions.delete(record.id);
+        jobs.delete(record.job);
+        let target;
+        try {
+          target = authorize(binding, { local: prior }, cache);
+        } catch {
+          continue;
+        }
+        const v = executionView(record, binding, target, local);
+        if (limit) executions.set(v.id, v);
+        if (jobLimit) {
+          const { id, job: job2, source, kind, tool, children, resources, ...meta } = v;
+          jobs.set(job2, {
+            ...meta,
+            id: job2,
+            executionId: id,
+            log: [],
+            key: prior?.key,
+            cleanup: { state: v.state, children, resources, incomplete: Number(v.remote.cleanupPending) }
+          });
+        }
+      }
+      const newest = (rows, n) => [...rows.values()].sort((a, b) => String(b.startedAt || "").localeCompare(String(a.startedAt || ""))).slice(0, n);
+      return { executions: newest(executions, limit), jobs: newest(jobs, jobLimit) };
     }
     function reportInfo(status) {
       if (!status.artifact || status.cleanup_pending) return {};
@@ -62406,7 +62505,7 @@ var require_native_runner = __commonJS({
           selectors,
           timeout_ms: timeoutMs,
           bindings: target.env,
-          ...nativeJob && { job: { owner: jobOwner(), job: nativeJob, workspace: id, targetRevision: target.metadata.manifestSha256, profile: tool } }
+          ...nativeJob && { job: { context: executionContext(nativeJob), owner: jobOwner(), job: nativeJob, workspace: id, targetRevision: target.metadata.manifestSha256, profile: tool } }
         }, Math.max(6e4, Math.min(timeoutMs, 36e5)));
         log("Uploaded " + receipt.uploaded + " of " + receipt.files + " source blobs");
         if (receipt.acknowledged === false) log("Waiting for confirmation of the original dispatch " + run2);
@@ -62488,7 +62587,7 @@ var require_native_runner = __commonJS({
       const result = await request("/history/" + scope(workspace, target), "GET");
       return { workspace, target, ...result };
     }
-    module2.exports = { run, job, configured, validate, inspect, probe, history };
+    module2.exports = { run, job, controlJob, execution, recent, configured, validate, inspect, probe, history };
   }
 });
 
@@ -94244,7 +94343,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "04b635e50a2066940fa4e4549b2a6eb374e2bef40314edbfad3e5b9939160f61";
+      if (true) return "92ea1b793db13f0671fa397bd2ada5121ae2c89a8da5071838b161cf197c8495";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -94436,8 +94535,7 @@ var require_tools_global_context = __commonJS({
       const id = str("Stable project scope id, e.g. postgres-snapshotter; private to this principal across chats");
       return [
         { name: "job_get", description: "Read one owned retained background job, its progress, result and execution outcome without restarting it. Use inside the same global_context scope that started a persistent project program. Transport loss or interrupted state does not establish a successful effect.", input: { job: str("Job id returned by an action") }, required: ["job"], run: async (a) => {
-          const local = require_jobs().get(a.job);
-          const job = await require_native_runner().job(a.job, { local }) || local;
+          const job = await require_native_runner().controlJob(a.job);
           if (!job) throw Object.assign(new Error("Job not found in this scope"), { code: "DT_NOT_FOUND", statusCode: 404 });
           return require_tools_semantic().jobView(job);
         } },
@@ -100385,13 +100483,13 @@ var require_tools_runtime = __commonJS({
         } },
         { name: "code_wait", description: "Observe an owned code cell with an output cursor. A wait timeout returns running state; it does not stop the cell or repeat tools.", input: { id: str("Cell id from code_start"), cursor: int("Last observed output cursor", 0), waitMs: int("Observation wait, up to 30000 ms", 1e3) }, required: ["id"], run: async (a) => view(await require_js().wait(a.id, a)) },
         { name: "code_cancel", description: "Request cancellation of an owned cell and its unfinished nested work. Cleanup and unknown outcomes remain visible.", input: { id: str("Cell id"), reason: str("Cancellation reason") }, required: ["id"], run: (a) => view(require_js().cancel(a.id, a.reason)) },
-        { name: "execution_list", description: "List recent executions in the authenticated user and chat/story scope, including cancellation and cleanup state.", input: { limit: int("Maximum entries", 50) }, run: (a) => ({ executions: require_execution().list(a) }) },
-        { name: "execution_get", description: "Inspect one owned execution, its parent and resource cleanup state.", input: { id: str("Execution id") }, required: ["id"], run: (a) => {
-          const r = require_execution().get(a.id);
+        { name: "execution_list", description: "List recent executions in the authenticated user and chat/story scope, including cancellation and cleanup state.", input: { limit: int("Maximum entries", 50) }, run: async (a) => ({ executions: (await require_native_runner().recent({ limit: Math.max(1, a.limit ?? 100) })).executions }) },
+        { name: "execution_get", description: "Inspect one owned execution, its parent and resource cleanup state.", input: { id: str("Execution id") }, required: ["id"], run: async (a) => {
+          const r = await require_native_runner().execution(a.id);
           if (!r) throw Object.assign(Error("Execution not found in this story"), { code: "DT_NOT_FOUND", statusCode: 404 });
           return r;
         } },
-        { name: "execution_cancel", description: "Cancel one owned execution and its child work; unrelated stories continue.", input: { id: str("Execution id"), reason: str("Reason") }, required: ["id"], run: (a) => require_execution().cancel(a.id, a.reason) },
+        { name: "execution_cancel", description: "Cancel one owned execution and its child work; unrelated stories continue.", input: { id: str("Execution id"), reason: str("Reason") }, required: ["id"], run: (a) => require_native_runner().execution(a.id, { cancel: true, reason: a.reason }) },
         { name: "metadata_list", description: "Read paged operational metadata for this story: calls, jobs or executions. Annotations are separate from execution facts.", input: { kind: { type: "string", enum: ["calls", "jobs", "executions"], default: "calls" }, limit: int("Page size", 50), before: str("Cursor from the previous page") }, run: (a) => require_state_store().list(a) },
         { name: "metadata_get", description: "Read one owned operational record and its annotation revision.", input: { kind: { type: "string", enum: ["calls", "jobs", "executions"] }, id: str("Record id") }, required: ["kind", "id"], run: (a) => require_state_store().get(a.kind, a.id) },
         { name: "metadata_edit", description: "Edit only label, notes and tags on an owned operational record. Supply expected_revision; execution facts and ownership cannot be edited.", input: { kind: { type: "string", enum: ["calls", "jobs", "executions"] }, id: str("Record id"), expected_revision: { type: "integer", minimum: 1 }, patch: { type: "object", properties: { label: str("Label"), notes: str("Notes"), tags: { type: "array", items: { type: "string" }, maxItems: 32 } }, additionalProperties: false } }, required: ["kind", "id", "expected_revision", "patch"], run: (a) => require_state_store().edit(a.kind, a.id, a) }
@@ -106175,8 +106273,7 @@ var require_tools = __commonJS({
         input: { job: str('Job id (from a "running" answer, call_history or /admin Jobs)') },
         required: ["job"],
         run: async (a) => {
-          const J = require_jobs();
-          return await require_native_runner().job(a.job, { local: J.get(a.job), cancel: true }) || J.cancel(a.job, "cancelled by request");
+          return require_native_runner().controlJob(a.job, { cancel: true, reason: "cancelled by request" });
         }
       },
       {
@@ -109215,14 +109312,14 @@ var require_cors = __commonJS({
 var require_runtime_admin = __commonJS({
   "lib/runtime-admin.js"(exports2, module2) {
     var A = require_access();
-    var E = require_execution();
+    var R = require_native_runner();
     var S = require_state_store();
     async function status() {
       try {
         await S.flush();
       } catch {
       }
-      return { identity: A.owner(), executions: E.list({ limit: 100 }), jobs: require_jobs().list(50), storage: S.status(), config: { ...require_tools().registryStatus(), ...require_config().generation(), registryRevision: require_tools().registryStatus().revision }, scheduler: require_limit().status(), ...A.current().role === "admin" ? { resultStorage: require_results().storage(), operations: require_operational_metrics().snapshot(), catalogs: require_config().envNames().map((env) => ({ env, ...require_catalog_store().status(env) })) } : {}, runtimes: require_js().runtimes(), cells: require_js().cells(), trace: require_trace4().export({ lines: 300 }) };
+      return { identity: A.owner(), ...await R.recent({ limit: 100, jobLimit: 50 }), storage: S.status(), config: { ...require_tools().registryStatus(), ...require_config().generation(), registryRevision: require_tools().registryStatus().revision }, scheduler: require_limit().status(), ...A.current().role === "admin" ? { resultStorage: require_results().storage(), operations: require_operational_metrics().snapshot(), catalogs: require_config().envNames().map((env) => ({ env, ...require_catalog_store().status(env) })) } : {}, runtimes: require_js().runtimes(), cells: require_js().cells(), trace: require_trace4().export({ lines: 300 }) };
     }
     async function handle(req, res, url, send, readBody) {
       const p = url.pathname;
@@ -109267,7 +109364,7 @@ var require_runtime_admin = __commonJS({
       }
       if (req.method === "GET" && p === "/api/admin/runtime/trace") {
         const id = url.searchParams.get("execution");
-        if (id && !E.get(id)) {
+        if (id && !await R.execution(id)) {
           send(res, 404, { error: "No execution in this story" });
           return true;
         }
@@ -109278,13 +109375,13 @@ var require_runtime_admin = __commonJS({
       if (execution) {
         const id = decodeURIComponent(execution[1]);
         if (req.method === "GET" && !execution[2]) {
-          const item = E.get(id);
+          const item = await R.execution(id);
           send(res, item ? 200 : 404, item || { error: "Execution not found" });
           return true;
         }
         if (req.method === "POST" && execution[2]) {
           const b = await readBody(req);
-          send(res, 200, E.cancel(id, b.reason || "Cancelled from Admin"));
+          send(res, 200, await R.execution(id, { cancel: true, reason: b.reason || "Cancelled from Admin" }));
           return true;
         }
       }
@@ -113545,9 +113642,9 @@ var require_server2 = __commonJS({
         const body = await readJsonBody(req);
         send(res, 200, await require_execution().run({ kind: "tool", tool: "workbench_help", source: "workbench", signal: req.dtSignal }, () => require_workbench().assist(body)));
       }],
-      ["POST", "/api/admin/job/*/cancel", true, (req, res, url) => {
+      ["POST", "/api/admin/job/*/cancel", true, async (req, res, url) => {
         try {
-          send(res, 200, require_jobs().cancel(url.pathname.split("/").slice(-2)[0], "cancelled from /admin"));
+          send(res, 200, await require_native_runner().controlJob(url.pathname.split("/").slice(-2)[0], { cancel: true, reason: "cancelled from /admin" }));
         } catch (e) {
           send(res, 404, { error: e.message });
         }
@@ -113561,9 +113658,9 @@ var require_server2 = __commonJS({
           send(res, 400, { error: e.message });
         }
       }],
-      ["GET", "/api/admin/jobs", true, (req, res) => send(res, 200, require_jobs().list(50))],
-      ["GET", "/api/admin/job/*", true, (req, res, url) => {
-        const j = require_jobs().get(url.pathname.split("/").pop());
+      ["GET", "/api/admin/jobs", true, async (req, res) => send(res, 200, (await require_native_runner().recent({ limit: 0, jobLimit: 50 })).jobs)],
+      ["GET", "/api/admin/job/*", true, async (req, res, url) => {
+        const j = await require_native_runner().controlJob(url.pathname.split("/").pop());
         j ? send(res, 200, j) : send(res, 404, { error: "no such job" });
       }],
       ["GET", "/api/admin/object", true, (req, res, url) => send(res, 200, admin.object(url.searchParams.get("env") || envNames2()[0], url.searchParams.get("name") || ""))],

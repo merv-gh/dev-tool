@@ -73,7 +73,7 @@ impl Dispatches {
         let mut db = Connection::open(dir.join("coordinator.sqlite"))?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         ensure!(
-            (0..=3).contains(&version),
+            (0..=4).contains(&version),
             "unsupported coordinator journal version"
         );
         db.execute_batch(
@@ -132,6 +132,13 @@ impl Dispatches {
         if version < 3 {
             crate::jobs::schema(&tx)?;
             tx.execute_batch("PRAGMA user_version=3;")?;
+        }
+        if version < 4 {
+            tx.execute_batch(
+                "ALTER TABLE native_jobs ADD COLUMN context TEXT NOT NULL DEFAULT '{}';
+                CREATE INDEX owner_jobs ON native_jobs(owner);
+                PRAGMA user_version=4;",
+            )?;
         }
         // The only path from staging to POST commits 'unknown' before the
         // network write. Anything left staging never reached the worker.
@@ -359,6 +366,16 @@ impl Dispatches {
         Ok(())
     }
 
+    pub fn jobs(
+        &self,
+        owner: &str,
+        worker: &str,
+        limit: usize,
+        jobs: &[String],
+    ) -> Result<crate::jobs::Page> {
+        crate::jobs::list(&self.0.lock().unwrap(), owner, worker, limit, jobs)
+    }
+
     pub fn job(&self, owner: &str, job: &str, worker: &str) -> Result<Option<crate::jobs::Job>> {
         crate::jobs::lookup(&self.0.lock().unwrap(), owner, job, worker)
     }
@@ -433,6 +450,10 @@ mod tests {
             profile: crate::Tool::Node,
             workspace: "w1".into(),
             target_revision: nonce(),
+            context: crate::jobs::Execution {
+                parent_id: Some("parent".into()),
+                ..Default::default()
+            },
         };
         {
             let d = Dispatches::open(home.path()).unwrap();
@@ -447,11 +468,7 @@ mod tests {
         }
         let d = Dispatches::open(home.path()).unwrap();
         assert!(d.job(&nonce(), &binding.job, "lab").unwrap().is_none());
-        assert!(
-            d.job(&binding.owner, &binding.job, "other")
-                .unwrap()
-                .is_none()
-        );
+        assert!(d.job(&binding.owner, &binding.job, "other").is_err());
         let job = d.job(&binding.owner, &binding.job, "lab").unwrap().unwrap();
         assert_eq!(job.scope, scope);
         assert_eq!(job.run, run);
@@ -460,6 +477,87 @@ mod tests {
         d.record(&run, &scope, "lab", true).unwrap();
         let job = d.job(&binding.owner, &binding.job, "lab").unwrap().unwrap();
         assert_eq!(job.view(&binding.job, None)["state"], "cancelling");
+        drop(d);
+        let d = Dispatches::open(home.path()).unwrap();
+        let page = d.jobs(&binding.owner, "lab", 1, &[]).unwrap();
+        let view = page.records[0].execution();
+        assert_eq!(view["state"], "cancelling");
+        assert_eq!(view["canCancel"], false);
+        assert_eq!(view["remote"]["cancelPending"], true);
+        assert_eq!(view["parentId"], "parent");
+        assert!(view.get("endedMs").is_none());
+    }
+
+    #[test]
+    fn upgrade_v3_and_page_only_owned_executions() {
+        let home = tempfile::tempdir().unwrap();
+        let owner = nonce();
+        let older = nonce();
+        let latest = nonce();
+        let bind = |job: &str| crate::jobs::Binding {
+            job: job.into(),
+            owner: owner.clone(),
+            profile: crate::Tool::Node,
+            workspace: "w1".into(),
+            target_revision: nonce(),
+            context: Default::default(),
+        };
+        {
+            let d = Dispatches::open(home.path()).unwrap();
+            d.reserve(&older, &nonce(), "t", "lab", Some(&bind("older123")))
+                .unwrap();
+            // Recreate a journal from before execution correlation was added.
+            d.0.lock()
+                .unwrap()
+                .execute_batch(
+                    "DROP INDEX owner_jobs;
+                ALTER TABLE native_jobs DROP COLUMN context; PRAGMA user_version=3;",
+                )
+                .unwrap();
+        }
+        let d = Dispatches::open(home.path()).unwrap();
+        d.reserve(&latest, &nonce(), "t", "lab", Some(&bind("latest123")))
+            .unwrap();
+        d.reserve(
+            &nonce(),
+            &nonce(),
+            "t",
+            "elsewhere",
+            Some(&bind("other123")),
+        )
+        .unwrap();
+        let foreign = crate::jobs::Binding {
+            owner: nonce(),
+            ..bind("foreign123")
+        };
+        d.reserve(&nonce(), &nonce(), "t", "lab", Some(&foreign))
+            .unwrap();
+        let local = vec![
+            "older123".into(),
+            "latest123".into(),
+            "other123".into(),
+            "foreign123".into(),
+        ];
+        assert!(
+            d.jobs(&nonce(), "lab", 500, &local)
+                .unwrap()
+                .records
+                .is_empty()
+        );
+        assert!(d.jobs(&owner, "lab", 501, &[]).is_err());
+        assert!(d.jobs(&owner, "lab", 50, &["bad/id".into()]).is_err());
+        assert_eq!(d.jobs(&owner, "lab", 1, &[]).unwrap().records.len(), 1);
+        let page = d.jobs(&owner, "lab", 1, &local).unwrap();
+        assert_eq!(page.retired, ["other123"]);
+        let page = page.records;
+        assert_eq!(page.len(), 2);
+        assert_eq!(page[0].run, latest);
+        assert_eq!(page[1].run, older);
+        let old = page[1].execution();
+        assert_eq!(old["id"], "job:older123");
+        assert_eq!(old["state"], "failed");
+        assert!(old["startedMs"].is_u64() && old["endedMs"].is_u64());
+        assert!(old.get("parentId").is_none());
     }
 
     #[test]
