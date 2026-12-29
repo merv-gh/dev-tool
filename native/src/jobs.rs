@@ -104,11 +104,12 @@ pub(crate) struct Job {
     route_usage: Vec<Value>,
     admission: Option<crate::admission::Admission>,
     postgres: Option<crate::database::Receipt>,
+    lease: Option<crate::leases::Reference>,
 }
 const SELECT: &str = "SELECT d.run,d.scope,j.profile,j.workspace,d.target,d.worker,d.manifest,j.target_revision,
          d.state,d.active,d.cancel,d.pending,r.ready,d.created,d.updated,d.generation,d.ack,d.files,d.uploaded,j.job,j.context,
          (SELECT json_group_array(json(stats)) FROM route_usage u WHERE u.run=d.run),
-         COALESCE((SELECT stats FROM admissions a WHERE a.run=d.run),'null'),COALESCE((SELECT stats FROM database_receipts WHERE run=d.run),'null') FROM native_jobs j JOIN dispatch d ON d.run=j.run LEFT JOIN receipts r ON r.run=d.run";
+         COALESCE((SELECT stats FROM admissions a WHERE a.run=d.run),'null'),COALESCE((SELECT stats FROM database_receipts WHERE run=d.run),'null'),COALESCE((SELECT stats FROM lease_receipts WHERE run=d.run),'null') FROM native_jobs j JOIN dispatch d ON d.run=j.run LEFT JOIN receipts r ON r.run=d.run";
 
 pub(crate) fn decode<T: serde::de::DeserializeOwned>(
     r: &rusqlite::Row<'_>,
@@ -146,6 +147,7 @@ fn read(r: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
         route_usage: decode(r, 21)?,
         admission: decode(r, 22)?,
         postgres: decode(r, 23)?,
+        lease: decode(r, 24)?,
         events: vec![],
     })
 }
@@ -304,6 +306,9 @@ impl Job {
                 }
                 if self.postgres.is_some() {
                     result["execution"]["host"]["postgres"] = json!(self.postgres);
+                }
+                if self.lease.is_some() {
+                    result["execution"]["host"]["serviceLease"] = json!(self.lease);
                 }
                 v["result"] = result;
             }

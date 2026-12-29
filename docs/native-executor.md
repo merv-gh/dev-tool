@@ -608,6 +608,94 @@ the last save. Set `ttl_ms` from 60000 to 604800000 on a persistent write.
 Expiry removes the checkpoint on the worker's next sweep or startup. The
 source files and test evidence follow their own retention policies.
 
+## Keep a PostgreSQL or Redis environment running between tests
+
+A v2 dependency lease keeps one container and a private bridge on the PC
+until expiry or stop. Successive tests share its actual state, including
+writes made before a failed test. Use a
+[PostgreSQL reference](#prepare-a-postgresql-reference-and-choose-how-to-run-tests)
+instead when each test needs an independent clone.
+
+Use the same release on both hosts. `./executor install-worker --pull`
+preloads the default images, including `redis:7-alpine`. Operators may
+set `DT_REDIS_IMAGE` and `DT_PG_IMAGE` in the worker's `.env.worker`.
+The worker pins the installed image ID when saving a definition. It never
+pulls images for a tool call. Use an account with the relevant `service_env_*`
+tools, `test_run` and access to both `lab-offline` and `lab-pg` on worker
+`lab`. The basic WebUI starter list omits the environment tools.
+
+1. Call `service_env_plan` with `{"version":2}` to list available templates,
+   resource requirements, limits, probes and binding names. To preview
+   one definition pass the `definition` object below without the revision.
+2. Call `service_env_save` with these arguments. Change the template to
+   `postgres` for a database. On update pass the previous `revision` in
+   `expected_revision`. Existing runs retain their original image and definition.
+
+```json
+{
+  "definition": {
+    "version": 2,
+    "worker": "lab",
+    "name": "cart-tests",
+    "template": "redis-cache",
+    "ttl_ms": 1800000
+  },
+  "expected_revision": null
+}
+```
+
+3. Call `service_env_start` with
+   `{"definition":"native-def-cart-tests","idempotency_key":"branch-a-1"}`.
+   Reuse the key to recover the same run after a lost response. Use a new
+   key to start a separate instance. Check `service_env_status` with the
+   returned `id` until `state` is `ready`. Pass `{"version":2}` alone to list
+   your saved definitions and latest 50 runs across chats.
+4. Call `service_env_bindings` with that run ID. Copy `target` and
+   `service_lease` from the response into `test_run`, for example
+
+```json
+{
+  "workspace": "WORKSPACE_ID",
+  "target": "lab-offline",
+  "tests": ["CartTest"],
+  "service_lease": {
+    "id": "RUN_ID",
+    "generation": 1,
+    "binding": "redis"
+  }
+}
+```
+
+The build reaches only the dependency bridge. Redis uses `redis:6379`
+with `REDIS_URL` and Spring Data Redis host and port variables. PostgreSQL uses
+`postgres:5432` with `DATABASE_URL` and the Spring datasource variables.
+No host port is published. Only one consumer may use the lease at once.
+A live target, VPN route, inline database or fixture cannot share this job.
+
+5. To check effects independently, call `service_env_request` with
+   `{"id":"RUN_ID","kind":"observe","expected_generation":1,"object":"cart"}`.
+   It returns 0 or 1 for Redis key existence, or the row count of a PostgreSQL
+   table in `public`. Names accept up to 63 ASCII letters, digits and underscores.
+   Status retains the latest 32 observations. `service_env_logs` returns the
+   last 64 lifecycle events. Raw database logs and credentials are excluded.
+6. Call `service_env_control` with
+   `{"id":"RUN_ID","action":"stop","expected_generation":1}` and poll status
+   for `stopped`. Stop also cancels an active build. Use `renew` with `ttl_ms`
+   between 60000 and 86400000 for a new expiry. Both `reset` and `restart`
+   require an idle lease, discard its data and create a fresh generation.
+   Read the new bindings before submitting another test.
+
+Each owner can keep up to two active leases, the worker up to eight, subject to
+available CPU and memory. The worker stores definitions, ownership, deadlines
+and cleanup state in `.dt-worker/leases.sqlite`. Docker labels record the
+original deadline of each generation. The journal tracks renewals. The worker
+enforces expiry even while the laptop is offline. During worker downtime
+cleanup waits for recovery. A restart verifies the original container, start
+time, network, labels and health before resuming a ready lease. An interrupted
+allocation is cleaned up. `cleanup_pending` retains capacity while Docker is
+unavailable, another container is attached or ownership is ambiguous.
+Review conflicting resources on the PC. The worker retries automatically.
+
 ## Use the laptop network for a build
 
 Use this profile for trusted code that needs several internal APIs,
@@ -797,7 +885,10 @@ compile and execute an actual offline Java test instead. After `npm ci --ignore-
 and a native build, `node native/ssh-smoke.cjs` uses OpenSSH with temporary
 keys and a local test server. On Linux set `DT_TEST_NATIVE_DOCKER=1` to add
 the disposable PostgreSQL and Node containers. Add `DT_TEST_NATIVE_DATABASES=1`
-to exercise SQL seeds, custom dumps, template isolation and revision checks. CI also runs
+to exercise SQL seeds, custom dumps, template isolation and revision checks.
+With PostgreSQL, Redis and Node images preloaded, set `DT_TEST_NATIVE_LEASES=1`
+to check v2 bindings, restart, cancellation and cleanup with the laptop offline.
+CI also runs
 `DT_TEST_NATIVE_HTTPS=1` on a disposable Linux host with a dummy interface
 and test DNS entry. The Node and Gradle JUnit clients validate the synthetic
 certificate. The service checks the TLS hostname and source address. A separate
@@ -832,7 +923,7 @@ checksums, sends a PostgreSQL SSLRequest in each run, checks for two distinct
 JUnit execution IDs, and requires a cache hit and no uploads on the second run.
 
 This is an incremental port. The current native worker supports test builds
-and per-run PostgreSQL, with Docker CLI supervision. It cannot run socket-based
+with per-run PostgreSQL and reusable PostgreSQL or Redis dependencies. It cannot run socket-based
 Testcontainers jobs, native fixture leases, coverage helpers, behavior replay
 or the full service supervisor remotely. Keep using the existing Compose
 deployment for those capabilities. The broker uses SSH and per-run capabilities
@@ -844,7 +935,7 @@ Older native binaries cannot open the upgraded journal. To retain an older
 native installation, stop it and back up the entire laptop home, including
 its cache, before upgrading. Keep that copy private.
 
-To roll back to Compose, drain active jobs and stop the coordinator. Stop the worker with
+To roll back to Compose, drain active jobs, stop all v2 leases and confirm cleanup before stopping the coordinator. Stop the worker with
 `systemctl --user stop dt-worker.service`. If used, stop the PC WebUI project
 from its installation directory with
 `DT_WORKER_HOME="$PWD/.dt-worker" DT_WORKER_USER="$(id -u):$(id -g)" docker compose --env-file .env.webui -f native/compose.pc.yml down`.

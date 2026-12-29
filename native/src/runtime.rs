@@ -77,7 +77,7 @@ pub async fn web_gateway(home: &Path) -> Result<()> {
     forward(&s, 14000, None, false, CancellationToken::new()).await
 }
 
-async fn docker(args: &[&str]) -> Result<String> {
+pub(crate) async fn docker(args: &[&str]) -> Result<String> {
     let output = timeout(
         Duration::from_secs(30),
         Command::new("docker")
@@ -118,7 +118,7 @@ fn uid() -> String {
     "1000:1000".into()
 }
 
-fn image(var: &str, default: &str) -> String {
+pub(crate) fn image(var: &str, default: &str) -> String {
     env::var(var).unwrap_or_else(|_| default.into())
 }
 
@@ -562,7 +562,9 @@ async fn execute(
     } else {
         let label = format!("dt.remote={}", b.run);
         let private = b.postgres || !b.routes.is_empty();
-        let net = if let Some(grant) = b.routes.first().filter(|r| r.network) {
+        let net = if let Some(pin) = &task.pin {
+            pin.network().await?
+        } else if let Some(grant) = b.routes.first().filter(|r| r.network) {
             #[cfg(target_os = "linux")]
             {
                 network(root, &label, grant.capability.clone(), task, stop).await?
@@ -628,7 +630,17 @@ async fn execute(
             "-e",
             "CI=true",
         ]);
-        if b.postgres {
+        if b.lease.as_ref().is_some_and(|l| l.binding == "redis") {
+            c.args([
+                "-e",
+                "REDIS_URL=redis://redis:6379",
+                "-e",
+                "SPRING_DATA_REDIS_HOST=redis",
+                "-e",
+                "SPRING_DATA_REDIS_PORT=6379",
+            ]);
+        }
+        if b.postgres || b.lease.as_ref().is_some_and(|l| l.binding == "postgres") {
             c.args([
                 "-e",
                 "SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/dt",

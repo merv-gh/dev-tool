@@ -237,6 +237,25 @@ impl Scheduler {
         );
         Ok(self.insert(&mut s, lane, cost, bytes, false))
     }
+    // A long-lived dependency must leave room for a consumer, even when
+    // other dependencies are idle. Never jump ahead of a queued build.
+    pub fn dependency(&self, cost: Resources) -> Result<Ticket> {
+        let mut s = self.0.lock().unwrap();
+        let after = s
+            .entries
+            .iter()
+            .filter(|e| e.cost.slots == 0)
+            .fold(s.total.remaining(cost), |r, e| r.remaining(e.cost));
+        ensure!(
+            cost.slots == 0
+                && cost.fits(s.free())
+                && BUILD.fits(after)
+                && !s.entries.iter().any(|e| e.waiting.is_some())
+                && s.entries.len() < MAX_REQUESTS,
+            "insufficient free capacity for a dependency and its consumer"
+        );
+        Ok(self.insert(&mut s, Lane::default(), cost, 0, true))
+    }
     // Recovery may start above today's limits. Never forget a live resource
     // because an operator has lowered the ceiling since the previous boot.
     pub fn recover(&self, cost: Resources) -> Ticket {

@@ -143,6 +143,8 @@ impl Dispatches {
         // Additive extension to the v4 journal. No work is replayed here.
         tx.execute_batch("CREATE TABLE IF NOT EXISTS admissions(
             run TEXT PRIMARY KEY REFERENCES dispatch(run), stats TEXT NOT NULL) STRICT;
+            CREATE TABLE IF NOT EXISTS lease_receipts(
+            run TEXT PRIMARY KEY REFERENCES dispatch(run),stats TEXT NOT NULL) STRICT;
             CREATE TABLE IF NOT EXISTS database_receipts(
             run TEXT PRIMARY KEY REFERENCES dispatch(run),stats TEXT NOT NULL) STRICT;
             CREATE TABLE IF NOT EXISTS route_usage(
@@ -281,6 +283,13 @@ impl Dispatches {
             tx.execute(
                 "INSERT OR IGNORE INTO database_receipts(run,stats) VALUES(?,?)",
                 params![run, serde_json::to_string(pg)?],
+            )?;
+        }
+        if forward && let Some(binding) = &s.lease {
+            binding.validate()?;
+            tx.execute(
+                "INSERT OR IGNORE INTO lease_receipts(run,stats) VALUES(?,?)",
+                params![run, serde_json::to_string(binding)?],
             )?;
         }
         if forward && let Some(admission) = &s.admission {

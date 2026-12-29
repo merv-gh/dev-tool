@@ -34,6 +34,7 @@ use tokio::{net::TcpListener, process::Command};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RequestPlan {
+    lease: Option<crate::leases::Reference>,
     repository: Option<crate::repository::Repository>,
     database: Option<crate::database::Choice>,
     lane: Option<Lane>,
@@ -193,6 +194,22 @@ impl Coordinator {
         }
         Ok(out)
     }
+    fn lease_targets(&self) -> Result<()> {
+        ensure!(
+            !self.local && self.worker == "lab" && self.unchanged(),
+            "unchanged paired lab worker required"
+        );
+        for (name, pg) in [("lab-pg", true), ("lab-offline", false)] {
+            let target = &self.config["tests"]["targets"][name];
+            ensure!(
+                self.routes(name, "lab", &BTreeMap::new())?.is_empty()
+                    && (target["postgres"] == true) == pg
+                    && target["resolveDependencies"] != true,
+                "reviewed lab-pg and lab-offline targets required"
+            );
+        }
+        Ok(())
+    }
     async fn dispatch(&self, q: RequestPlan, generation: u64) -> Result<Value> {
         ensure!(
             id(&q.run) && id(&q.scope) && self.unchanged(),
@@ -247,6 +264,21 @@ impl Coordinator {
                     || info["gradleBuildCache"] == true),
             "worker version or isolation mismatch"
         );
+        if let Some(binding) = &q.lease {
+            binding.validate()?;
+            self.lease_targets()?;
+            ensure!(
+                info["serviceLeases"] == true && info.get("admission").is_some(),
+                "update the Linux worker for service environments"
+            );
+            ensure!(
+                q.target == "lab-offline"
+                    && q.lane.is_some()
+                    && q.database.is_none()
+                    && q.bindings.is_empty(),
+                "use service_lease with lab-offline only"
+            );
+        }
         if let Some(repo) = &q.repository {
             let target = &self.config["tests"]["targets"][&q.target];
             ensure!(
@@ -351,6 +383,7 @@ impl Coordinator {
         }
         let run = q.run.clone();
         let b = Build {
+            lease: q.lease,
             repository: q.repository,
             database: q.database,
             lane,
@@ -646,6 +679,34 @@ async fn probe(State(c): State<Coordinator>, Json(q): Json<Probe>) -> Api<Value>
     Ok(Json(result?))
 }
 
+async fn environment(
+    State(c): State<Coordinator>,
+    Json(q): Json<crate::leases::Request>,
+) -> Api<Value> {
+    let result = async {
+        c.lease_targets()?;
+        ensure!(id(&q.owner), "invalid owner");
+        let response = c
+            .request(Method::POST, "environments")
+            .json(&q)
+            .send()
+            .await
+            .context("worker unavailable, check SSH")?;
+        if response.status() == StatusCode::NOT_FOUND {
+            bail!("update the Linux worker to support service environments")
+        }
+        if !response.status().is_success() {
+            let reason = response.text().await.unwrap_or_default();
+            bail!(
+                "worker refused environment request: {}",
+                reason.chars().take(240).collect::<String>()
+            )
+        }
+        Ok::<Value, anyhow::Error>(response.json().await?)
+    }
+    .await;
+    Ok(Json(result?))
+}
 async fn start(State(c): State<Coordinator>, Json(q): Json<RequestPlan>) -> Api<Value> {
     let run = q.run.clone();
     ensure_worker(&c, &q)?;
@@ -1084,6 +1145,7 @@ pub async fn up() -> Result<()> {
 
     let api = Router::new()
         .route("/build", post(start))
+        .route("/environment", post(environment))
         .route("/history/{scope}", get(history))
         .route("/job/{owner}/{job}", get(job_binding))
         .route("/executions/{owner}", post(executions))
@@ -1226,6 +1288,7 @@ mod recovery {
         assert_eq!(result["ready"], false);
         assert_eq!(result["admission"]["fits"], false);
         let plan = RequestPlan {
+            lease: None,
             repository: None,
             database: None,
             lane: None,
@@ -1400,6 +1463,7 @@ mod recovery {
         let run = nonce();
         let scope = nonce();
         let q = RequestPlan {
+            lease: None,
             repository: None,
             database: None,
             lane: None,

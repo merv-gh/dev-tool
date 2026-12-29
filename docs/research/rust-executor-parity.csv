@@ -102,14 +102,14 @@ phase,workstream,kind,group,name,baseline_result_schema,baseline_test_file_refer
 3,environments,tool,code,testdb_template_plan,no,1,planned,
 3,environments,tool,code,testdb_template_verify,no,2,planned,
 3,environments,tool,runtime,service_debug,no,2,planned,
-3,environments,tool,runtime,service_env_bindings,no,2,planned,
-3,environments,tool,runtime,service_env_control,no,2,planned,
-3,environments,tool,runtime,service_env_logs,no,2,planned,
-3,environments,tool,runtime,service_env_plan,no,2,planned,
-3,environments,tool,runtime,service_env_request,no,2,planned,
-3,environments,tool,runtime,service_env_save,no,2,planned,
-3,environments,tool,runtime,service_env_start,no,2,planned,
-3,environments,tool,runtime,service_env_status,no,2,planned,
+3,environments,tool,runtime,service_env_bindings,no,2,contract,native/lease-smoke.cjs for v2 PostgreSQL and Redis dependency leases only
+3,environments,tool,runtime,service_env_control,no,2,contract,native/lease-smoke.cjs for v2 PostgreSQL and Redis dependency leases only
+3,environments,tool,runtime,service_env_logs,no,2,contract,native/lease-smoke.cjs for v2 PostgreSQL and Redis dependency leases only
+3,environments,tool,runtime,service_env_plan,no,2,contract,native/lease-smoke.cjs for v2 PostgreSQL and Redis dependency leases only
+3,environments,tool,runtime,service_env_request,no,2,contract,native/lease-smoke.cjs for v2 PostgreSQL and Redis dependency leases only
+3,environments,tool,runtime,service_env_save,no,2,contract,native/lease-smoke.cjs for v2 PostgreSQL and Redis dependency leases only
+3,environments,tool,runtime,service_env_start,no,2,contract,native/lease-smoke.cjs for v2 PostgreSQL and Redis dependency leases only
+3,environments,tool,runtime,service_env_status,no,2,contract,native/lease-smoke.cjs for v2 PostgreSQL and Redis dependency leases only
 4,analysis,tool,architecture,architecture_export,no,0,planned,
 4,analysis,tool,architecture,architecture_flow,no,1,planned,
 4,analysis,tool,architecture,architecture_get,no,0,planned,

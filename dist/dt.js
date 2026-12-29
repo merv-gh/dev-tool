@@ -18335,7 +18335,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "031308218309879db9e31f5c0324d0acbcee995df70cd125cef93221f03bfec5",
+      sourceDigest: "5990cb6046213a6c419be3aa10745cd94812deebbba9fc25e098df203eceb4a7",
       machines: [
         {
           id: "IO.atomic-file",
@@ -54350,7 +54350,7 @@ var require_model_tools = __commonJS({
         const { description, ...schema } = value;
         if (tool.name === "test_run" && key === "postgres")
           schema.properties = Object.fromEntries(Object.entries(schema.properties).map(([field, { description: description2, ...rule }]) => [field, rule]));
-        const hint = hints[tool.name + "." + key] || (description?.length <= 78 ? description : null);
+        const hint = key === "all" ? "Full output within limits." : hints[tool.name + "." + key] || (description?.length <= 78 ? description : null);
         return [key, hint ? { ...schema, description: hint } : schema];
       }));
       return { ...tool, description: descriptions[tool.name], inputSchema: { ...tool.inputSchema, properties } };
@@ -62366,12 +62366,12 @@ var require_native_runner = __commonJS({
     var A = require_access();
     var E = require_execution();
     function validate(target) {
-      const { worker, routes = [], environment, kind, principals } = target;
+      const { worker, routes = [], environment: environment2, kind, principals } = target;
       if (!/^[\w-]{1,64}$/.test(worker) || typeof worker !== "string" || target.runnerUrl || target.runnerToken)
         throw Error("A native target needs exactly one worker and no legacy runner credentials");
       const config = require_config().load().raw.execution;
       if (!Object.hasOwn(config?.workers || {}, worker)) throw Error("Unknown native worker");
-      if (environment) A.checkEnv(environment);
+      if (environment2) A.checkEnv(environment2);
       if (!Array.isArray(principals) || !principals.includes(A.current().principalId))
         throw A.deny("Native target requires an explicit principal grant");
       if (!Array.isArray(routes) || routes.length > 8 || new Set(routes).size !== routes.length)
@@ -62385,7 +62385,7 @@ var require_native_runner = __commonJS({
         const route = config.routes?.[id];
         if (route?.network === true && (routes.length !== 1 || Object.keys(target.env || {}).length))
           throw Error("A laptop network requires a single reviewed route with no injected bindings");
-        if (typeof id !== "string" || !route || route.worker !== worker || route.environment !== environment || !target.dependencies?.some((d) => d.id === route.dependency && d.environment === environment && d.kind === (route.network === true ? "vpn-network" : "https") && d.access === "read-only"))
+        if (typeof id !== "string" || !route || route.worker !== worker || route.environment !== environment2 || !target.dependencies?.some((d) => d.id === route.dependency && d.environment === environment2 && d.kind === (route.network === true ? "vpn-network" : "https") && d.access === "read-only"))
           throw Error("Route must match a reviewed HTTPS or VPN network dependency on this worker");
       }
       for (const [k, v] of Object.entries(target.env || {})) {
@@ -62547,8 +62547,56 @@ var require_native_runner = __commonJS({
       const newest = (rows, n) => [...rows.values()].sort((a, b) => String(b.startedAt || "").localeCompare(String(a.startedAt || ""))).slice(0, n);
       return { executions: newest(executions, limit), jobs: newest(jobs, jobLimit) };
     }
+    function serviceTargets() {
+      const targets = require_test_targets();
+      const pg = targets.resolve("lab-pg"), offline = targets.resolve("lab-offline");
+      if (pg.worker !== "lab" || offline.worker !== "lab" || !pg.metadata.postgres || offline.metadata.postgres || pg.metadata.kind !== "local" || offline.metadata.kind !== "local") throw Error("Use reviewed lab-pg and lab-offline Docker targets");
+    }
+    function serviceRequest(action) {
+      serviceTargets();
+      return request("/environment", "POST", { owner: schedulingLane().principal, action });
+    }
+    function environment(name, a) {
+      const { id, definition, expected_revision, idempotency_key, expected_generation } = a;
+      if (a.version === 1 || a.warm || a.worker || a.service || a.reveal_secrets || a.write_path || a.read_path || a.job)
+        throw Error("Unsupported option for a native dependency environment");
+      const selected = () => ({ op: id?.startsWith("native-def-") ? "definition" : "status", id });
+      switch (name) {
+        case "service_env_plan":
+          if (id && definition) throw Error("Select one definition or id");
+          return serviceRequest(id ? selected() : definition ? { op: "plan", definition } : { op: "catalog" });
+        case "service_env_save":
+          if (id !== void 0 && id !== "native-def-" + definition.name) throw Error("Native definition id must match its name");
+          return serviceRequest({ op: "save", definition, expected_revision });
+        case "service_env_start":
+          return serviceRequest({ op: "start", definition, idempotency_key });
+        case "service_env_status":
+          return serviceRequest(id ? selected() : { op: "list" });
+        case "service_env_logs":
+          return serviceRequest({ op: "logs", id, lines: a.lines });
+        case "service_env_bindings":
+          return serviceRequest({ op: "bindings", id });
+        case "service_env_control":
+          if (!Number.isSafeInteger(expected_generation)) throw Error("Provide expected_generation from service_env_status");
+          return serviceRequest({ op: "control", id, expected_generation, action: a.action, ttl_ms: a.ttl_ms });
+        case "service_env_request":
+          if (a.kind !== "observe" || !a.object || !Number.isSafeInteger(expected_generation) || Object.keys(a).some((k) => !["id", "kind", "object", "expected_generation", "limit", "timeout_ms", "all"].includes(k)))
+            throw Error("Use kind=observe with object and expected_generation for a native lease");
+          return serviceRequest({ op: "observe", id, expected_generation, object: a.object });
+        default:
+          throw Error("Unsupported native environment action");
+      }
+    }
+    async function checkLease(a) {
+      const ref = a.service_lease;
+      if (a.target !== "lab-offline" || a.remote_run || a.remote_history || a.job || a.postgres || a.fixture_bindings || a.fixture_template || a.fixture_runtime || a.fixture_path || a.db || a.ddl_path)
+        throw Error("Use service_lease on lab-offline without another database, fixture or live target");
+      const { service_lease: bound } = await require_tools().call("service_env_bindings", { id: ref.id });
+      if (!bound || bound.id !== ref.id || bound.generation !== ref.generation || bound.binding !== ref.binding)
+        throw Error("Stale or incorrect service_lease, read service_env_bindings again");
+    }
     function reportInfo(status) {
-      const admission = { ...status.admission && { admission: status.admission }, ...status.postgres && { postgres: status.postgres } };
+      const admission = { ...status.lease && { serviceLease: status.lease }, ...status.admission && { admission: status.admission }, ...status.postgres && { postgres: status.postgres } };
       if (!status.artifact || status.cleanup_pending) return admission;
       const { sha256, bytes, parts } = status.artifact;
       return {
@@ -62557,7 +62605,7 @@ var require_native_runner = __commonJS({
         ...Number.isInteger(status.gradle_compile_hits) && { gradleCompileHits: status.gradle_compile_hits }
       };
     }
-    async function run({ id, nativeJob, postgres, root, target, tool, module: module3, selectors, timeoutMs, log }) {
+    async function run({ id, nativeJob, serviceLease, postgres, root, target, tool, module: module3, selectors, timeoutMs, log }) {
       const run2 = crypto.randomBytes(32).toString("hex");
       const key = scope(id, target.metadata.id);
       const route = "/run/" + key + "/" + run2;
@@ -62571,6 +62619,7 @@ var require_native_runner = __commonJS({
         const repository = require_buildenv().remoteGradle(target.metadata.id, tool);
         const receipt = await request("/build", "POST", {
           ...repository && { repository },
+          ...serviceLease && { lease: serviceLease },
           run: run2,
           scope: key,
           root,
@@ -62678,7 +62727,7 @@ var require_native_runner = __commonJS({
       const result = await request("/history/" + scope(workspace, target), "GET");
       return { workspace, target, ...result };
     }
-    module2.exports = { run, job, controlJob, execution, recent, configured, validate, inspect, probe, history };
+    module2.exports = { environment, checkLease, run, job, controlJob, execution, recent, configured, validate, inspect, probe, history };
   }
 });
 
@@ -67572,7 +67621,7 @@ ${e.message}`, ms: Date.now() - started });
         });
       });
     }
-    async function runUnlocked(id, { nativeJob, postgres, tests = [], scope, base, db, fixturePath, fixtureRuntime, fixtureBindings, fixtureTemplate = false, allowIncomplete = false, scenarioPath, scenarioOutput, behavior, log = () => {
+    async function runUnlocked(id, { nativeJob, serviceLease, postgres, tests = [], scope, base, db, fixturePath, fixtureRuntime, fixtureBindings, fixtureTemplate = false, allowIncomplete = false, scenarioPath, scenarioOutput, behavior, log = () => {
     }, mode = "auto", target = "local", sourceEnv, files: writes = [], check: checkFiles = true, fix, coverage = false, coverageBase } = {}) {
       if (fixtureRuntime !== void 0 && !/^[a-f0-9]{24}$/.test(fixtureRuntime || "")) throw new Error("invalid fixture_runtime lease id");
       if (fixtureRuntime && (db || fixturePath || fixtureTemplate)) throw new Error("choose fixture_runtime or db/ddl_path/fixture_path/template, never both");
@@ -67735,6 +67784,7 @@ ${e.message}`, ms: Date.now() - started });
           r = await require_limit().schedule("build", () => require_native_runner().run({
             id,
             nativeJob,
+            serviceLease,
             postgres,
             root,
             target: executionTarget,
@@ -86845,6 +86895,13 @@ var require_tools_code = __commonJS({
             db: str("Database to snapshot into the throwaway test database"),
             ddl_path: str("Or: a DDL file in the workspace to load (e.g. src/test/resources/dt-schema/pay.sql)"),
             fixture_path: str("Saved src/test/resources/dt-fixtures/<name>; replay its PG databases on scratch Postgres and expose Kafka files as DT_FIXTURE_PATH"),
+            service_lease: {
+              type: "object",
+              description: "Use service_env_bindings on lab-offline. No other DB, fixture or VPN.",
+              additionalProperties: false,
+              required: ["id", "generation", "binding"],
+              properties: { id: { type: "string", pattern: "^native-run-[a-f0-9]{64}$" }, generation: { type: "integer", minimum: 1 }, binding: { type: "string", enum: ["postgres", "redis"] } }
+            },
             postgres: {
               type: "object",
               additionalProperties: false,
@@ -86877,6 +86934,7 @@ var require_tools_code = __commonJS({
           run: async (a) => {
             const J = require_jobs();
             const cfg = require_config().getTests();
+            if (a.service_lease !== void 0) await require_native_runner().checkLease(a);
             if (a.postgres !== void 0 && (a.remote_run || a.remote_history || a.job || a.fixture_bindings || a.fixture_template))
               throw Error("Use postgres only on a new run without laptop fixtures");
             if (a.remote_history) {
@@ -86909,7 +86967,7 @@ var require_tools_code = __commonJS({
               const db = a.ddl_path || a.db ? { env: a.env || require_config().envNames()[0], db: a.db, ddlPath: a.ddl_path } : null;
               require_test_targets().resolve(a.target || "local", { env: a.env, fixturePath: a.fixture_path, fixtureRuntime: a.fixture_runtime, db, postgres: a.postgres });
               job = J.start(require_test_targets().jobKey(a), `tests ${a.tests?.length ? a.tests.join(", ") : a.scope || "all"} in ${a.workspace}`, async (log) => {
-                const r = await require_testrun().run(a.workspace, { nativeJob: job.id, postgres: a.postgres, tests: a.tests, scope: a.scope, base: a.base, target: a.target || "local", sourceEnv: a.env, db, fixturePath: a.fixture_path, fixtureRuntime: a.fixture_runtime, fixtureBindings: a.fixture_bindings, fixtureTemplate: a.fixture_template, allowIncomplete: a.allow_incomplete, log, mode: a.mode || "auto", files: a.files || [], check: a.check, fix: a.fix, coverage: a.coverage, coverageBase: a.coverage_base, behavior: a.behavior || a.joern ? { joern: a.joern } : null });
+                const r = await require_testrun().run(a.workspace, { nativeJob: job.id, serviceLease: a.service_lease, postgres: a.postgres, tests: a.tests, scope: a.scope, base: a.base, target: a.target || "local", sourceEnv: a.env, db, fixturePath: a.fixture_path, fixtureRuntime: a.fixture_runtime, fixtureBindings: a.fixture_bindings, fixtureTemplate: a.fixture_template, allowIncomplete: a.allow_incomplete, log, mode: a.mode || "auto", files: a.files || [], check: a.check, fix: a.fix, coverage: a.coverage, coverageBase: a.coverage_base, behavior: a.behavior || a.joern ? { joern: a.joern } : null });
                 if (r.outcome === "database-prepared") return r;
                 const view = R().saveView("tests", r, { title: `${r.outcome}: ${a.tests?.length ? a.tests.join(", ") : a.scope || "all"}` });
                 const failing = r.cases.filter((c) => c.status === "failed" || c.status === "error");
@@ -94505,7 +94563,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "031308218309879db9e31f5c0324d0acbcee995df70cd125cef93221f03bfec5";
+      if (true) return "5990cb6046213a6c419be3aa10745cd94812deebbba9fc25e098df203eceb4a7";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -101229,17 +101287,25 @@ var require_tools_service_environments = __commonJS({
         const result = await promise;
         return { ...result, view: require_results().saveView(result.kind === "evidence" ? "work-record" : "service-environment", result, { title: result.name || "Service environments" }) };
       };
+      const version = { type: "integer", enum: [1, 2], description: "2 for worker dependencies, 1 for the original service stack" };
+      const native = (a) => a.version === 2 || a.definition?.version === 2 || [a.id, a.definition].some((v) => typeof v === "string" && /^native-(run|def)-/.test(v));
       return [
-        { name: "service_env_plan", description: "Plan or discover disposable service environments. Lists this user\u2019s persistent definitions/runs across chats; selecting an id is explicit resume. definition accepts version 1 JSON; worker=true checks Docker/images without starting. For a branch, workspace_open first. Returned bindings are for application configuration, not production deployment.", input: { id: str("Optional saved definition/run id"), definition: object('Version 1 {name,services:[{name,workspace,adapter:"spring-boot|node",module,artifact?,port,health_path,properties?,env?,datasources?:{logicalDb:"spring.datasource"}}],dependencies?:{postgres:{template},kafka:{topics:[{name,partitions}]},elasticsearch:{indices:[{name,mappings?,documents?}]}},context?,continuation?,ttl_ms?,assumptions?}'), worker: { type: "boolean", default: false } }, run: (a) => present(E().plan(a)) },
-        { name: "service_env_save", description: "Persist a named versioned service environment definition, optionally linked to context/continuation. No service starts. Workspaces must be owned and already open. expected_revision=null creates; the previous revision updates. Definitions contain configuration, not shell commands. Builds use Maven/Gradle and their annotation processors.", input: { id: str("Definition id; default definition-<name>"), definition: object("Version 1 definition from service_env_plan description"), expected_revision: { type: ["string", "null"] } }, required: ["definition", "expected_revision"], run: (a) => present(E().save(a)) },
+        { name: "service_env_plan", description: 'Pass version=2 to list reviewed Docker dependencies. Plan with definition {version:2,name,template:"postgres|redis-cache",worker:"lab",ttl_ms:600000}. For version 1, plan or discover disposable service environments. Lists this user\u2019s persistent definitions/runs across chats; selecting an id is explicit resume. definition accepts version 1 JSON; worker=true checks Docker/images without starting. For a branch, workspace_open first. Returned bindings are for application configuration, not production deployment.', input: { version, id: str("Optional saved definition/run id"), definition: object('Version 1 {name,services:[{name,workspace,adapter:"spring-boot|node",module,artifact?,port,health_path,properties?,env?,datasources?:{logicalDb:"spring.datasource"}}],dependencies?:{postgres:{template},kafka:{topics:[{name,partitions}]},elasticsearch:{indices:[{name,mappings?,documents?}]}},context?,continuation?,ttl_ms?,assumptions?}'), worker: { type: "boolean", default: false } }, run: (a) => present(E().plan(a)) },
+        { name: "service_env_save", description: "Persist a named versioned service environment definition, optionally linked to context/continuation. No service starts. Workspaces must be owned and already open. expected_revision=null creates; the previous revision updates. Definitions contain configuration, not shell commands. Builds use Maven/Gradle and their annotation processors.", input: { id: str("Definition id; default definition-<name>"), definition: object("Version 1 service stack or version 2 dependency definition from service_env_plan"), expected_revision: { type: ["string", "null"] } }, required: ["definition", "expected_revision"], run: (a) => present(E().save(a)) },
         { name: "service_env_start", description: "Start a saved definition once with a unique idempotency_key. Build pinned workspace sources, clone optional PG template and launch worker-supervised services plus owned Kafka/ES. Returns immediately with run/job; poll service_env_status. warm=true prestarts clean dependency capacity for a matching later start. Disconnects never stop services; TTL/explicit stop does.", input: { definition: str("Saved definition id"), idempotency_key: str("Unique task/iteration key; retries return the same lease"), warm: { type: "boolean", default: false } }, required: ["definition", "idempotency_key"], run: (a) => present(E().start(a)) },
-        { name: "service_env_status", description: "Inspect a run or read a retained evidence id; persistent state, exact source/artifact identities, services, progress, events, expiry and cleanup. id omitted lists only this user\u2019s definitions/runs. Reconciles worker state; unknown outcomes remain explicit rather than starting duplicates.", input: { id, job: str("Optional preparation job id from pull-images") }, run: (a) => present(E().status(a)) },
-        { name: "service_env_bindings", description: "Get application-container bindings as Spring application.properties placeholders and separate environment values. Supervisor injects private scratch credentials. reveal_secrets explicitly includes them for manual use. write_path explicitly writes the properties snippet to the service workspace with required file revision; no edit otherwise. Reset/restart requires reading new bindings.", input: { id, service: str("Service name; defaults to first"), reveal_secrets: { type: "boolean", default: false }, read_path: str("Optional owned service workspace file path to inspect its revision across chats"), write_path: str("Optional relative application-dt-local.properties path"), expected_revision: { type: ["string", "null"], description: "Required only for write_path: existing file SHA-256 or null for new file" } }, required: ["id"], run: (a) => E().bindings(a) },
+        { name: "service_env_status", description: "Pass version=2 to list native definitions and leases. Inspect a run or read a retained evidence id; persistent state, exact source/artifact identities, services, progress, events, expiry and cleanup. id omitted lists only this user\u2019s definitions/runs. Reconciles worker state; unknown outcomes remain explicit rather than starting duplicates.", input: { version, id, job: str("Optional preparation job id from pull-images") }, run: (a) => present(E().status(a)) },
+        { name: "service_env_bindings", description: "A v2 run returns target and service_lease for test_run. Get application-container bindings as Spring application.properties placeholders and separate environment values. Supervisor injects private scratch credentials. reveal_secrets explicitly includes them for manual use. write_path explicitly writes the properties snippet to the service workspace with required file revision; no edit otherwise. Reset/restart requires reading new bindings.", input: { id, service: str("Service name; defaults to first"), reveal_secrets: { type: "boolean", default: false }, read_path: str("Optional owned service workspace file path to inspect its revision across chats"), write_path: str("Optional relative application-dt-local.properties path"), expected_revision: { type: ["string", "null"], description: "Required only for write_path: existing file SHA-256 or null for new file" } }, required: ["id"], run: (a) => E().bindings(a) },
         { name: "service_env_logs", description: "Read bounded supervised application/dependency logs, including retained logs after stop. Does not restart anything or stream unbounded output into model context.", input: { id, service: str("Optional service/container key"), lines: int("Tail lines 1..500", 100) }, required: ["id"], run: (a) => E().logs(a) },
         { name: "service_env_control", description: "Control a selected owned lease: stop (also cancel preparation), renew, restart or reset (stop then start with fresh dependencies). expected_generation rejects stale control. pull-images is an explicit administrator preparation job for configured images. Evidence survives cleanup; failures remain retryable.", input: { id, action: { type: "string", enum: ["stop", "renew", "restart", "reset", "pull-images"] }, expected_generation: int("Generation from status"), ttl_ms: int("Renewal duration 60000..86400000", 18e5) }, required: ["id", "action"], run: (a) => present(E().control(a)) },
-        { name: "service_env_request", description: "Act on or inspect only an owned disposable runtime through its backend worker. HTTP uses a service-relative path and may mutate; PG SQL is read-only; ES searches only declared indices; Kafka produces/reads only declared topics. Results persist as private evidence and work in saved collection tool steps. Never uses source-environment endpoints as fallback.", input: { id, kind: { type: "string", enum: ["http", "pg", "es", "kafka-produce", "kafka-read"] }, service: str("HTTP service name"), path: str("HTTP relative path, e.g. /orders/42"), method: { type: "string", enum: ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] }, headers: object("HTTP headers"), body: { description: "HTTP body, Elasticsearch search JSON or Kafka message JSON" }, database: str("PG logical database"), sql: str("Read-only PostgreSQL SQL"), params: { type: "array", items: {} }, index: str("Declared ES index"), topic: str("Declared Kafka topic"), limit: int("Kafka maximum records", 5), timeout_ms: int("HTTP deadline 100..120000", 15e3) }, required: ["id", "kind"], run: (a) => E().query(a) },
+        { name: "service_env_request", description: "For v2 use kind=observe, object and expected_generation to count public table rows or check Redis key existence. Act on or inspect only an owned disposable runtime through its backend worker. HTTP uses a service-relative path and may mutate; PG SQL is read-only; ES searches only declared indices; Kafka produces/reads only declared topics. Results persist as private evidence and work in saved collection tool steps. Never uses source-environment endpoints as fallback.", input: { id, object: str("V2 public table or Redis key, letters/digits/underscore"), expected_generation: int("V2 generation from status"), kind: { type: "string", enum: ["observe", "http", "pg", "es", "kafka-produce", "kafka-read"] }, service: str("HTTP service name"), path: str("HTTP relative path, e.g. /orders/42"), method: { type: "string", enum: ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] }, headers: object("HTTP headers"), body: { description: "HTTP body, Elasticsearch search JSON or Kafka message JSON" }, database: str("PG logical database"), sql: str("Read-only PostgreSQL SQL"), params: { type: "array", items: {} }, index: str("Declared ES index"), topic: str("Declared Kafka topic"), limit: int("Kafka maximum records", 5), timeout_ms: int("HTTP deadline 100..120000", 15e3) }, required: ["id", "kind"], run: (a) => E().query(a) },
         { name: "service_debug", description: "JDWP/JDI debug an owned Spring JVM launched with debug=true. Attach, set/clear class-line or method breakpoints, read bounded events/threads/stack locals, resume or detach. No expression evaluation. Breakpoints suspend only the event thread, auto-resume after 60 seconds and may perturb timeouts/rebalances. Static Joern paths are suggestions; breakpoint-hit events are execution evidence.", input: { id, service: str("Debug-enabled Spring service"), action: { type: "string", enum: ["attach", "breakpoint", "clear", "events", "threads", "stack", "resume", "detach"] }, class_name: str("Exact loaded Java class including package"), line: int("Executable source line"), method: str("Or exact method name"), breakpoint: str("Breakpoint id for clear"), thread: str("Thread id from events/threads"), cursor: int("Event sequence cursor", 0) }, required: ["id", "service", "action"], run: (a) => E().debug(a) }
-      ].map((t) => ({ ...t, group: "runtime", origin: "built-in", strictInput: true }));
+      ].map((t) => ({
+        ...t,
+        group: "runtime",
+        origin: "built-in",
+        strictInput: true,
+        run: (a) => native(a) ? require_native_runner().environment(t.name, a) : t.run(a)
+      }));
     };
   }
 });

@@ -190,3 +190,21 @@ server. A corporate Nexus instance and its certificate chain were not used.
 The pairing tests used a generated user token to check Kafka's MCP environment
 schema and route calls to a stub client with explicit and default environments.
 An ungranted environment was rejected before the client was called.
+
+## Worker dependency leases
+
+The Linux Docker fixture submitted v2 PostgreSQL and Redis definitions over
+MCP and SSH. It started both concurrently and checked that a retried key
+returned the same run. A second owner could not load its status. A Node build
+wrote a Redis key, and a separate observer confirmed the effect. The fixture
+created one PostgreSQL row and verified the worker's count. The same container
+identities and data survived a worker restart. Reset discarded the Redis
+key and invalidated the previous generation.
+
+The test stopped the PostgreSQL lease while a build was attached. A decoy
+network with a matching public run label forced cleanup to wait. After the
+fixture removed the decoy, the worker finished cleanup and retained the
+observation. The laptop coordinator then stopped for the remaining lifetime
+of a 60-second Redis renewal. On reconnect the lease had expired. The test
+found no remaining lease containers or networks. This covers the two reviewed
+dependency templates, with one active consumer per lease.

@@ -165,8 +165,8 @@ const server=new Server({hostKeys:[key]},client=>{
  });
 });
 let n=0;
-async function tool(name,args){
- const resp=await fetch('http://127.0.0.1:14000/mcp',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json','x-dt-story':'ssh-test'},body:JSON.stringify({id:++n,jsonrpc:'2.0',method:'tools/call',params:{name,arguments:args}}),signal:AbortSignal.timeout(125000)});
+async function tool(name,args,story='ssh-test'){
+ const resp=await fetch('http://127.0.0.1:14000/mcp',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json','x-dt-story':story},body:JSON.stringify({id:++n,jsonrpc:'2.0',method:'tools/call',params:{name,arguments:args}}),signal:AbortSignal.timeout(125000)});
  const body=await resp.json();
  if(body.result.isError)throw Error(body.result.content[0].text);
  return JSON.parse(body.result.content[0].text);
@@ -251,6 +251,8 @@ async function main(){
  assert(!config.execution.routes);
  config.tests.waitMs=110000;
  config.tests.timeoutMs=120000;
+ const leases=process.env.DT_TEST_NATIVE_LEASES==='1'?require('./lease-smoke.cjs'):null;
+ if(leases)config.server.accessTokens[0].tools.push(...leases.names);
  const verifyHttps=useHttps?await privateFixture(config):null;
  const network=process.env.DT_TEST_NATIVE_NETWORK==='1'?require('./network-smoke.cjs'):null;
  if(network)network.configure(config,home);
@@ -283,6 +285,23 @@ async function main(){
  bad.write('0'.repeat(64));
  const close=once(bad,'close',{signal:AbortSignal.timeout(4000)});
  bad.resume();await close;
+ if(leases){
+  const cycle=async(name,wait=500)=>{
+    const old=name==='dt-worker'?children[0]:children.at(-1);
+    const exited=once(old,'exit');
+    old.kill('SIGINT');await exited;
+    await delay(wait);
+    const proc=spawn(exe(name),[],{stdio:'inherit',env,cwd:name==='dt-worker'?pc:process.cwd()});
+    // Preserve the coordinator position for the disconnected expiry check.
+    if(name==='dt-worker')children[0]=proc;
+    else children.push(proc);
+    for(let i=0;i<100;i++){
+      try{await tool('service_env_status',{version:2});return}
+      catch(e){if(i===99)throw e;await delay(200)}
+    }
+  };
+  await leases.exercise({tool,key:workerKey,restart:()=>cycle('dt-worker'),disconnect:wait=>cycle('dt',wait)});
+ }
  let gradleWorkspace;
  if(process.env.DT_TEST_NATIVE_DOCKER==='1'){
   const {probe}=await tool('test_targets',{probe:'lab-pg',profile:'node'});

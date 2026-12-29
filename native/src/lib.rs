@@ -11,6 +11,7 @@ pub mod evidence;
 pub mod gateway;
 mod jobs;
 mod journal;
+pub mod leases;
 pub mod pairing;
 mod reports;
 pub mod repository;
@@ -134,6 +135,8 @@ pub struct Grant {
 #[serde(deny_unknown_fields)]
 pub struct Build {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease: Option<leases::Reference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<repository::Repository>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database: Option<database::Choice>,
@@ -167,6 +170,8 @@ pub struct Transition {
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Status {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease: Option<leases::Reference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub postgres: Option<database::Receipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -27,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
 struct Worker {
+    leases: Option<Arc<crate::leases::Manager>>,
     home: PathBuf,
     journal: Journal,
     key: String,
@@ -36,11 +37,13 @@ struct Worker {
     pending: Arc<Mutex<HashMap<String, Pending>>>,
 }
 struct Pending {
+    _pin: Option<Arc<crate::leases::Pin>>,
     scope: String,
     _reservation: Ticket,
 }
 #[derive(Clone)]
 pub(crate) struct Task {
+    pub pin: Option<Arc<crate::leases::Pin>>,
     pub stop: CancellationToken,
     private_output: bool,
     pub status: Arc<Mutex<Status>>,
@@ -74,6 +77,7 @@ impl Worker {
         let mut pending = self.pending.lock().unwrap();
         if s.cleanup_pending {
             pending.entry(run.to_owned()).or_insert_with(|| Pending {
+                _pin: None,
                 scope: s.scope,
                 _reservation: self.capacity.recover(
                     s.admission
@@ -150,6 +154,7 @@ impl Worker {
             self.capacity
                 .submit(b.lane.clone().unwrap_or_default(), requested, encoded.len())?;
         let s = Status {
+            lease: b.lease.clone(),
             admission: Some(Admission {
                 requested,
                 queue_ms: None,
@@ -159,10 +164,25 @@ impl Worker {
             manifest,
             ..Default::default()
         };
+        let stop = CancellationToken::new();
+        let pin = if let Some(reference) = &b.lease {
+            let manager = self
+                .leases
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("service environments unavailable"))?;
+            Some(Arc::new(manager.pin(
+                &b.lane.as_ref().unwrap().principal,
+                reference,
+                stop.clone(),
+            )?))
+        } else {
+            None
+        };
         self.journal.accept(&b.run, &s, b.expires, b.generation)?;
         let task = Task {
+            pin,
             private_output: b.repository.is_some(),
-            stop: CancellationToken::new(),
+            stop,
             status: Arc::new(Mutex::new(s.clone())),
         };
         map.insert(b.run.clone(), task.clone());
@@ -296,6 +316,7 @@ impl Worker {
             self.pending.lock().unwrap().insert(
                 run.clone(),
                 Pending {
+                    _pin: task.pin.clone(),
                     scope: b.scope,
                     _reservation: ticket,
                 },
@@ -305,6 +326,19 @@ impl Worker {
 }
 
 fn validate(b: &Build, host: bool) -> Result<()> {
+    if let Some(reference) = &b.lease {
+        reference.validate()?;
+        ensure!(
+            !host
+                && b.lane.is_some()
+                && !b.postgres
+                && b.database.is_none()
+                && b.routes.is_empty()
+                && b.bindings.is_empty()
+                && !b.resolve_dependencies,
+            "lease requires a private Docker build"
+        );
+    }
     if let Some(repo) = &b.repository {
         repo.validate(
             b.tool,
@@ -538,10 +572,20 @@ async fn cancel(
 async fn databases(State(w): State<Worker>, Path(owner): Path<String>) -> Api<serde_json::Value> {
     Ok(Json(serde_json::json!(w.journal.databases(&owner)?)))
 }
+async fn environments(
+    State(w): State<Worker>,
+    Json(q): Json<crate::leases::Request>,
+) -> Api<serde_json::Value> {
+    let manager = w
+        .leases
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("Linux Docker worker required"))?;
+    Ok(Json(manager.handle(q).await?))
+}
 async fn info(State(w): State<Worker>) -> Json<serde_json::Value> {
     let admission = w.capacity.snapshot();
     Json(serde_json::json!({
-        "protocol":"dt.worker/v1","gradleRepository":!w.host,"postgresSnapshots":!w.host,"laptopNetwork":cfg!(all(target_os="linux",target_env="musl")) && !w.host,"generationFence":true,"reportParts":true,"gradleBuildCache":true,
+        "protocol":"dt.worker/v1","serviceLeases":w.leases.is_some(),"gradleRepository":!w.host,"postgresSnapshots":!w.host,"laptopNetwork":cfg!(all(target_os="linux",target_env="musl")) && !w.host,"generationFence":true,"reportParts":true,"gradleBuildCache":true,
         "host":w.host,"slots":admission.total.slots,"admission":admission
     }))
 }
@@ -556,7 +600,7 @@ async fn probe(
     };
     let admission = w.capacity.snapshot();
     Ok(Json(
-        serde_json::json!({"protocol":"dt.worker/v1","gradleRepository":!w.host,"postgresSnapshots":!w.host,"laptopNetwork":cfg!(all(target_os="linux",target_env="musl")) && !w.host,"generationFence":true,"reportParts":true,"gradleBuildCache":true,"host":w.host,
+        serde_json::json!({"protocol":"dt.worker/v1","serviceLeases":w.leases.is_some(),"gradleRepository":!w.host,"postgresSnapshots":!w.host,"laptopNetwork":cfg!(all(target_os="linux",target_env="musl")) && !w.host,"generationFence":true,"reportParts":true,"gradleBuildCache":true,"host":w.host,
         "ready":missing.is_empty(),"slots":admission.free.slots,"missing":missing,"admission":admission}),
     ))
 }
@@ -596,7 +640,8 @@ pub async fn serve(host: bool) -> Result<()> {
         .unwrap_or_else(|_| "2".into())
         .parse()?;
     ensure!((1..=16).contains(&n), "invalid build capacity");
-    let worker = Worker {
+    let mut worker = Worker {
+        leases: None,
         journal: Journal::open(&home)?,
         key,
         capacity: Scheduler::new(Resources::worker(n, host)?),
@@ -612,9 +657,16 @@ pub async fn serve(host: bool) -> Result<()> {
         let s = worker.get(&run)?;
         worker.reconcile(&run, s).await?;
     }
+    if !host && cfg!(target_os = "linux") {
+        worker.leases = Some(crate::leases::Manager::open(
+            &home,
+            worker.capacity.clone(),
+        )?);
+    }
     tokio::spawn(worker.clone().sweep());
     let app = Router::new()
         .route("/v1/info", get(info))
+        .route("/v1/environments", post(environments))
         .route("/v1/databases/{owner}", get(databases))
         .route("/v1/probe", post(probe))
         .route("/v1/missing/{scope}", post(missing))
@@ -640,6 +692,7 @@ mod tests {
     use super::*;
     fn build() -> Build {
         Build {
+            lease: None,
             repository: None,
             database: None,
             lane: None,
@@ -671,6 +724,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         fs::create_dir(home.path().join("runs")).unwrap();
         let w = Worker {
+            leases: None,
             journal: Journal::open(home.path()).unwrap(),
             home: home.path().to_owned(),
             capacity: Scheduler::new(Resources::slots(1)),
@@ -713,6 +767,7 @@ mod tests {
         w.pending.lock().unwrap().insert(
             run.clone(),
             Pending {
+                _pin: None,
                 scope: interrupted.scope.clone(),
                 _reservation: w.capacity.recover(Resources::build(false, 0)),
             },

@@ -11,3 +11,5 @@ services:
     image: ${DT_PG_IMAGE:-postgres:16-alpine}
   relay:
     image: ${DT_RELAY_IMAGE:-alpine/socat:latest}
+  redis:
+    image: ${DT_REDIS_IMAGE:-redis:7-alpine}
