@@ -31,10 +31,12 @@ home and a free `DT_PORT`.
 
 ## Windows from Git with an existing config
 
-Install Git, Node.js 24, OpenSSH Client, stable Rust for Windows MSVC and the
-Visual Studio C++ Build Tools with a Windows SDK. The first run builds both
-executables. The portable Windows package skips the Rust and C++ prerequisites.
-Use the same revision as the Linux installation. This example assumes the
+On Windows x64, install Git, Node.js 24 and OpenSSH Client. Use the built-in
+`tar.exe`. With **`-Builder pc`** the trusted Linux PC builds both Windows
+executables in Docker over SSH. Windows needs no Cargo, Visual Studio or
+Docker Desktop. The PC needs Docker Buildx with a Linux builder, internet
+access for the first build and permission to run Docker over SSH. Keep the
+worker and laptop on compatible revisions. This example assumes the
 Linux service is installed in `~/dt-executor`, including `.env.worker` and
 `.env.webui`, with WebUI on loopback port 3000.
 
@@ -47,8 +49,23 @@ git clone --branch codex/rust-executor --single-branch https://github.com/merv-g
 Set-Location dt-native
 ssh -o HostKeyAlgorithms=ssh-ed25519 user@pc.example hostname
 ssh -o BatchMode=yes user@pc.example hostname
-.\executor.ps1 connect -SourceHome 'C:\private\old-dt' -Pc user@pc.example
+.\executor.ps1 connect -Builder pc -SourceHome 'C:\private\old-dt' -Pc user@pc.example
 ```
+
+The launcher sends a tar archive of tracked Rust sources, the Cargo manifest
+and lockfile, the Dockerfile and the required embedded scripts and examples.
+It receives `dt.exe` and `dt-worker.exe` and runs the coordinator on Windows
+so it can use the laptop's VPN interfaces. Use only a builder you trust
+to supply executable code. The PC build runs before the configuration import.
+To build separately use `.\executor.ps1 build -Builder pc -Pc user@pc.example`.
+
+For local Docker Desktop in Linux container mode use `-Builder docker`.
+With no builder specified the launcher uses a portable package if present,
+then local Cargo if installed, otherwise the Docker build cache or local
+Docker. Local Cargo builds need stable Rust for MSVC and the Visual Studio
+C++ Build Tools with a Windows SDK. Both Docker modes share a cache under
+`native\target\docker-win-*` keyed by build inputs. The launcher checks both
+file digests before reuse. An unchanged Docker build needs no running builder.
 
 The source directory contains `config.json` with an `envs` object and optionally
 `.env`, `.env.personal`, `.env.browser` and per-environment files. It stays
@@ -74,8 +91,12 @@ identities require a manual merge.
 For subsequent starts use one command in the cloned folder.
 
 ```powershell
-.\executor.ps1 connect
+.\executor.ps1 connect -Builder pc
 ```
+
+This also rebuilds on the paired PC after a Git update changes native inputs.
+Omit `-SourceHome` and `-Pc` after pairing. For a cached build on a laptop
+without Cargo, `.\executor.ps1 connect` also works.
 
 Keep it running and open [Open WebUI](http://127.0.0.1:3000). Create the
 initial administrator account on a fresh instance. Select a model and enable
@@ -146,7 +167,8 @@ still take priority. Failed authentication and transport errors stop the call.
 ## Prerequisites and pairing
 
 Use Node 22.5+ (24 recommended), Git and OpenSSH on the laptop. For a source
-checkout, install current stable Rust with Cargo on each build host. The scripts
+checkout, use the Windows Docker builder above or install current stable Rust
+with Cargo on each machine that compiles locally. The scripts
 build both binaries from the lockfile. The committed `dist/` contains the Node
 server. Source developers changing JS should run `npm ci --ignore-scripts` and
 `npm run build`. The [native workflow](../.github/workflows/native.yml) builds

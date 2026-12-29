@@ -30,7 +30,15 @@ PostgreSQL 16 and a socat relay. The inputs were synthetic.
   story and a revoked target grant were denied.
 * `node --test native/connect.test.cjs` checked independent dev, UAT and QA
   values, conflicting files, rejected credentials and preservation of the
-  source configuration. The PowerShell launcher still needs a Windows run.
+  source configuration.
+* PowerShell 7.5.4 on Intel macOS ran `executor.ps1 build -Builder pc`
+  over SSH. Docker Buildx on Linux produced both Windows x64 PE binaries
+  with Rust 1.100.1 and MinGW. The DLL import lists contained no external
+  MinGW runtimes. With Cargo and Docker absent from the laptop PATH, the
+  launcher reused the cached pair. `node --test native/windows-build.test.cjs`
+  checked the build archive, SSH options, invalid binaries, input changes
+  and cache corruption. The native workflow includes a Windows runtime smoke
+  test for the Linux-built pair. A Windows run is still unverified locally.
 
 ## Retained results
 

@@ -1,25 +1,44 @@
-param([ValidateSet("up","connect","init","token","smoke","bench")][string]$Mode = "up", [string]$SshAlias,
-      [string]$SourceHome, [string]$Pc, [string]$PairedHome = "$env:LOCALAPPDATA\dev-tool\paired")
+param([ValidateSet("up","connect","init","token","smoke","bench","build")][string]$Mode = "up", [string]$SshAlias,
+      [string]$SourceHome, [string]$Pc, [string]$PairedHome = "$env:LOCALAPPDATA\dev-tool\paired",
+      [ValidateSet("auto","cargo","docker","pc")][string]$Builder = "auto")
 $ErrorActionPreference = 'Stop'
+$PairedHome = [System.IO.Path]::GetFullPath($PairedHome)
 if ($Mode -eq "connect") {
     if ($SourceHome) { $SourceHome = (Resolve-Path -LiteralPath $SourceHome).Path }
-    $PairedHome = [System.IO.Path]::GetFullPath($PairedHome)
+    if ($SourceHome -and -not $Pc) { throw "Use -SourceHome and -Pc user@host together for first setup." }
+    if ($Pc -and -not $SourceHome -and $Builder -ne "pc") { throw "Use connect without import arguments after first setup." }
 }
+$sshConfig = Join-Path $PairedHome "ssh.config"
+$oldProfile = $env:DT_BUILD_PROFILE
 Push-Location $PSScriptRoot
 try {
     $bin = ".\dt.exe"
-    if (-not (Test-Path $bin)) {
-        & cargo build --locked --manifest-path native/Cargo.toml --bins
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        $bin = ".\native\target\debug\dt.exe"
+    if (-not (Test-Path $bin -PathType Leaf)) {
+        if ($Builder -eq "auto") {
+            if (Get-Command cargo -CommandType Application -ErrorAction SilentlyContinue) { $Builder = "cargo" }
+            else { $Builder = "docker" }
+        }
+        if ($Builder -eq "cargo") {
+            & cargo build --locked --manifest-path native/Cargo.toml --bins
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $env:DT_BUILD_PROFILE = "debug"
+        } else {
+            $address = if ($Pc) { $Pc } else { "-" }
+            $profileName = & node native/windows-build.cjs $Builder.ToLowerInvariant() $address $sshConfig
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($profileName -cnotmatch '^docker-win-[a-f0-9]{24}$') { throw "Invalid build result." }
+            $env:DT_BUILD_PROFILE = $profileName
+        }
+        $bin = ".\native\target\$env:DT_BUILD_PROFILE\dt.exe"
     }
-    if ($Mode -eq "connect") {
-        if ($SourceHome -or $Pc) {
-            if (-not ($SourceHome -and $Pc)) { throw "Use -SourceHome and -Pc user@host together for first setup." }
+    if ($Mode -eq "build") {
+        Write-Output (Resolve-Path -LiteralPath $bin).Path
+        exit 0
+    } elseif ($Mode -eq "connect") {
+        if ($SourceHome) {
             & node native/connect.cjs $PairedHome $SourceHome $Pc
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
-        $sshConfig = Join-Path $PairedHome "ssh.config"
         if (-not (Test-Path -LiteralPath $sshConfig -PathType Leaf)) { throw "First use requires -SourceHome and -Pc user@host." }
         $oldHome, $oldConfig = $env:DT_HOME, $env:DT_SSH_CONFIG
         try {
@@ -37,5 +56,6 @@ try {
     else { & $bin $Mode }
     exit $LASTEXITCODE
 } finally {
+    $env:DT_BUILD_PROFILE = $oldProfile
     Pop-Location
 }

@@ -25,6 +25,37 @@ on:
 permissions:
   contents: read
 jobs:
+  docker-windows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: 24
+      - run: |
+          profile=$(node native/windows-build.cjs docker)
+          tar -cf windows.tar "native/target/$profile"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: docker-windows
+          path: windows.tar
+          retention-days: 1
+  run-docker-windows:
+    needs: docker-windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: docker-windows
+      - run: tar -xf windows.tar
+      - run: powershell -NoProfile -File ./executor.ps1 smoke -Builder docker
   preview:
     strategy:
       fail-fast: false
@@ -62,7 +93,7 @@ jobs:
           cargo build --locked --release --manifest-path native/Cargo.toml --bins
       - run: |
           npm ci --ignore-scripts
-          node --test native/connect.test.cjs
+          node --test native/connect.test.cjs native/windows-build.test.cjs
           node native/smoke.cjs
           node native/smoke.cjs --bench
           node native/catalog-parity.cjs
