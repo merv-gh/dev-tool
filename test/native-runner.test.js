@@ -69,3 +69,38 @@ test('PostgreSQL choices are explicit, bounded and restricted to reviewed contai
   });
   as('other',()=>assert.throws(()=>select(postgres),/principal/));
 });
+
+test('native user workspace hooks cannot prepare or compile on the laptop, including pre-upgrade homes',async t=>{
+  const C=require('../lib/config'),J=require('../lib/javacheck'),W=require('../lib/workspace');
+  const file=path.join(home,'config.json'), original=fs.readFileSync(file);
+  const saved={...process.env};
+  t.after(()=>{
+    fs.writeFileSync(file,original);
+    fs.rmSync(path.join(home,'.env'),{force:true});
+    for(const k of ['DT_NATIVE_URL','DT_TOOLS','DT_TOOL_PROFILE','DT_COMPILE_CHECK'])
+      if(saved[k]===undefined)delete process.env[k];else process.env[k]=saved[k];
+    C.reload();
+  });
+  fs.writeFileSync(file,JSON.stringify({...config,tests:{...config.tests,compileCheck:true}}));
+  fs.writeFileSync(path.join(home,'.env'),'DT_TOOLS=all,-workspace_write\nDT_TOOL_PROFILE=direct\nDT_NEVER_EXPORT=private\n');
+  delete process.env.DT_COMPILE_CHECK;
+  delete process.env.DT_TOOLS;
+  delete process.env.DT_TOOL_PROFILE;
+  process.env.DT_NATIVE_URL='http://127.0.0.1:12345';
+  C.reload();
+  assert.equal(C.getTests().compileCheck,true);
+  const checkout=t.mock.method(W,'checkId',()=>{throw Error('must stop before checkout or project preparation');});
+  for(const id of ['lab-ui','another-user']) await as(id,async()=>{
+    assert.equal(C.getTests().compileCheck,false);
+    J.warm('sample');
+    assert.equal(await J.check('sample',['src/main/java/Sample.java'],{fix:true}),null);
+    assert.deepEqual(C.getTools().disable,['workspace_write']);
+    assert.equal(C.getTools().profile,'direct');
+    assert.equal(process.env.DT_NEVER_EXPORT,undefined);
+  });
+  assert.equal(checkout.mock.callCount(),0);
+  process.env.DT_TOOLS='find';
+  assert.deepEqual(C.getTools().enable,['find']);
+  delete process.env.DT_NATIVE_URL;
+  as('lab-ui',()=>assert.equal(C.getTests().compileCheck,true));
+});

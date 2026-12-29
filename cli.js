@@ -10,6 +10,7 @@ const HELP = `
 dt — read-only dev environment toolkit (JSON output; add --pretty for tables)
 
 Index (cached, no network to query)
+  dt test-local [directory] [--env NAME] [-- task ...]   run a trusted Gradle or Maven project in this terminal
   dt sync [all|pg|es|kafka|consul|passports|bitbucket|confluence|index] [--only a,b] [--spaces SHOP,PAY] [--full]
                                            refresh the index; "index" rebuilds catalog + usage from the cache
   dt find <words...>                       search the catalog (prefix kind: pg: pgfn: es: kafka: consul: svc: api: site:)
@@ -242,6 +243,12 @@ const commands = {
 };
 
 async function main() {
+  if(process.argv[2]==='test-local') {
+    const result=await require('./lib/terminal-build').run(process.argv.slice(3));
+    process.exitCode=result.code;
+    console.log(JSON.stringify(result));
+    return;
+  }
   const opts = parseArgs(process.argv.slice(2));
   const cmd = opts._.shift();
   opts.env = typeof opts.env === 'string' ? opts.env : envNames()[0];

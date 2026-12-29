@@ -460,6 +460,90 @@ var require_lifecycles = __commonJS({
   }
 });
 
+// lib/home-env.js
+var require_home_env = __commonJS({
+  "lib/home-env.js"(exports2, module2) {
+    var fs3 = require("node:fs");
+    var path3 = require("node:path");
+    function environmentFiles(root, cfg) {
+      const index = /* @__PURE__ */ Object.create(null);
+      for (const [name, def] of Object.entries(cfg.envs)) {
+        if (!/^[\w-]+$/.test(name) || !def || typeof def !== "object" || Array.isArray(def)) throw Error("Invalid environment entry.");
+        const candidates = ["envs/.env." + name, "envs/" + name + ".env", "envs/" + name + "/.env", ".env." + name];
+        const matches = candidates.filter((f) => fs3.existsSync(path3.join(root, f)));
+        if (!def.envFile && !def.envFiles && matches.length > 1) throw Error("Set envFile explicitly for " + name + " because multiple files match.");
+        if (def.envFiles && def.envFile) throw Error("Choose envFile or envFiles for " + name);
+        const selected = def.envFiles ?? (def.envFile ? [def.envFile] : matches);
+        if (!Array.isArray(selected) || selected.some((f) => typeof f !== "string")) throw Error("Invalid envFiles for " + name);
+        index[name] = selected.map((file) => {
+          const rel = file.replaceAll("\\", "/");
+          if (!/^[\w. /-]+$/.test(rel) || rel.split("/").some((s) => !s || s === "." || s === ".."))
+            throw Error("Use relative environment file names in the source home.");
+          return rel;
+        });
+      }
+      return index;
+    }
+    function privateFile(root, name) {
+      const file = path3.join(root, name);
+      const within = path3.relative(fs3.realpathSync(root), fs3.realpathSync(file));
+      if (path3.isAbsolute(within) || within.startsWith(".." + path3.sep) || !fs3.lstatSync(file).isFile())
+        throw Error("Environment files must be regular files inside the source home.");
+      return file;
+    }
+    function readSelected(root, name, def, parse) {
+      const values = {};
+      for (const file of environmentFiles(root, { envs: { [name]: def } })[name]) Object.assign(values, parse(privateFile(root, file)));
+      return values;
+    }
+    module2.exports = { environmentFiles, privateFile, readSelected };
+    function linked(root, paired, parse) {
+      const source = JSON.parse(fs3.readFileSync(privateFile(root, "config.json"), "utf8").replace(/^\uFEFF/, ""));
+      if (!source.envs || Array.isArray(source.envs) || !Object.keys(source.envs).length || source.execution)
+        throw Error("Expected the original configuration with named environments and no worker settings");
+      const files = environmentFiles(root, source);
+      const credentials = ["DT_UI_TOKEN", "DT_WORKER_TOKEN", "DT_MODEL_TOKEN"];
+      const secrets = {};
+      for (const name of [".env.browser", ".env.personal", ".env"])
+        if (fs3.existsSync(path3.join(root, name))) Object.assign(secrets, parse(privateFile(root, name)));
+      if (credentials.some((k) => Object.hasOwn(secrets, k))) throw Error("Use an unpaired source home for application settings");
+      const envVars = {};
+      for (const [name, names] of Object.entries(files)) {
+        const vars = {};
+        for (const f of names) Object.assign(vars, parse(privateFile(root, f)));
+        if (credentials.some((k) => Object.hasOwn(vars, k))) throw Error("Pairing credentials cannot come from an environment file");
+        envVars[name] = vars;
+      }
+      const lab = paired.server?.accessTokens?.find((t) => t.id === "lab-ui");
+      if (!lab || paired.execution?.workers?.lab?.transport !== "openssh" || !lab.envs?.every((n) => Object.hasOwn(source.envs, n)))
+        throw Error("Review paired WebUI environment grants before removing a source environment");
+      const managed = paired.server.accessTokens.filter((t) => ["lab-ui", "lab-model"].includes(t.id));
+      const accessTokens = [...source.server?.accessTokens || [], ...managed];
+      if (source.server?.accessTokens?.some((t) => ["lab-ui", "lab-model"].includes(t.id) || ["lab-ui", "lab-model"].includes(t.principal)))
+        throw Error("Source identity conflicts with the paired connection");
+      const targets = { ...source.tests?.targets, ...paired.tests.targets };
+      for (const [id, target] of Object.entries(source.tests?.targets || {}))
+        if (target.worker) throw Error("Use the pairing to configure remote targets");
+      const raw = {
+        ...source,
+        execution: paired.execution,
+        server: { ...source.server, securityProfile: "team", accessTokens },
+        tests: {
+          ...source.tests,
+          compileCheck: false,
+          gradleSourceHome: root,
+          gradleEnvFiles: files,
+          targets,
+          webuiTarget: paired.tests.webuiTarget
+        }
+      };
+      if (paired.llm?.pairedProvider) raw.llm = { ...source.llm, pairedProvider: paired.llm.pairedProvider };
+      return { raw, secrets, envVars, credentials };
+    }
+    module2.exports.linked = linked;
+  }
+});
+
 // lib/access.js
 var require_access = __commonJS({
   "lib/access.js"(exports2, module2) {
@@ -697,6 +781,7 @@ var require_config = __commonJS({
     var HOME = path3.resolve(process.env.DT_HOME || process.env.DT_CONFIG_DIR || (BUNDLED ? path3.join(ROOT, "..") : ROOT));
     var CONFIG_FILE = path3.join(HOME, "config.json");
     var SECRETS_FILE = path3.join(HOME, ".env");
+    var LINK = path3.join(HOME, "source-home");
     var ENVS_FILE = path3.join(HOME, "envs.json");
     var NOT_ENVS = /* @__PURE__ */ new Set(["personal", "browser", "example"]);
     var PATHS = {
@@ -768,8 +853,12 @@ var require_config = __commonJS({
     }
     var checkedAt = 0;
     var sig = null;
-    function signature() {
+    function signature(active = state) {
       const files = [CONFIG_FILE, SECRETS_FILE, ENVS_FILE, path3.join(HOME, ".env.personal"), path3.join(HOME, ".env.browser")];
+      if (active?.linkedRoot) {
+        const root = active.linkedRoot;
+        files.push(LINK, ...["config.json", ".env", ".env.personal", ".env.browser", ...Object.values(active.raw.tests.gradleEnvFiles).flat()].map((f) => path3.join(root, f)));
+      }
       try {
         for (const f of fs3.readdirSync(HOME)) if (/^\.env\.[\w-]+$/.test(f)) files.push(path3.join(HOME, f));
       } catch {
@@ -805,14 +894,24 @@ var require_config = __commonJS({
         const lookup = (extra = {}) => (k) => extra[k] ?? secrets[k] ?? process.env[k];
         let candidate;
         if (fs3.existsSync(CONFIG_FILE)) {
-          const raw = JSON.parse(fs3.readFileSync(CONFIG_FILE, "utf8"));
+          let raw = JSON.parse(fs3.readFileSync(CONFIG_FILE, "utf8"));
+          let linkedRoot, envVars;
+          if (raw?.execution?.workers?.lab && fs3.existsSync(LINK)) {
+            linkedRoot = fs3.realpathSync(fs3.readFileSync(LINK, "utf8").trim());
+            const source = require_home_env().linked(linkedRoot, raw, parseEnvFile);
+            for (const k of Object.keys(secrets)) if (!source.credentials.includes(k)) delete secrets[k];
+            Object.assign(secrets, source.secrets);
+            raw = source.raw;
+            envVars = source.envVars;
+          }
           if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Config must be an object");
           if (raw.envs !== void 0 && (!raw.envs || typeof raw.envs !== "object" || Array.isArray(raw.envs))) throw new Error("envs must be an object");
           validateCandidate(raw, lookup());
-          candidate = { format: "config.json", raw, secrets, lookup };
+          candidate = { format: "config.json", raw, secrets, lookup, linkedRoot, envVars };
         } else candidate = { format: "legacy", raw: legacyRaw(), secrets, lookup };
         candidate.envCache = {};
-        candidate.revision = require("crypto").createHash("sha256").update(signature()).digest("hex").slice(0, 24);
+        sig = signature(candidate);
+        candidate.revision = require("crypto").createHash("sha256").update(sig).digest("hex").slice(0, 24);
         lifecycle.to("ready");
         state = lastGood = candidate;
         lastError = null;
@@ -840,7 +939,7 @@ var require_config = __commonJS({
       return s;
     }
     function serializeSnapshot(value = load()) {
-      return { format: value.format, raw: value.raw, secrets: value.secrets, revision: value.revision, envCache: value.envCache };
+      return { format: value.format, raw: value.raw, secrets: value.secrets, revision: value.revision, envCache: value.envCache, linkedRoot: value.linkedRoot, envVars: value.envVars };
     }
     function restoreSnapshot(value) {
       const secrets = value.secrets || {};
@@ -945,7 +1044,7 @@ var require_config = __commonJS({
       const def = (s.raw.envs || {})[name];
       if (!def) throw new Error(`Unknown env "${name}". Known: ${envNames2().join(", ")}`);
       const envFile = def.envFile || null;
-      const fileVars = envFile ? parseEnvFile(path3.join(HOME, envFile)) : {};
+      const fileVars = s.envVars?.[name] ?? (def.envFiles ? require_home_env().readSelected(HOME, name, def, parseEnvFile) : envFile ? parseEnvFile(path3.join(HOME, envFile)) : {});
       const d = interpolate(def, s.lookup(fileVars));
       const pg = {};
       if (d.postgres && typeof d.postgres === "object") for (const [db, url] of Object.entries(d.postgres)) pg[db] = url || null;
@@ -966,7 +1065,7 @@ var require_config = __commonJS({
       return cache[name] = {
         name,
         envFile: envFile || path3.basename(CONFIG_FILE),
-        envFileFound: envFile ? fs3.existsSync(path3.join(HOME, envFile)) : s.format === "config.json",
+        envFileFound: s.envVars ? true : envFile ? fs3.existsSync(path3.join(HOME, envFile)) : s.format === "config.json",
         pg,
         clickhouse,
         defaultClickhouseDb: d.defaultClickhouseDb || Object.keys(clickhouse).find((k) => clickhouse[k]) || null,
@@ -1019,14 +1118,15 @@ var require_config = __commonJS({
     }
     function getTools() {
       const t = resolved("tools");
-      const spec = process.env.DT_TOOLS;
+      const overrides = process.env.DT_NATIVE_URL || load().linkedRoot ? load().secrets : {};
+      const spec = process.env.DT_TOOLS ?? overrides.DT_TOOLS;
       const parts = spec ? list(spec) : null;
       return {
         enable: parts ? parts.filter((p) => !p.startsWith("-")) : list(t.enable && t.enable.length ? t.enable : ["all"]),
         disable: parts ? parts.filter((p) => p.startsWith("-")).map((p) => p.slice(1)) : list(t.disable),
         plugins: [].concat(t.plugins || []),
         custom: [].concat(t.custom || []),
-        profile: process.env.DT_TOOL_PROFILE || t.profile || "qwen",
+        profile: (process.env.DT_TOOL_PROFILE ?? overrides.DT_TOOL_PROFILE) || t.profile || "qwen",
         // the tools a chat model gets (lib/tool-profiles.js)
         profiles: t.profiles && typeof t.profiles === "object" ? t.profiles : {},
         discoveryRanker: t.discoveryRanker === "bm25" ? "bm25" : "legacy",
@@ -1098,8 +1198,8 @@ var require_config = __commonJS({
         catalogSyncWaitMs: n("DT_CATALOG_SYNC_WAIT_MS", c.catalogSyncWaitMs, 5e4)
       };
     }
-    function getTests() {
-      const c = resolved("tests"), e = process.env;
+    function getTests(vars) {
+      const c = vars ? interpolate(load().raw.tests || {}, load().lookup(vars)) : resolved("tests"), e = process.env;
       const os = require("os");
       const m2 = path3.join(os.homedir(), ".m2", "repository");
       const at = (p) => p ? path3.resolve(HOME, p) : null;
@@ -1127,7 +1227,8 @@ var require_config = __commonJS({
         coverage: c.coverage || {},
         differentialProfiles: c.differentialProfiles || {},
         // compile checks after each write (workspace_write, test_run files): on unless false; how long a write waits for the first classpath
-        compileCheck: c.compileCheck !== false && e.DT_COMPILE_CHECK !== "0",
+        // Java preparation runs project code outside the native target boundary.
+        compileCheck: c.compileCheck !== false && e.DT_COMPILE_CHECK !== "0" && (!e.DT_NATIVE_URL || require_access().current().role === "admin"),
         compileFix: c.compileFix !== false && e.DT_COMPILE_FIX !== "0",
         compileWaitMs: Number(e.DT_COMPILE_WAIT_MS || c.compileWaitMs || 45e3),
         pgUrl: c.pgUrl || e.DT_TEST_DB_URL || null,
@@ -18335,7 +18436,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "c77a748311118701517b5eb842411483faf94a611fe255e55337545c789f493f",
+      sourceDigest: "60d8cd71f1d54193e172a47d175ddb147335b8b3111859555adbd6614d3a0841",
       machines: [
         {
           id: "IO.atomic-file",
@@ -19758,7 +19859,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/config.js",
-              line: 84,
+              line: 85,
               snippet: "const lifecycle = require('./state-machine').create(require('./lifecycles').config);"
             }
           ],
@@ -21100,7 +21201,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/testrun.js",
-              line: 594,
+              line: 596,
               snippet: "const lifecycle = require('./state-machine').create(require('./lifecycles').testInvocation);"
             }
           ],
@@ -21140,7 +21241,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/testrun.js",
-              line: 555,
+              line: 557,
               snippet: "const evidence = require('./state-machine').create(require('./lifecycles').testProof);"
             }
           ],
@@ -59855,28 +59956,29 @@ var require_buildenv = __commonJS({
     var fs3 = require("fs");
     var os = require("os");
     var path3 = require("path");
-    function gradleFiles(cfg) {
+    function gradleFiles(cfg, terminal = false) {
       const { HOME } = require_config();
       const files = [...(cfg.gradleProperties || []).map((f) => path3.resolve(HOME, f)), path3.join(HOME, "gradle.properties")];
+      if (terminal) files.push(path3.join(HOME, ".gradle", "gradle.properties"));
       const userHome = path3.join(os.homedir(), ".gradle", "gradle.properties");
       if (cfg.gradleHome && path3.resolve(cfg.gradleHome) !== path3.dirname(userHome)) files.push(userHome);
       return [...new Set(files)].filter((f) => fs3.existsSync(f));
     }
-    function gradleProperties(cfg) {
+    function gradleProperties(cfg, vars) {
       const { parseProperties } = require_extract();
       const { load, interpolate } = require_config();
-      const lookup = load().lookup();
+      const lookup = load().lookup(vars);
       const props = {}, from = {};
-      for (const f of gradleFiles(cfg)) {
+      for (const f of gradleFiles(cfg, !!vars)) {
         for (const [k, v] of Object.entries(parseProperties(fs3.readFileSync(f, "utf8")))) {
           if (k in props) continue;
-          props[k] = String(interpolate(v, lookup));
+          props[k] = String(interpolate(vars ? propertyValue(v) : v, lookup));
           from[k] = f;
         }
       }
       return { props, from };
     }
-    function forBuild(cfg, tool) {
+    function forBuild(cfg, tool, vars) {
       const env = {}, args = [], secrets = [];
       for (const [k, v] of Object.entries(cfg.env || {})) {
         env[k] = String(v);
@@ -59884,7 +59986,7 @@ var require_buildenv = __commonJS({
       }
       const sources = [];
       if (tool === "gradle") {
-        const { props, from } = gradleProperties(cfg);
+        const { props, from } = gradleProperties(cfg, vars);
         for (const [k, v] of Object.entries(props)) {
           if (k.startsWith("systemProp.")) args.push(`-D${k.slice(11)}=${v}`);
           else if (k.startsWith("org.gradle.")) args.push(`-D${k}=${v}`);
@@ -59914,10 +60016,10 @@ var require_buildenv = __commonJS({
       const environment = target.environment;
       require_access().checkEnv(environment);
       const source = state.raw.tests.gradleSourceHome || HOME;
-      const cfg = getTests();
+      const cfg = getTests(state.envVars?.[environment]);
       const envFile = state.raw.envs[environment]?.envFile;
-      const vars = { ...state.secrets, ...envFile && parseEnvFile(path3.resolve(HOME, envFile)) };
-      if (source !== HOME) {
+      const vars = { ...state.secrets, ...state.envVars?.[environment] ?? (envFile && parseEnvFile(path3.resolve(HOME, envFile))) };
+      if (source !== HOME && !state.envVars) {
         const files2 = state.raw.tests.gradleEnvFiles?.[environment] || [];
         for (const file of [".env", ...files2]) {
           const resolved = path3.resolve(source, file);
@@ -59936,7 +60038,7 @@ var require_buildenv = __commonJS({
         if (!files.has(file)) files.set(file, label);
       }
       for (const f of cfg.gradleProperties) add(path3.resolve(source, f), "configured");
-      add(path3.join(HOME, "gradle.properties"), "paired");
+      if (!state.linkedRoot) add(path3.join(HOME, "gradle.properties"), "paired");
       add(path3.join(source, "gradle.properties"), "source");
       add(path3.join(source, ".gradle", "gradle.properties"), "source/.gradle");
       const custom = state.raw.tests.gradleUserHome || process.env.DT_GRADLE_USER_HOME;
@@ -59965,30 +60067,33 @@ var require_buildenv = __commonJS({
           env[key] = resolve2(value);
         }
       }
-      if (route.executorRouting) {
-        for (const [variable, property] of [
-          ["NEXUS_USER", "nexusUser"],
-          ["NEXUS_USERNAME", "nexusUsername"],
-          ["NEXUS_PASSWORD", "nexusPassword"],
-          ["NEXUS_URL", "nexusUrl"],
-          ["NEXUS_TOKEN", "nexusToken"]
-        ]) {
-          if (env[variable]) properties[property] ??= env[variable];
-          if (properties[property]) env[variable] ??= properties[property];
-        }
-        if (properties.nexusUsername || properties.nexusUser) {
-          properties.nexusUser ??= properties.nexusUsername;
-          properties.nexusUsername ??= properties.nexusUser;
-          env.NEXUS_USER ??= properties.nexusUser;
-          env.NEXUS_USERNAME ??= properties.nexusUsername;
-        }
-      }
+      if (route.executorRouting) bridgeRepository(properties, env);
       const values = [...Object.values(properties), ...Object.values(env)];
       if (!values.length) return;
       if (values.some((v) => !v || /[\0\r\n]/.test(v))) throw Error("Missing or multiline Gradle repository variable");
       return { properties, env };
     }
+    function bridgeRepository(properties, env) {
+      for (const [variable, property] of [
+        ["NEXUS_USER", "nexusUser"],
+        ["NEXUS_USERNAME", "nexusUsername"],
+        ["NEXUS_PASSWORD", "nexusPassword"],
+        ["NEXUS_URL", "nexusUrl"],
+        ["NEXUS_TOKEN", "nexusToken"]
+      ]) {
+        if (env[variable]) properties[property] ??= env[variable];
+        if (properties[property]) env[variable] ??= properties[property];
+      }
+      if (properties.nexusUsername || properties.nexusUser) {
+        properties.nexusUser ??= properties.nexusUsername;
+        properties.nexusUsername ??= properties.nexusUser;
+        env.NEXUS_USER ??= properties.nexusUser;
+        env.NEXUS_USERNAME ??= properties.nexusUsername;
+      }
+    }
     module2.exports.remoteGradle = remoteGradle;
+    module2.exports.bridgeRepository = bridgeRepository;
+    module2.exports.repositoryName = repositoryName;
   }
 });
 
@@ -62832,6 +62937,7 @@ var require_test_targets = __commonJS({
       const metadata = {
         ...policy && { postgres: policy },
         ...worker && {
+          testcontainers: false,
           network: !manifest.routes?.length ? "offline" : require_config().load().raw.execution.routes[manifest.routes[0]].executorRouting ? "executor DNS and TCP" : "pinned VPN",
           dependencyDownloads: manifest.resolveDependencies === true
         },
@@ -67991,7 +68097,7 @@ ${e.message}`, ms: Date.now() - started });
       if (/Mockito cannot mock this class|Java \d+ \(\d+\) is not supported by the current version of Byte Buddy/.test(r.out + cases.map((k) => k.message).join("\n"))) hints.push('Mockito/Byte Buddy of this project does not support the JDK the tests ran on: point tests.javaHome at the JDK the project builds with (17 or 21), or keep tests.javaToolOptions = "-Dnet.bytebuddy.experimental=true".');
       if (/registry\.bin|Timeout waiting to lock|Could not (write|read) cache value|could not acquire lock|Gradle could not start your build|Unable to lock|DaemonRegistry/i.test(r.out)) hints.push(`Gradle cannot lock its files in ${cfg.gradleHome || "~/.gradle"} or the workspace: that folder is on a mount without working file locks (a Windows drive, SMB, some Docker Desktop mounts). Keep the Gradle home and the workspaces on a local disk or a Docker volume (compose: DT_GRADLE_USER_HOME=/var/dt-build/gradle, DT_WORK_DIR=/var/dt-work); doctor shows which folders are on such mounts.`);
       if (/Could not get unknown property '(\w+)'|Could not resolve all (files|dependencies)|Received status code 401|status code 401|Unauthorized/.test(r.out)) hints.push(`The build needs settings of this machine (a private repository and its credentials): put them in gradle.properties in dt's config folder (or tests.gradleProperties; values may be \${VAR} from .env), or tests.env for environment variables${p.tool === "maven" ? "; for Maven, maven-settings.xml in the config folder (or tests.mavenSettings)" : ""}.`);
-      if (/Could not find a valid Docker environment|DockerClientProviderStrategy|Previous attempts to find a Docker environment failed/.test(r.out)) hints.push(getTests().runnerUrl ? "Testcontainers found no Docker on the runner: doctor shows its Docker check (the socket mount, DT_DOCKER_GID)." : "Testcontainers needs Docker: run builds on the runner (compose: the jdk profile starts it with the host's Docker socket), or give dt a DOCKER_HOST.");
+      if (/Could not find a valid Docker environment|DockerClientProviderStrategy|Previous attempts to find a Docker environment failed/.test([r.out, ...cases.map((k) => k.message + " " + k.stack)].join(" "))) hints.push(remote ? "This PC target has no Docker daemon for Testcontainers. For a trusted checkout use executor.ps1 test -Project <path> or ./executor test <path> in a terminal with Docker. A managed PostgreSQL target only works when the project supports an external datasource." : getTests().runnerUrl ? "Testcontainers found no Docker on the runner: doctor shows its Docker check (the socket mount, DT_DOCKER_GID)." : "Testcontainers needs Docker: run builds on the runner (compose: the jdk profile starts it with the host's Docker socket), or give dt a DOCKER_HOST.");
       if (/Failed to determine a suitable driver class|Connection to .* refused|password authentication failed/.test(r.out)) hints.push("The tests wanted a database: run with db (env + db) so test_run loads the DDL snapshot into a throwaway database.");
       const effects = observation && require_behavior_proof().finish(id, observation, cases);
       const ok = !cleanupErrors.length && r.code === 0 && counts.failed === 0 && counts.errors === 0 && !compile.length && counts.passed > 0;
@@ -94689,7 +94795,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "c77a748311118701517b5eb842411483faf94a611fe255e55337545c789f493f";
+      if (true) return "60d8cd71f1d54193e172a47d175ddb147335b8b3111859555adbd6614d3a0841";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -109166,8 +109272,8 @@ var require_model_gateway = __commonJS({
       let lookup = s.lookup();
       if (provider.environment) {
         const file = Object.hasOwn(s.raw.envs || {}, provider.environment) && s.raw.envs[provider.environment].envFile;
-        if (!file) throw invalid("Provider environment has no envFile");
-        const local = C.parseEnvFile(require("node:path").join(C.HOME, file));
+        if (!file && !s.envVars?.[provider.environment]) throw invalid("Provider environment has no envFile");
+        const local = s.envVars?.[provider.environment] ?? C.parseEnvFile(require("node:path").join(C.HOME, file));
         if (!local.LLM_BASE_URL) throw invalid("The selected environment needs LLM_BASE_URL");
         lookup = (k) => local[k];
       }
@@ -114495,6 +114601,131 @@ var require_server2 = __commonJS({
   }
 });
 
+// lib/terminal-build.js
+var require_terminal_build = __commonJS({
+  "lib/terminal-build.js"(exports2, module2) {
+    var fs3 = require("node:fs");
+    var path3 = require("node:path");
+    var C = require_config();
+    var B = require_buildenv();
+    var { readSelected } = require_home_env();
+    var system = /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|HOME|HOMEDRIVE|HOMEPATH|USERPROFILE|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES(?:\(X86\))?|USERNAME|USER|SHELL|TMPDIR|TEMP|TMP|LANG|LC_\w+|TZ|TERM|JAVA_HOME|JDK_HOME|MAVEN_HOME|M2_HOME|MAVEN_OPTS|JAVA_TOOL_OPTIONS|GRADLE_OPTS|GRADLE_USER_HOME|(?:HTTPS?|NO|ALL)_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|XDG_RUNTIME_DIR)$/i;
+    var docker = /^(DOCKER_(HOST|TLS_VERIFY|CERT_PATH|CONFIG|CONTEXT|API_VERSION)|TESTCONTAINERS_[A-Z0-9_]+)$/;
+    var internal = /^DT_(?:WORKER|RUNNER|NATIVE|UI|MODEL)_TOKEN$/i;
+    function options(input) {
+      const pos = input.indexOf("--"), tasks = pos < 0 ? [] : input.slice(pos + 1);
+      const own = pos < 0 ? input : input.slice(0, pos);
+      let name, project;
+      for (let i = 0; i < own.length; i++) {
+        if (own[i] === "--env" && own[i + 1] && !name) name = own[++i];
+        else if (!own[i].startsWith("-") && !project) project = own[i];
+        else throw Error("Use test-local [project] [--env NAME] [-- task ...]");
+      }
+      const cwd = fs3.realpathSync(project || ".");
+      name ??= C.envNames()[0];
+      const state = C.load();
+      if (!Object.hasOwn(state.raw.envs || {}, name)) throw Error("Choose a configured environment from " + C.envNames().join(", "));
+      const vars = { ...state.secrets, ...state.envVars?.[name] ?? readSelected(C.HOME, name, state.raw.envs[name], C.parseEnvFile) };
+      const cfg = C.getTests(vars);
+      const has = (file) => fs3.existsSync(path3.join(cwd, file));
+      const tool = ["gradlew", "gradlew.bat", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"].some(has) ? "gradle" : ["mvnw", "mvnw.cmd", "pom.xml"].some(has) ? "maven" : null;
+      if (!tool) throw Error("Choose a Gradle or Maven project directory");
+      const gradle = tool === "gradle";
+      const build = B.forBuild(cfg, tool, vars);
+      const env = {}, props = {};
+      for (const [key, value] of Object.entries(process.env)) if (system.test(key)) env[key] = value;
+      for (const [key, value] of Object.entries({ ...process.env, ...vars })) {
+        if (docker.test(key) || B.repositoryName(key) || cfg.passEnv.includes(key) || gradle && /^ORG_GRADLE_PROJECT_\w+$/.test(key)) env[key] = value;
+      }
+      Object.assign(env, build.env);
+      if (gradle) {
+        for (const [k, v] of Object.entries(env)) if (k.startsWith("ORG_GRADLE_PROJECT_")) props[k.slice("ORG_GRADLE_PROJECT_".length)] = v;
+        B.bridgeRepository(props, env);
+        for (const [k, v] of Object.entries(props)) env["ORG_GRADLE_PROJECT_" + k] = v;
+      }
+      for (const key of Object.keys(env)) if (internal.test(key)) delete env[key];
+      if (cfg.javaHome) {
+        env.JAVA_HOME = cfg.javaHome;
+        const key = Object.keys(env).find((k) => k.toUpperCase() === "PATH") || "PATH";
+        env[key] = [path3.join(cfg.javaHome, "bin"), env[key]].filter(Boolean).join(path3.delimiter);
+      }
+      if (gradle && cfg.gradleHome) env.GRADLE_USER_HOME = cfg.gradleHome;
+      const args = [...build.args, ...tasks.length ? tasks : ["test"], ...cfg.args];
+      if (cfg.offline) args.push(gradle ? "--offline" : "-o");
+      if (!gradle && cfg.mavenSettings) args.push("-s", cfg.mavenSettings);
+      const win = process.platform === "win32";
+      const wrapper = gradle ? win ? "gradlew.bat" : "gradlew" : win ? "mvnw.cmd" : "mvnw";
+      let cmd = cfg[tool] || (gradle ? win ? "gradle.bat" : "gradle" : win ? "mvn.cmd" : "mvn");
+      if (has(wrapper)) {
+        if (win) cmd = wrapper;
+        else {
+          cmd = "sh";
+          args.unshift(wrapper);
+        }
+      }
+      const secrets = [...build.secrets, ...Object.entries(env).filter(([k]) => /pass|secret|token|key|auth|cred/i.test(k)).map(([, v]) => v)].filter((v) => v && v.length >= 3);
+      return { tool, name, cmd, args, cwd, env, secrets, timeoutMs: cfg.timeoutMs };
+    }
+    function windowsBatch(cmd, args) {
+      const parts = [cmd, ...args].map((s) => {
+        if (/["\r\n%!^&|<>]/.test(s)) throw Error("Unsupported Windows batch argument");
+        return '"' + s + '"';
+      });
+      return ["/d", "/v:off", "/s", "/c", '"' + parts.join(" ") + '"'];
+    }
+    function dockerApi(env, probe) {
+      if (/-Dapi\.version=/.test([env.JAVA_TOOL_OPTIONS, env.GRADLE_OPTS, env.MAVEN_OPTS].join(" "))) return;
+      let version = env.DOCKER_API_VERSION;
+      if (!version) {
+        const value = probe();
+        const match = /^1\.(\d{2,3}) (1\.\d{2,3})$/.exec(value);
+        if (!match || Number(match[1]) <= 32) return;
+        version = "1." + Math.min(Number(match[2].slice(2)), Math.max(44, Number(match[1])));
+      }
+      if (!/^1\.\d{2,3}$/.test(version)) return;
+      env.JAVA_TOOL_OPTIONS = [env.JAVA_TOOL_OPTIONS, "-Dapi.version=" + version].filter(Boolean).join(" ");
+    }
+    async function run(args) {
+      const o = options(args);
+      dockerApi(o.env, () => {
+        const result = require("node:child_process").spawnSync(
+          "docker",
+          ["version", "--format", "{{.Server.MinAPIVersion}} {{.Server.APIVersion}}"],
+          { env: o.env, encoding: "utf8", timeout: 3500, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }
+        );
+        return result.status === 0 ? result.stdout.trim() : "";
+      });
+      const tree = require_process_tree();
+      const batch = process.platform === "win32" && /\.(bat|cmd)$/i.test(o.cmd);
+      console.error("Running trusted " + o.tool + " project on this computer (" + o.name + "). Uses this terminal\u2019s Docker access.");
+      const p = tree.spawnTree(
+        batch ? process.env.ComSpec || "cmd.exe" : o.cmd,
+        batch ? windowsBatch(o.cmd, o.args) : o.args,
+        { cwd: o.cwd, env: o.env, windowsVerbatimArguments: batch, stdio: ["inherit", "pipe", "pipe"] }
+      );
+      let timedOut = false;
+      const stop = () => tree.stop(p);
+      const timer = setTimeout(() => {
+        timedOut = true;
+        stop();
+      }, o.timeoutMs);
+      for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, stop);
+      try {
+        const read = async (stream) => {
+          const lines = require("node:readline").createInterface({ input: stream, crlfDelay: Infinity });
+          for await (const line of lines) console.error(B.mask(line, o.secrets));
+        };
+        const [exit] = await Promise.all([require("node:events").once(p, "close"), read(p.stdout), read(p.stderr)]);
+        return { tool: o.tool, environment: o.name, placement: "terminal", code: timedOut ? 124 : exit[0] ?? 1, timedOut };
+      } finally {
+        clearTimeout(timer);
+        for (const sig of ["SIGINT", "SIGTERM"]) process.off(sig, stop);
+      }
+    }
+    module2.exports = { run, options, windowsBatch, dockerApi };
+  }
+});
+
 // cli.js
 var fs2 = require("fs");
 var path2 = require("path");
@@ -114504,6 +114735,7 @@ var HELP = `
 dt \u2014 read-only dev environment toolkit (JSON output; add --pretty for tables)
 
 Index (cached, no network to query)
+  dt test-local [directory] [--env NAME] [-- task ...]   run a trusted Gradle or Maven project in this terminal
   dt sync [all|pg|es|kafka|consul|passports|bitbucket|confluence|index] [--only a,b] [--spaces SHOP,PAY] [--full]
                                            refresh the index; "index" rebuilds catalog + usage from the cache
   dt find <words...>                       search the catalog (prefix kind: pg: pgfn: es: kafka: consul: svc: api: site:)
@@ -114746,6 +114978,12 @@ var commands = {
   }
 };
 async function main() {
+  if (process.argv[2] === "test-local") {
+    const result2 = await require_terminal_build().run(process.argv.slice(3));
+    process.exitCode = result2.code;
+    console.log(JSON.stringify(result2));
+    return;
+  }
   const opts = parseArgs(process.argv.slice(2));
   const cmd = opts._.shift();
   opts.env = typeof opts.env === "string" ? opts.env : envNames()[0];

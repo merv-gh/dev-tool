@@ -247,6 +247,7 @@ async function main(){
  const workerKey=get('.env.worker','DT_WORKER_TOKEN');
  token=get('.env.webui','DT_UI_TOKEN');
  assert(workerKey.length===64&&token.length===64&&token!==workerKey);
+ require('./connect.cjs').pcSemantic(home);
  const config=JSON.parse(fs.readFileSync(path.join(home,'config.json')));
  assert(!config.execution.routes);
  config.tests.waitMs=110000;

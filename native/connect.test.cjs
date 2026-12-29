@@ -30,7 +30,7 @@ test('pairing preserves scoped overrides and original files, never enables live 
   assert(!fs.readFileSync(path.join(home,'.env'),'utf8').includes('TOKEN'));
   const cfg=JSON.parse(fs.readFileSync(path.join(dest,'config.json')));
   assert.deepEqual(cfg.server.accessTokens[0].envs,['dev']);
-  assert.deepEqual(Object.keys(cfg.tests.targets),['other','lab-offline','lab-pg']);
+  assert.deepEqual(Object.keys(cfg.tests.targets),['lab-offline','lab-pg']);
   assert(!cfg.execution.routes);
   assert(!JSON.stringify(cfg).includes('b'.repeat(64)));
   assert.match(fs.readFileSync(path.join(dest,'ssh.config'),'utf8'),/LocalForward 127.0.0.1:3000 127.0.0.1:3000/);
@@ -80,7 +80,8 @@ test('model pairing preserves provider secrets and restrictions across repeated 
   setup(dest,'dev',token);
   assert.deepEqual(JSON.parse(fs.readFileSync(file)),cfg);
   assert.equal(fs.readFileSync(env,'utf8'),before+'\nDT_MODEL_TOKEN='+token()+'\n');
-  assert.equal(fs.readFileSync(path.join(dest,cfg.envs.dev.envFile),'utf8').trim(),local.trim());
+  assert.equal(fs.readdirSync(path.join(dest,'envs')).length,0);
+  assert(!fs.readFileSync(env,'utf8').includes('local-only'));
   assert.equal(fs.readFileSync(path.join(home,'envs/dev.env'),'utf8'),local);
 });
 test('WebUI opt-in follows the registry without elevating role or changing environment and model grants',t=>{
@@ -261,5 +262,33 @@ test('PC semantic setup preserves direct configuration and grants for other clie
   fs.writeFileSync(file,JSON.stringify(cfg));
   for(let i=0;i<2;i++) require('./connect.cjs').pcSemantic(dest);
   cfg.execution.workers.lab.semantic=true;
+  const token=cfg.server.accessTokens[0];
+  token.tools.push('semantic_capabilities','semantic_index','semantic_search','semantic_query','semantic_trace','tla_path');
   assert.deepEqual(JSON.parse(fs.readFileSync(file)),cfg);
+  assert(!token.tools.includes('workspace_write'));
+  require('./connect.cjs').toolPolicy(dest,'starter');
+  assert(!JSON.parse(fs.readFileSync(file)).server.accessTokens[0].tools.includes('semantic_index'));
+  token.tools=['find'];
+  fs.writeFileSync(file,JSON.stringify(cfg));
+  require('./connect.cjs').pcSemantic(dest);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)),cfg);
+});
+
+test('linked settings follow config and credential rotation while preserving private grants',t=>{
+  const {home,dest,put,config}=fixture(t);
+  config({dev:{consul:'${HOST}'}});
+  put('envs/dev.env','HOST=http://old');
+  put('.env','LLM_BASE_URL=https://old.invalid\n');
+  connect(dest,home,'person@pc',pair);
+  const inspect=()=>JSON.parse(execFileSync(process.execPath,['-e',`
+    const c=require('./lib/config'),s=c.load();
+    console.log(JSON.stringify([c.getEnv('dev').consul,c.getTools().disable,s.secrets.LLM_BASE_URL,
+      c.getServer().accessTokens.find(t=>t.id==='lab-ui').envs,s.raw.tests.compileCheck]));
+  `],{env:{...process.env,DT_HOME:dest,DT_TOOLS:undefined},encoding:'utf8'}));
+  assert.deepEqual(inspect(),['http://old',[],'https://old.invalid',['dev'],false]);
+  put('.env','LLM_BASE_URL=https://new.invalid\nDT_TOOLS=all,-workspace_write\n');
+  put('envs/another.env','NEXT=http://new');
+  config({dev:{consul:'${NEXT}',envFiles:['envs/dev.env','envs/another.env']},prod:{}});
+  assert.deepEqual(inspect(),['http://new',['workspace_write'],'https://new.invalid',['dev'],false]);
+  assert.equal(fs.readFileSync(path.join(dest,'.env'),'utf8'),pair());
 });

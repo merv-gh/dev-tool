@@ -1,5 +1,5 @@
-param([ValidateSet("up","connect","init","token","smoke","bench","build","doctor")][string]$Mode = "up", [string]$SshAlias,
-      [string]$SourceHome, [string]$Pc, [string]$PairedHome = "$env:LOCALAPPDATA\dev-tool\paired",
+param([ValidateSet("up","connect","init","token","smoke","bench","build","doctor","test","sync")][string]$Mode = "up", [string]$SshAlias,
+      [string]$SourceHome, [string]$Pc, [string]$Project = ".", [string]$Env, [string[]]$BuildArgs, [string]$PairedHome = "$env:LOCALAPPDATA\dev-tool\paired",
       [ValidateSet("auto","cargo","docker","pc")][string]$Builder = "auto",
       [switch]$UsePcSemantic, [switch]$UseLaptopModels, [string]$ModelEnv,
       [switch]$UseEnabledTools, [switch]$UseStarterTools, [string]$WebUIEnvs,
@@ -14,12 +14,53 @@ if ($ExecutorNetwork -and ($VpnInterface -or $VpnRanges)) { throw "Choose execut
 if (!$ExecutorNetwork -and ($VpnInterface -or $VpnRanges -or $VpnEnv) -and !($VpnInterface -and $VpnRanges)) {
     throw "Provide both -VpnInterface and -VpnRanges."
 }
+if ($Mode -eq "test" -or $Mode -eq "sync") {
+    $oldHome = $env:DT_HOME
+    try {
+        $configFile = Join-Path $PairedHome "config.json"
+        if ($SourceHome) { $env:DT_HOME = (Resolve-Path -LiteralPath $SourceHome).Path }
+        elseif (!$env:DT_HOME -and (Test-Path -LiteralPath $configFile -PathType Leaf)) {
+            $linked = (Get-Content -LiteralPath $configFile -Raw -Encoding UTF8 | ConvertFrom-Json).tests.gradleSourceHome
+            if ($Mode -eq "test" -and $linked) { $env:DT_HOME = $linked }
+            else { $env:DT_HOME = $PairedHome }
+        }
+        $commandArgs = @("sync")
+        if ($Mode -eq "test") {
+            if ($SshAlias) { $Project = $SshAlias }
+            $commandArgs = @("test-local", (Resolve-Path -LiteralPath $Project).Path)
+            if ($BuildArgs) { $commandArgs += @("--") + $BuildArgs }
+        }
+        if ($Env) { $commandArgs = @($commandArgs[0], "--env", $Env) + @($commandArgs | Select-Object -Skip 1) }
+        & node (Join-Path $PSScriptRoot "dist/dt.js") @commandArgs
+        exit $LASTEXITCODE
+    } finally { $env:DT_HOME = $oldHome }
+}
+$sshConfig = Join-Path $PairedHome "ssh.config"
+$builderFile = Join-Path $PairedHome "pc-builder"
+$requestedBuilder = $Builder
 if ($Mode -eq "connect") {
+    if (Test-Path -LiteralPath $sshConfig -PathType Leaf) {
+        if ($Pc) {
+            $lines = Get-Content -LiteralPath $sshConfig -Encoding UTF8
+            $address = $Pc.Split('@')
+            if ($address.Length -ne 2 -or $lines -cnotcontains ("  User " + $address[0]) -or $lines -cnotcontains ("  HostName " + $address[1])) {
+                throw "This home is already paired with another PC."
+            }
+            $Pc = $null
+        }
+        if ($Builder -eq "auto" -and (Test-Path -LiteralPath $builderFile -PathType Leaf)) {
+            if ((Get-Content -LiteralPath $builderFile -Raw).Trim() -cne (Get-FileHash -LiteralPath $sshConfig -Algorithm SHA256).Hash) {
+                throw "Paired SSH settings changed. Verify the host and specify -Builder pc to trust it again."
+            }
+            $Builder = "pc"
+        }
+    } elseif (!$Pc -or !$SourceHome) {
+        throw "First use requires -SourceHome and -Pc user@host."
+    }
     if ($SourceHome) { $SourceHome = (Resolve-Path -LiteralPath $SourceHome).Path }
     if ($SourceHome -and -not $Pc -and -not (Test-Path -LiteralPath (Join-Path $PairedHome "ssh.config") -PathType Leaf)) { throw "Use -SourceHome and -Pc user@host together for first setup." }
     if ($Pc -and -not $SourceHome -and $Builder -ne "pc") { throw "Use connect without import arguments after first setup." }
 }
-$sshConfig = Join-Path $PairedHome "ssh.config"
 if ($Mode -eq "doctor") {
     if (-not (Test-Path -LiteralPath $sshConfig -PathType Leaf)) { throw "Missing paired ssh.config." }
     Write-Output "Testing SSH from this laptop without creating forwards..."
@@ -86,6 +127,13 @@ try {
         } elseif ($VpnInterface) {
             & node native/connect.cjs --laptop-network $PairedHome $VpnInterface $VpnRanges $VpnEnv
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+        & node native/connect.cjs --summary $PairedHome
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        if ($requestedBuilder -eq "pc") {
+            (Get-FileHash -LiteralPath $sshConfig -Algorithm SHA256).Hash | Set-Content -LiteralPath $builderFile -Encoding ASCII
+        } elseif ($requestedBuilder -ne "auto" -and (Test-Path -LiteralPath $builderFile -PathType Leaf)) {
+            Remove-Item -LiteralPath $builderFile
         }
         $oldHome, $oldConfig = $env:DT_HOME, $env:DT_SSH_CONFIG
         try {

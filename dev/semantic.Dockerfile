@@ -11,7 +11,7 @@ COPY dev/compile-joern.js /opt/dt/compile-joern.js
 COPY dist/vendor/file-projections/joern/ /opt/dt/scripts/
 ENV DT_SEMANTIC_CLASSES=/opt/dt/classes
 RUN node /opt/dt/compile-joern.js /opt/joern/joern-cli /opt/dt/scripts /opt/dt/classes
-COPY dist/ /app/
+COPY --chmod=755 dist/ /app/
 ENV DT_HOME=/tmp/dt-semantic DT_SEMANTIC_DATA=/data/semantic DT_SEMANTIC_JOERN_VERSION=4.0.564
 ENV LANG=C.UTF-8 LC_ALL=C.UTF-8 LC_CTYPE=C.UTF-8 JAVA_TOOL_OPTIONS=-Dfile.encoding=UTF-8
 WORKDIR /data

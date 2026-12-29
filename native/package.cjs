@@ -27,9 +27,9 @@ for (const file of assets) {
   assert.equal(path.relative(fs.realpathSync('.'),fs.realpathSync(file)),path.normalize(file), 'Release assets cannot be symlinks');
   copy(file);
 }
-for (const item of ['executor','executor.ps1','LICENSE','.dockerignore','dev/JoernSession.scala','dev/semantic.Dockerfile','dev/compile-joern.js','native/compose.semantic.yml','native/connect.cjs','native/model-setup.cjs','native/model-provider.sh','native/compose.pc.yml','native/compose.images.yml','native/network.Dockerfile','native/config.example.json','native/src/worker-cache.gradle',
+for (const item of ['executor','executor.ps1','LICENSE','.dockerignore','dev/JoernSession.scala','dev/semantic.Dockerfile','dev/compile-joern.js','native/compose.semantic.yml','native/connect.cjs','lib/home-env.js','native/model-setup.cjs','native/model-provider.sh','native/provision-worker.sh','native/compose.pc.yml','native/compose.images.yml','native/network.Dockerfile','native/config.example.json','native/src/worker-cache.gradle',
   'native/laptop.env.example','native/worker.env.example','native/webui.env.example','native/smoke.cjs','native/paired-smoke.cjs','native/webui-smoke.py',
-  'docs/native-executor.md','docs/rust-executor.md','docs/research/rust-executor-parity.csv']) copy(item);
+  'docs/native-executor.md','docs/research/native-executor-review.md','docs/rust-executor.md','docs/research/rust-executor-parity.csv']) copy(item);
 fs.writeFileSync(path.join(out,'README.txt'),[
  'dt native executor preview',
  'Requires Node.js 22.5+ (24 recommended), Git and OpenSSH.',

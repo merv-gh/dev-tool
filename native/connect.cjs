@@ -15,25 +15,7 @@ function credentials(host, user) {
     throw Error('Cannot read the two pairing values. Verify the SSH host key, key-based login and ~/dt-executor on the PC.');
   }
 }
-function environmentFiles(root,cfg) {
-  const index=Object.create(null);
-  for (const [name,def] of Object.entries(cfg.envs)) {
-    if (!def || typeof def!=='object' || Array.isArray(def)) throw Error('Invalid environment entry.');
-    const candidates = ['envs/.env.'+name,'envs/'+name+'.env','envs/'+name+'/.env','.env.'+name];
-    const matches = candidates.filter(f=>fs.existsSync(path.join(root,f)));
-    if (!def.envFile && !def.envFiles && matches.length>1) throw Error('Set envFile explicitly for '+name+' because multiple files match.');
-    if (def.envFiles && def.envFile) throw Error('Choose envFile or envFiles for '+name);
-    const selected = def.envFiles ?? (def.envFile ? [def.envFile] : matches);
-    if (!Array.isArray(selected) || selected.some(f=>typeof f!=='string')) throw Error('Invalid envFiles for '+name);
-    index[name]=selected.map(file=>{
-      const rel=file.replaceAll('\\','/');
-      if(!/^[\w. /-]+$/.test(rel) || rel.split('/').some(s=>!s || s==='.' || s==='..'))
-        throw Error('Use relative environment file names in the source home.');
-      return rel;
-    });
-  }
-  return index;
-}
+const {environmentFiles,privateFile}=require('../lib/home-env');
 function gradleHome(home,source){
   const file=path.join(home,'config.json');
   const root=fs.realpathSync(source);
@@ -45,6 +27,7 @@ function gradleHome(home,source){
   cfg.tests.gradleSourceHome=root;
   cfg.tests.gradleEnvFiles=environmentFiles(root,original);
   publishConfig(file,cfg);
+  publish(path.join(home,'source-home'),root+'\n');
 }
 function connect(destination, source, address, fetchPair = credentials) {
   const parts = /^([a-zA-Z0-9_][\w.-]{0,62})@([a-zA-Z0-9][\w.-]{0,252})$/.exec(address || '');
@@ -58,10 +41,7 @@ function connect(destination, source, address, fetchPair = credentials) {
     const rel = String(name).replaceAll('\\','/');
     if (!/^[\w. /-]+$/.test(rel) || rel.split('/').some(s=>!s || s==='.' || s==='..'))
       throw Error('Use relative environment file names in the source home.');
-    const file = path.join(root,rel);
-    const within = path.relative(root,fs.realpathSync(file));
-    if (path.isAbsolute(within) || within.startsWith('..'+path.sep) || !fs.lstatSync(file).isFile())
-      throw Error('Environment files must be regular files inside the source home.');
+    const file = privateFile(root,rel);
     return fs.readFileSync(file,'utf8').replace(/^\uFEFF/,'');
   };
   let cfg;
@@ -73,39 +53,27 @@ function connect(destination, source, address, fetchPair = credentials) {
   if (cfg.execution || cfg.tests?.targets?.['lab-offline'] || cfg.tests?.targets?.['lab-pg'] ||
       cfg.server?.accessTokens?.some(t=>t.id==='lab-ui' || t.principal==='lab-ui'))
     throw Error('Pairing would overlap existing targets, execution settings or identities. Merge manually.');
-  const files = new Map();
-  for (const name of ['.env','.env.browser','.env.personal']) {
-    if (fs.existsSync(path.join(root,name))) files.set(name,read(name));
-  }
-  cfg.tests??={};
-  cfg.tests.gradleSourceHome=root;
-  cfg.tests.gradleEnvFiles=environmentFiles(root,cfg);
-  for (const [name,def] of Object.entries(cfg.envs)) {
-    const selected=cfg.tests.gradleEnvFiles[name];
-    if (!selected.length) continue;
-    const dest = 'envs/.env.'+name;
-    if ([...files.keys()].some(f=>f.toLowerCase()===dest.toLowerCase())) throw Error('Conflicting environment names.');
-    files.set(dest,selected.map(read).join('\n'));
-    def.envFile=dest;
-    delete def.envFiles;
-  }
-  if ([...files.values()].some(s=>/^\s*(?:export\s+)?DT_(?:WORKER|UI)_TOKEN\s*=/m.test(s)))
-    throw Error('Pairing tokens already exist in the source. Merge manually.');
+  const envFiles=environmentFiles(root,cfg);
+  const inputNames=['.env','.env.browser','.env.personal'].filter(f=>fs.existsSync(path.join(root,f)));
+  for(const name of new Set([...inputNames,...Object.values(envFiles).flat()]))
+    if(/^\s*(?:export\s+)?DT_(?:WORKER|UI|MODEL)_TOKEN\s*=/m.test(read(name)))
+      throw Error('Pairing tokens already exist in the source. Merge manually.');
   const example = structuredClone(require('./config.example.json'));
   const principal = example.server.accessTokens[0];
   principal.envs=[names[0]];
-  cfg.server ??= {};
-  cfg.server.securityProfile='team';
-  (cfg.server.accessTokens ??= []).push(principal);
-  cfg.execution={workers:example.execution.workers};
-  cfg.tests ??= {};
-  cfg.tests.targets ??= {};
-  for (const id of ['lab-offline','lab-pg']) cfg.tests.targets[id]=example.tests.targets[id];
   const pair=fetchPair(host,user).trim();
   const keys=/^DT_WORKER_TOKEN=([a-f0-9]{64})\r?\nDT_UI_TOKEN=([a-f0-9]{64})$/.exec(pair);
   if (!keys || keys[1]===keys[2]) throw Error('Invalid or overlapping pairing credentials.');
-  files.set('.env',(files.get('.env') || '')+'\n'+pair+'\n');
-  files.set('config.json',JSON.stringify(cfg,null,2)+'\n');
+  // Only PC credentials belong in the private pairing. The runtime reads the
+  // application and its environment files directly from the original home.
+  const files=new Map();
+  files.set('.env',pair+'\n');
+  files.set('source-home',root+'\n');
+  const settings={envs:Object.fromEntries(names.map(name=>[name,{}])),
+    server:{securityProfile:'team',accessTokens:[principal]},execution:{workers:example.execution.workers},
+    tests:{compileCheck:false,gradleSourceHome:root,gradleEnvFiles:envFiles,
+      targets:Object.fromEntries(['lab-offline','lab-pg'].map(id=>[id,example.tests.targets[id]]))}};
+  files.set('config.json',JSON.stringify(settings,null,2)+'\n');
   files.set('ssh.config',[
     'Host dt-lab','  HostName '+host,'  User '+user,'  StrictHostKeyChecking yes',
     '  LocalForward 127.0.0.1:3000 127.0.0.1:3000',''
@@ -132,18 +100,25 @@ function pairedUI(home) {
     throw Error('Expected the generated lab-ui user in a paired home.');
   return {cfg,token,file};
 }
+const starter=require('./config.example.json').server.accessTokens[0].tools;
+const indexing=[...starter,'semantic_capabilities','semantic_index','semantic_search','semantic_query','semantic_trace','tla_path'];
+const same=require('node:util').isDeepStrictEqual;
 function pcSemantic(home) {
-  const {file,cfg}=pairedUI(home);
+  const {file,cfg,token}=pairedUI(home);
   const lab=cfg.execution.workers.lab;
   if (lab.transport!=='openssh') throw Error('Joern requires a paired SSH worker.');
-  if (lab.semantic!==true) {
+  if (lab.semantic!==true || same(token.tools,starter)) {
+    if(same(token.tools,starter))token.tools=indexing;
     lab.semantic=true;
     publishConfig(file,cfg);
   }
 }
 function webuiEnvironments(home,selection) {
   const {cfg,token,file}=pairedUI(home);
-  const known=Object.keys(cfg.envs||{});
+  const link=path.join(home,'source-home');
+  const current=fs.existsSync(link)?JSON.parse(fs.readFileSync(privateFile(fs.readFileSync(link,'utf8').trim(),'config.json'),'utf8')).envs:cfg.envs;
+  const known=Object.keys(current||{});
+  if(known.some(n=>!/^[\w-]+$/.test(n)))throw Error('Invalid source environment name');
   const names=selection==='all'?known:String(selection||'').split(',').map(s=>s.trim());
   if(!names.length || names.some(name=>!name || !known.includes(name)))
     throw Error('Choose configured environment names separated by commas or all. Available: '+known.join(', '));
@@ -151,6 +126,7 @@ function webuiEnvironments(home,selection) {
   const allowed=known.filter(name=>names.includes(name));
   if(!require('node:util').isDeepStrictEqual(allowed,token.envs)){
     token.envs=allowed;
+    if(fs.existsSync(link))cfg.envs=Object.fromEntries(known.map(n=>[n,{}]));
     publishConfig(file,cfg);
   }
   return allowed;
@@ -158,18 +134,18 @@ function webuiEnvironments(home,selection) {
 function toolPolicy(home,mode) {
   if (!['enabled','starter'].includes(mode)) throw Error('Expected enabled or starter.');
   const {cfg,token,file}=pairedUI(home);
-  const starter=require('./config.example.json').server.accessTokens[0].tools;
-  if (Object.hasOwn(token,'tools') && JSON.stringify(token.tools)!==JSON.stringify(starter))
+  if (Object.hasOwn(token,'tools') && !same(token.tools,starter) && !same(token.tools,indexing))
     throw Error('The lab-ui tools list was customized. Review server.accessTokens in the paired config.json before changing it.');
-  if ((mode==='enabled')===!Object.hasOwn(token,'tools'))return;
+  if (mode==='enabled' ? !Object.hasOwn(token,'tools') : same(token.tools,starter))return;
   if (mode==='enabled') delete token.tools;
   else token.tools=starter;
   publishConfig(file,cfg);
 }
-function publishConfig(file,cfg){
+function publishConfig(file,cfg){publish(file,JSON.stringify(cfg,null,2)+'\n');}
+function publish(file,content){
   const tmp=file+'.'+require('node:crypto').randomUUID()+'.tmp';
   try {
-    fs.writeFileSync(tmp,JSON.stringify(cfg,null,2)+'\n',{mode:0o600,flag:'wx'});
+    fs.writeFileSync(tmp,content,{mode:0o600,flag:'wx'});
     fs.renameSync(tmp,file);
   } finally { fs.rmSync(tmp,{force:true}); }
 }
@@ -200,27 +176,41 @@ function configureNetwork(home,envName,policy){
   if((!policy.executorRouting&&!policy.vpnInterface?.trim())||cfg.execution?.workers?.lab?.transport!=='openssh'||
      !Object.hasOwn(cfg.envs||{},environment)||!ui.envs?.includes(environment))
     throw Error('Use a paired home and an environment granted to lab-ui. Pinned routes also require an adapter and ranges.');
+  function generated(environment){
   const route={network:true,worker:'lab',environment,dependency:name,...policy,ttlSeconds:3600};
   const revision=require('node:crypto').createHash('sha256').update(JSON.stringify(route)).digest('hex');
   const target={worker:'lab',principals:['lab-ui'],reviewed:true,kind:'live-dev',allowLive:true,
     environment,effects:'read-only',deployment:{revision},resolveDependencies:true,
     ...(policy.executorRouting?{gradleRepository:true}:{}),
     dependencies:[{id:name,environment,kind:'vpn-network',access:'read-only'}],routes:[name]};
-  cfg.execution.routes??={};
-  for(const [entries,expected] of [[cfg.execution.routes,route],[cfg.tests.targets,target]]){
-    if(Object.hasOwn(entries,name)&&!require('node:util').isDeepStrictEqual(entries[name],expected))
-      throw Error('Review the existing '+name+' route and target in the paired config.json before changing them.');
-    entries[name]=expected;
+  return {route,target};
   }
+  cfg.execution.routes??={};
+  const old=cfg.execution.routes[name];
+  if(old || cfg.tests.targets[name]){
+    const expected=generated(old?.environment);
+    if(!same(old,expected.route)||!same(cfg.tests.targets[name],expected.target))
+      throw Error('Review the existing '+name+' route and target in the paired config.json before changing them.');
+  }
+  const next=generated(environment);
+  cfg.execution.routes[name]=next.route;
+  cfg.tests.targets[name]=next.target;
   cfg.tests.webuiTarget=name;
   publishConfig(file,cfg);
   return {environment,linked:!!cfg.tests.gradleSourceHome};
 }
 if (require.main===module) {
   try {
+    if(process.argv[2]==='--summary'){
+      const {cfg,token}=pairedUI(process.argv[3]);
+      const tools=token.tools ? token.tools.length+' named tools' : 'all enabled user tools, including writes';
+      console.error('WebUI grants '+tools+' in '+(token.envs||['all environments']).join(', ')+'. Registry restrictions still apply.');
+      console.error('Test target '+(cfg.tests?.webuiTarget||'lab-offline')+'. For local builds with Testcontainers use executor.ps1 test -Project <path>.');
+      return;
+    }
     if(process.argv[2]==='--gradle-home'){
       gradleHome(process.argv[3],process.argv[4]);
-      console.error('Linked the original laptop folder for repository settings on trusted networked Gradle builds.');
+      console.error('Linked the original config.json, environment files and Gradle settings. Paired credentials, grants and routes stay separate.');
       return;
     }
     if(process.argv[2]==='--executor-network'){
@@ -236,7 +226,7 @@ if (require.main===module) {
     }
     if(process.argv[2]==='--pc-semantic'){
       pcSemantic(process.argv[3]);
-      console.error('Paired WebUI indexing uses the PC Joern worker over SSH. Existing tool grants are unchanged.');
+      console.error('Paired WebUI indexing uses the PC Joern worker over SSH. Starter access includes semantic tools and tla_path. Customized tool grants are preserved.');
       return;
     }
     if(process.argv[2]==='--webui-envs'){

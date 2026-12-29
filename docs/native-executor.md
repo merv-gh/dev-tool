@@ -29,6 +29,61 @@ command starts the local server with Rust catalog reads and no tunnel. The exist
 `DT_HOME`. To try the preview alongside an existing deployment, use a separate
 home and a free `DT_PORT`.
 
+## Run a trusted checkout in a terminal
+
+Use this for ordinary Gradle or Maven builds, including Java Testcontainers.
+Run the command **on the computer that should execute the project**. It uses
+that computer's JDK, network and Docker access. A laptop build can use the
+laptop VPN directly. A PC terminal build uses the PC's own routes. It does
+not inherit an SSH worker's laptop route. Only run code you trust with your
+user account and Docker access. No Cargo, SSH pairing or WebUI is required.
+
+```powershell
+.\executor.ps1 test -SourceHome 'C:\private\old-dt' -Project 'C:\src\orders' -Env dev
+.\executor.ps1 test -Project 'C:\src\orders' -Env dev -BuildArgs 'test','--tests','example.OrdersTest'
+```
+
+```sh
+DT_HOME="$HOME/dt-config" ./executor test /src/orders --env dev -- test --tests example.OrdersTest
+```
+
+The second Windows example assumes a linked home or an existing `DT_HOME`.
+The command prefers the project's wrapper. Without one it uses the configured
+build executable or PATH. Node 24 is recommended. Run Docker Desktop or
+Docker Engine when tests create containers. Standard Docker and Testcontainers
+variables, repository variables, `tests.env`, `tests.passEnv` and Gradle
+properties come from the selected home and shell. The launcher filters other
+home secrets. The build runs with normal filesystem access. Logs stream to
+stderr, with a JSON summary on stdout and the project's exit code.
+
+The launcher probes the engine's API range. When a newer engine rejects the
+default of older docker-java clients, the launcher supplies a compatible
+`api.version` for this process. An explicit Java setting or
+`DOCKER_API_VERSION` wins. It never reconfigures Docker, disables Ryuk or
+exposes the PC daemon to WebUI. The paired worker still reports
+`testcontainers: false`. Use a terminal checkout or the original trusted
+Compose runner for those projects.
+
+## Set up the Linux PC from Git
+
+Use a trusted x64 Linux account with Git, Docker Engine, Compose, Buildx,
+curl, OpenSSL and a user systemd session. From a fresh checkout in
+`~/dt-executor`, this single command prepares the worker, job images,
+WebUI, optional Joern and the laptop model connection.
+
+```sh
+./executor install-worker --pull --semantic --models
+```
+
+Omit `--semantic` to skip Joern and `--models` to skip the provider setup.
+On a fresh installation the launcher automatically creates separate private
+credentials and pulls job images. Keep existing pairing files for upgrades.
+The service installer restarts the worker, so update when idle.
+A release uses the bundled worker. A Git checkout builds a static worker in
+Docker and reuses it on service starts. The installer checks the running
+worker for laptop routing support. This check grants no network access.
+See [the comparison with Compose](research/native-executor-review.md).
+
 ## Windows from Git with an existing config
 
 On Windows x64, install Git, Node.js 24 and OpenSSH Client. Use the built-in
@@ -81,22 +136,32 @@ specify `"envFile":"envs/dev.env"`. With no explicit mapping the importer
 looks for exactly one of `envs/.env.dev`, `envs/dev.env`, `envs/dev/.env`
 and `.env.dev`. More than one match requires an explicit mapping. For multiple
 inputs per environment, use `"envFiles":["envs/common.env","envs/dev.env"]`
-in the source instead. The importer combines them in order for that environment,
-with the last value winning. The new home uses one file per environment under
-`envs/`. A shared root `.env` supplies defaults. This is a one-time copy.
-Edit the paired copy and restart to apply changes. Legacy `envs.json` alone
-requires migration on a copy first. Existing worker settings or conflicting
-identities require a manual merge.
+in the source instead. The linked home reads the files in order.
+The last value wins. A shared root `.env` supplies defaults. Update the original
+folder for application settings and credentials. Restart after changing paths
+or adding environments. The paired folder holds SSH settings, generated
+credentials, grants, worker targets and private runtime data. It has a separate
+catalog. Use `.\executor.ps1 sync -Env dev` on the laptop to populate it
+without granting administrative tools to WebUI. For a manually selected home
+use `DT_HOME=/path/to/paired ./executor sync --env dev`.
+
+For an older pairing, use `-SourceHome` once without `-Pc` to switch to
+read-through settings. Reconcile any application settings you previously
+edited in the paired copy with the original first. The link leaves the
+original and older copies intact. The linked runtime ignores those old
+application values. Legacy `envs.json` alone requires migration on a copy
+first. Keep the paired home outside the original.
 
 For subsequent starts use one command in the cloned folder.
 
 ```powershell
-.\executor.ps1 connect -Builder pc
+.\executor.ps1 connect
 ```
 
-This also rebuilds on the paired PC after a Git update changes native inputs.
-Omit `-SourceHome` and `-Pc` after pairing. For a cached build on a laptop
-without Cargo, `.\executor.ps1 connect` also works.
+After an explicit `connect -Builder pc`, the launcher remembers the choice
+for the same SSH configuration. It can rebuild on the paired PC after a Git
+update. A changed SSH configuration requires renewed trust. Selecting a local
+builder explicitly clears this preference.
 
 Keep it running and open [Open WebUI](http://127.0.0.1:3000). Create the
 initial administrator account on a fresh instance. Select a model and enable
@@ -123,13 +188,15 @@ checkout when an older Compose installation already set a semantic endpoint.
 .\executor.ps1 connect -Builder pc -UsePcSemantic
 ```
 
-This saves `execution.workers.lab.semantic: true` without changing tool grants.
+This selects the paired Joern service. With the unmodified starter grant
+it also adds semantic capabilities, indexing, search, trace, query and
+`tla_path`. Custom tool lists remain unchanged.
 Later starts need only `.\executor.ps1 connect -Builder pc`. On macOS use
 `node native/connect.cjs --pc-semantic "$DT_HOME"` before startup.
 With that setting absent, the generated `lab-ui` user automatically uses the
 PC when no semantic URL or token was configured. Set it to `false` to disable
 the bridge. Other principals and standalone Compose keep their existing
-configuration. A starter token still needs the relevant semantic tools enabled.
+configuration. Use `-UseStarterTools` alone to restore the initial 12 tools.
 
 1. Call `semantic_capabilities` and check for `ready: true` and the paired SSH
    transport. This probes the worker. A configured endpoint alone does not
@@ -366,7 +433,7 @@ Linux x64. Extract the matching package on each machine to skip Cargo.
    [webui.env.example](../native/webui.env.example) to `.env.webui` and set
    model settings. Fill in the tokens. Use hex tokens for the WebUI JSON
    configuration. Omit `.env.webui` if you run your own clients.
-5. On the PC, run the command below to preload all five job images and
+5. On the PC, run the command below to preload the job images and
    install the service. Omit `--pull` to use only preloaded images. For
    reproducible deployments, set reviewed image digests in the worker
    settings. Test jobs never pull images.
@@ -868,14 +935,14 @@ git pull --ff-only
 .\executor.ps1 connect -Builder pc -SourceHome 'C:\private\old-dt'
 ```
 
-Later starts use `.\executor.ps1 connect -Builder pc`. If the file already
+Later starts use `.\executor.ps1 connect`. If the file already
 lives beside the paired `config.json`, no relink is necessary. For other
 platforms set `tests.gradleSourceHome` to the original folder or use the
 active `DT_HOME`. In a paired setup the source paths are local to the
-laptop. To refresh changed environment file mappings run the link step again.
+laptop. Restart after changing environment file mappings.
 
 * Gradle resolves the first matching key in `tests.gradleProperties` (paths
-  relative to the source home), the paired and original homes’ `gradle.properties`
+  relative to the source home), the linked original home’s `gradle.properties`
   then the original home’s `.gradle/gradle.properties`, the configured Gradle
   user home, `GRADLE_USER_HOME` and finally the laptop user’s `.gradle` folder. Values like
   `nexusPassword=${NEXUS_PASSWORD}` use the target environment’s files in

@@ -1,6 +1,6 @@
 {
   "protocol": "dt.release-inventory/v1",
-  "sourceDigest": "c77a748311118701517b5eb842411483faf94a611fe255e55337545c789f493f",
+  "sourceDigest": "60d8cd71f1d54193e172a47d175ddb147335b8b3111859555adbd6614d3a0841",
   "tools": [
     {
       "name": "find",
@@ -21,6 +21,7 @@
         "test/cors.test.js",
         "test/dist.test.js",
         "test/editor-ui.test.js",
+        "test/native-runner.test.js",
         "test/operational-readiness.test.js",
         "test/pgindex.test.js",
         "test/request-events.test.js",
@@ -1412,6 +1413,7 @@
         "test/flows.live.test.js",
         "test/javacheck.live.test.js",
         "test/javacheck.test.js",
+        "test/native-runner.test.js",
         "test/person-mutations.test.js",
         "test/task-harness.test.js",
         "test/task-model-evaluation.test.js",

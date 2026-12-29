@@ -3,7 +3,8 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path');
 function configure(config,home){
-  config.server.accessTokens[0].tools.push('semantic_capabilities','semantic_index','workspace_write','semantic_search','tla_path');
+  assert(config.server.accessTokens[0].tools.includes('semantic_index'));
+  config.server.accessTokens[0].tools.push('workspace_write'); // fixture writer only
   if (process.env.DT_TEST_SEMANTIC_SOCKET_HOME) {
     fs.mkdirSync(home,{mode:0o700});
     fs.symlinkSync(process.env.DT_TEST_SEMANTIC_SOCKET_HOME,path.join(home,'semantic'),'dir');
