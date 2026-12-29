@@ -93,7 +93,21 @@ For a proposed flow, send an ordered list. No state IDs or edges are needed.
 Prefix external calls with `service:`, `postgres:` or `kafka:`. Everything else
 is code. Use `package | code` to name a package. A call ends the current code
 group. Returning to a package later starts a new run, so no steps move. Repeated
-and adjacent calls remain separate. The limit is 399 supplied steps.
+and adjacent calls remain separate. A declared path accepts 2,048 steps
+of up to 16,384 characters each and a title of up to 512 characters.
+The default request limit is 2 MiB. Keep a combined path under 5 MiB of
+parsed step data. The separate limits on editable logic models still apply.
+
+For a long list, send the first batch with `steps`, then send the next batch
+with the `appendId` from the last response in the same chat.
+
+```json
+{"append_to":"<previous appendId>","steps":["postgres: save order","Return 201"]}
+```
+
+Each response gives a new diagram and ID. Earlier diagrams remain unchanged.
+Use a list of strings. A JSON-encoded list is accepted for clients that
+serialize arrays twice. This mode works without Joern.
 
 For incoming data, use `kafka: consume` or `postgres: read`. This example opens
 directly in the side effects view.

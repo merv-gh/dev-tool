@@ -250,3 +250,16 @@ test('executor routing is opt-in, persists the selected environment and detects 
   `;
   execFileSync(process.execPath,['-e',script],{cwd:path.join(__dirname,'..'),env:{DT_HOME:dest,HOME:dest,USERPROFILE:dest,PATH:process.env.PATH,SystemRoot:process.env.SystemRoot}});
 });
+
+test('PC semantic setup preserves direct configuration and grants for other clients',t=>{
+  const {home,dest,config}=fixture(t);
+  config({dev:{}});
+  connect(dest,home,'person@pc',pair);
+  const file=path.join(dest,'config.json');
+  const cfg=JSON.parse(fs.readFileSync(file));
+  cfg.semantic={url:'http://semantic:4110',token:'${DIRECT_TOKEN}'};
+  fs.writeFileSync(file,JSON.stringify(cfg));
+  for(let i=0;i<2;i++) require('./connect.cjs').pcSemantic(dest);
+  cfg.execution.workers.lab.semantic=true;
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)),cfg);
+});

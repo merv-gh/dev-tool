@@ -18335,7 +18335,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "3fa82726c6f5534ac41d32390d9b2d132d08cb759fcc6b489fc43cda25141316",
+      sourceDigest: "c77a748311118701517b5eb842411483faf94a611fe255e55337545c789f493f",
       machines: [
         {
           id: "IO.atomic-file",
@@ -21653,7 +21653,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/semantic-code.js",
-              line: 187,
+              line: 242,
               snippet: "const lifecycle = require('./state-machine').create(require('./lifecycles').semanticPublication);"
             }
           ],
@@ -21741,7 +21741,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/semantic-code.js",
-              line: 288,
+              line: 343,
               snippet: "const lifecycle = require('./state-machine').create(require('./lifecycles').deepQuery);"
             }
           ],
@@ -66428,7 +66428,12 @@ var require_semantic_code = __commonJS({
     var P = require_semantic_protocol();
     var { readJson, writeJson } = require_util2();
     var base = () => A.scopedDirectory(path3.join(C.PATHS.cache, "semantic"));
-    var config = () => C.getSemantic();
+    function config() {
+      const cfg = C.getSemantic(), actor = A.current(), policy = process.env.DT_NATIVE_SEMANTIC;
+      if (actor.principalId === "lab-ui" && actor.role === "user" && actor.multiUser && (policy === "paired" || policy === "auto" && !cfg.url && !cfg.token) && /^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.DT_NATIVE_URL) && process.env.DT_NATIVE_TOKEN)
+        return { ...cfg, url: process.env.DT_NATIVE_URL + "/semantic", token: process.env.DT_NATIVE_TOKEN, paired: true };
+      return { ...cfg, paired: false };
+    }
     var analysisPath = (id) => {
       if (!P.ID.test(id || "")) throw P.error("Invalid semantic analysis id");
       return path3.join(base(), "analyses", id);
@@ -66447,6 +66452,20 @@ var require_semantic_code = __commonJS({
         ...info ? { worker: info } : {},
         note: "Named semantic queries use retained revisions. Native code_search remains available without Joern. Configure semantic.url and semantic.token to parse."
       };
+    }
+    async function readiness() {
+      const result = capabilities();
+      if (!config().paired) return result;
+      result.transport = "paired worker over SSH";
+      delete result.worker;
+      try {
+        const info = await json("/v1/info", { timeoutMs: 8e3 });
+        if (info.protocol !== P.VERSION || !info.scriptsDigest) throw P.error("Incompatible Joern worker", "DT_SEMANTIC_CONTRACT", 502);
+        return { ...result, ready: true, worker: info, note: 'Use semantic_index with repo="work/<workspace id>" or a retained repository key.' };
+      } catch (e) {
+        E.check();
+        return { ...result, ready: false, code: e.code || "DT_SEMANTIC_UNAVAILABLE", note: "Check SSH, update the PC worker and run ./executor semantic on the paired PC." };
+      }
     }
     function load(id) {
       const dir = analysisPath(id), manifest = readJson(path3.join(dir, "manifest.json"));
@@ -66517,7 +66536,10 @@ var require_semantic_code = __commonJS({
       return selected.map((m) => ({ ...load(m.id), ...args.service ? { service: args.service } : {} }));
     }
     function headers() {
-      return { authorization: `Bearer ${config().token}`, "x-dt-owner": Buffer.from(JSON.stringify(A.owner())).toString("base64url") };
+      const cfg = config(), actor = A.owner();
+      const { principalId, storyId, scopeKey, multiUser, role } = actor;
+      const owner = cfg.paired ? { principalId, storyId, scopeKey, multiUser, role } : actor;
+      return { authorization: `Bearer ${cfg.token}`, "x-dt-owner": Buffer.from(JSON.stringify(owner)).toString("base64url") };
     }
     async function request(route, options = {}) {
       const cfg = config();
@@ -66626,6 +66648,8 @@ var require_semantic_code = __commonJS({
       } else {
         const selector = args.revisionKey || args.repos || (args.project && args.repo && !args.repo.includes("/") ? `${args.project.toUpperCase()}/${args.repo}` : args.repo);
         if (args.ref && typeof selector === "string" && selector.startsWith("work/")) throw P.error("Workspace indexing snapshots its current files. Omit ref; file revisions from workspace_read are not Git commits. To select a branch/commit, use a repository index instead.", "DT_SEMANTIC_WORKSPACE_REF", 400);
+        if (typeof selector === "string" && /^work\/[\w.-]+$/.test(selector))
+          require_workspace().index(selector.slice(5));
         if (selector) keys = CI.select(selector);
         if (args.ref && !/^[a-f0-9]{40}$/i.test(args.ref)) {
           const target = args.project && args.repo && !args.repo.includes("/") ? { project: args.project, repo: args.repo } : typeof selector === "string" && /^[^/@]+\/[^/@]+$/.test(selector) ? { project: selector.split("/")[0], repo: selector.split("/")[1] } : null;
@@ -66665,23 +66689,43 @@ var require_semantic_code = __commonJS({
       if (args.sourceRevisions) for (const lib of args.sourceRevisions.slice(1)) dependencies.push({ fromRepo: snapshots[0].repoName, fromSha: snapshots[0].sha, toRepo: lib.repo, toSha: lib.sha, artifact: lib.artifactId, version: lib.version, evidence: lib.exactVersion === true ? "passport" : "approximate", exact: lib.exactVersion === true });
       return { snapshots, dependencies };
     }
+    function frontendFile(language, name) {
+      return language === "java" ? /\.java$/i.test(name) : /\.(?:[cm]?js|jsx|ts|tsx)$/i.test(name);
+    }
+    function sourceFile(source, f) {
+      const rel = P.relative(f.path), target = f.sourcePath || path3.join(source.root, rel);
+      const st = fs3.lstatSync(target);
+      if (!st.isFile() || st.isSymbolicLink() || st.size > 2 * 1048576) throw P.error("Source snapshot contains unsupported file");
+      return fs3.readFileSync(target);
+    }
     async function* upload(source, metadata, staging) {
       const facts = [], transports = [];
       let retained = 0;
-      yield JSON.stringify({ type: "request", protocol: P.VERSION, ...metadata }) + "\n";
+      const paired = config().paired, full = crypto.createHash("sha256");
+      const header = { type: "request", protocol: P.VERSION, ...metadata };
+      if (paired) {
+        const files = crypto.createHash("sha256");
+        for (const f of source.list) if (frontendFile(metadata.language, f.path)) {
+          E.check();
+          files.update(f.path).update("\0").update(sourceFile(source, f)).update("\0");
+        }
+        header.sourceDigest = files.digest("hex");
+      }
+      yield JSON.stringify(header) + "\n";
       for (const f of source.list) {
         E.check();
-        const rel = P.relative(f.path), target = f.sourcePath || path3.join(source.root, rel);
-        const st = fs3.lstatSync(target);
-        if (!st.isFile() || st.isSymbolicLink() || st.size > 2 * 1048576) throw P.error("Source snapshot contains unsupported file");
-        const bytes = fs3.readFileSync(target);
+        const rel = P.relative(f.path), bytes = sourceFile(source, f);
+        if (paired) full.update(rel).update("\0").update(bytes).update("\0");
         if (metadata.language === "java") {
           if (rel.endsWith(".java") && (retained += bytes.length) <= 64 * 1024 * 1024) require_semantic_listing().retain(staging, rel, bytes);
           require_semantic_repository().collect(facts, rel, bytes);
           require_semantic_transport().collect(transports, rel, bytes);
         }
+        if (paired && !frontendFile(metadata.language, rel)) continue;
         yield JSON.stringify({ type: "file", path: rel, content: bytes.toString("base64") }) + "\n";
       }
+      if (paired && full.digest("hex") !== metadata.sourceDigest)
+        throw P.error("Source changed during semantic upload. Refresh its code index.", "DT_SEMANTIC_REVISION_MISSING", 409);
       if (transports.length) writeJson(path3.join(staging, "transports.json"), transports);
       if (facts.length) writeJson(path3.join(staging, "repositories.json"), facts);
       yield '{"type":"end"}\n';
@@ -66691,7 +66735,7 @@ var require_semantic_code = __commonJS({
       dependencies = dependencies.filter((d) => d.fromRepo === source.repoName && d.fromSha === source.sha);
       const sourceDigest = source.sourceDigest || P.digest(source.list.map((f) => [f.path, P.digest(fs3.readFileSync(path3.join(source.root, f.path)))]));
       const stableDependencies = [...new Map(dependencies.map(({ evidence, ...d }) => [P.digest(d), d])).entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, d]) => d);
-      const identity = { ...args.detached ? { detached: true } : {}, ...source.workspace ? { workspace: source.workspace } : {}, ...language === "java" ? { repositoryVersion: 2, transportVersion: 1 } : {}, repo: source.repoName, sha: source.sha, sourceDigest, sources: source.sources?.map(({ root, ...s }) => s).sort((a, b) => a.repo.localeCompare(b.repo)), language, frontendDigest: info.frontendDigest, image: info.image, version: info.version, enrichmentDigest: info.enrichmentDigest || info.scriptsDigest, dependencies: stableDependencies, protocol: P.VERSION };
+      const identity = { ...config().paired ? { pairedSourceVersion: 1 } : {}, ...args.detached ? { detached: true } : {}, ...source.workspace ? { workspace: source.workspace } : {}, ...language === "java" ? { repositoryVersion: 2, transportVersion: 1 } : {}, repo: source.repoName, sha: source.sha, sourceDigest, sources: source.sources?.map(({ root, ...s }) => s).sort((a, b) => a.repo.localeCompare(b.repo)), language, frontendDigest: info.frontendDigest, image: info.image, version: info.version, enrichmentDigest: info.enrichmentDigest || info.scriptsDigest, dependencies: stableDependencies, protocol: P.VERSION };
       const key = P.digest(identity), alias = P.digest([args.detached ? key : source.workspace ? source.key : source.repoName, language]);
       let ticket = crypto.randomBytes(16).toString("hex"), resumed = false;
       const aliasFile = path3.join(base(), "aliases", `${alias}.json`), requestFile = path3.join(base(), "requests", `${alias}.json`);
@@ -66943,7 +66987,7 @@ var require_semantic_code = __commonJS({
       for (const f of list2) hash.update(f.path).update("\0").update(fs3.readFileSync(f.sourcePath)).update("\0");
       return { ...snapshots[0], sources, list: list2, sourceDigest: hash.digest("hex") };
     }
-    module2.exports = { capabilities, list, load, resolve: resolve2, index, query, runQuery, inputs, base, request, waitJob, compositeSource };
+    module2.exports = { capabilities, readiness, list, load, resolve: resolve2, index, query, runQuery, inputs, base, request, waitJob, compositeSource };
   }
 });
 
@@ -77855,10 +77899,14 @@ var require_logic_model = __commonJS({
     var invalid = (m) => Object.assign(Error(m), { code: "DT_ARGUMENT_INVALID", statusCode: 400 });
     var id = (v) => typeof v === "string" && /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(v) && !["constructor", "prototype", "__proto__"].includes(v);
     var hash = (v) => crypto.createHash("sha256").update(JSON.stringify(v)).digest("hex");
-    function normalize(value) {
-      if (!value || Buffer.byteLength(JSON.stringify(value)) > 262144) throw invalid("Model must fit 256 KiB");
+    var linearPath = Symbol("generated path");
+    function normalize(value, profile) {
+      const linear = profile === linearPath;
+      if (!value || Buffer.byteLength(JSON.stringify(value)) > (linear ? 4194304 : 262144)) throw invalid(linear ? "Generated path model must fit 4 MiB" : "Model must fit 256 KiB");
       if (Object.keys(value).some((k) => !["version", "title", "description", "initial", "states", "transitions", "forbidden", "assumptions", "observations"].includes(k))) throw invalid("Unknown model fields");
-      if (value.version !== 1 || typeof value.title !== "string" || !value.title || value.title.length > 160 || !Array.isArray(value.states) || !value.states.length || value.states.length > 400 || !Array.isArray(value.transitions) || value.transitions.length > 1200) throw invalid("Model needs version=1, title, 1..400 states and at most 1200 transitions");
+      if (value.version !== 1 || typeof value.title !== "string" || !value.title || value.title.length > (linear ? 1024 : 160) || !Array.isArray(value.states) || !value.states.length || value.states.length > (linear ? 2049 : 400) || !Array.isArray(value.transitions) || value.transitions.length > (linear ? 2048 : 1200)) throw invalid(linear ? "Invalid generated path model" : "Model needs version=1, title, 1..400 states and at most 1200 transitions");
+      if (linear && (value.states.length !== value.transitions.length + 1 || value.initial !== value.states[0]?.id || value.transitions.some((e, i) => e?.from !== value.states[i]?.id || e?.to !== value.states[i + 1]?.id)))
+        throw invalid("Generated path needs consecutive states");
       const d = structuredClone(value), states = /* @__PURE__ */ new Set(), edges = /* @__PURE__ */ new Set();
       if (d.description !== void 0 && (typeof d.description !== "string" || d.description.length > 8e3)) throw invalid("Invalid description");
       for (const s of d.states) {
@@ -77878,8 +77926,8 @@ var require_logic_model = __commonJS({
       if (d.assumptions !== void 0 && (!Array.isArray(d.assumptions) || d.assumptions.some((v) => typeof v !== "string" || v.length > 4e3))) throw invalid("Assumptions must be plain text");
       return d;
     }
-    function exportTla(raw) {
-      const d = normalize(raw), q = JSON.stringify, set = (xs) => "{" + xs.map(q).join(", ") + "}", edges = d.transitions.map((e, i) => `Step${i} == /\\ pc = ${q(e.from)}
+    function exportTla(raw, profile) {
+      const d = normalize(raw, profile), q = JSON.stringify, set = (xs) => "{" + xs.map(q).join(", ") + "}", edges = d.transitions.map((e, i) => `Step${i} == /\\ pc = ${q(e.from)}
            /\\ pc' = ${q(e.to)}
            /\\ last' = ${q(e.id)}`), term = d.states.filter((s) => s.terminal).map((s) => s.id);
       const module3 = `---- MODULE LogicModel ----
@@ -78004,7 +78052,7 @@ Spec == Initial /\\ [][Next]_vars
     function list() {
       return store().list().slice(0, 200).map(({ model, ...r }) => ({ ...r, title: model.title }));
     }
-    module2.exports = { normalize, exportTla, explore, template, templates, get, save, list, id, hash };
+    module2.exports = { normalize, exportTla, exportPath: (raw) => exportTla(raw, linearPath), explore, template, templates, get, save, list, id, hash };
   }
 });
 
@@ -78354,7 +78402,7 @@ var require_tools_tla_path = __commonJS({
       return groups;
     }
     function build(title, steps, context2, groups = segment(steps)) {
-      if (groups.length > 399) throw invalid("Path exceeds 399 TLA+ actions. Select a shorter entry or path.");
+      if (steps.length > 2048) throw invalid("Path exceeds 2048 steps. Start a new path.");
       const states = [{ id: "Start" }], transitions = [];
       for (const [i, g] of groups.entries()) {
         const id = ("A" + (i + 1) + "_" + g.type + "_" + g.label).replace(/[^a-zA-Z0-9]+/g, "_").slice(0, 64);
@@ -78370,7 +78418,7 @@ var require_tools_tla_path = __commonJS({
         states.push({ id: to, terminal });
       }
       const model = { version: 1, title, initial: "Start", states, transitions };
-      const exported = require_logic_model().exportTla(model);
+      const exported = require_logic_model().exportPath(model);
       return { protocol: "dt.tla-path/v1", ...context2, title, steps, groups, model, export: exported, behaviorVerified: false };
     }
     function select(report, path3) {
@@ -78396,12 +78444,12 @@ var require_tools_tla_path = __commonJS({
         if (budget <= 0) break;
         if (i + 1 === data.path) continue;
         const steps = p.steps.map((id) => report.sites[id]), groups = segment(steps);
-        if (groups.length > 399) continue;
+        if (steps.length > 2048) continue;
         let branch;
         try {
           branch = build(data.title, steps, { path: i + 1, outcome: p.outcome, siteIds: p.steps, flow: p.flow }, groups);
         } catch (e) {
-          if (e.code === "DT_ARGUMENT_INVALID" && e.message === "Model must fit 256 KiB") continue;
+          if (e.code === "DT_ARGUMENT_INVALID" && e.message === "Generated path model must fit 4 MiB") continue;
           throw e;
         }
         const size = Buffer.byteLength(JSON.stringify(branch));
@@ -78411,7 +78459,14 @@ var require_tools_tla_path = __commonJS({
       }
       data.omittedPaths = report.paths.length - 1 - data.alternatives.length;
     }
+    function previousPath(id) {
+      const prior = require_results().load(id);
+      if (prior?.view !== "tla-path" || prior.data?.origin !== "Declared" || (prior.owner?.webui?.user || null) !== (require_access().current().webui?.user || null))
+        throw invalid("Use the appendId from a retained steps diagram in this chat.");
+      return prior.data;
+    }
     async function run(a) {
+      if (a.append_to && !a.steps) throw invalid("Pass the next list of steps with append_to.");
       const title = a.title?.trim();
       if ((a.report || a.base || a.tlc) && !a.workspace) throw invalid("Include workspace to check Git and test coverage.");
       if (a.workspace) {
@@ -78422,10 +78477,14 @@ var require_tools_tla_path = __commonJS({
       if (a.demo || a.steps) {
         if (a.demo && a.steps || a.entry || a.analysis || a.revisionSet || a.job || a.path || a.signature)
           throw invalid("Use only steps, demo:true, or a retained entry with optional path.");
+        const prior = a.append_to ? previousPath(a.append_to) : null;
+        const steps = [...prior?.steps || [], ...(a.demo ? demo : a.steps).map(declared)];
+        if (Buffer.byteLength(JSON.stringify(steps)) > 5 * 1024 * 1024)
+          throw invalid("Combined path exceeds 5 MiB of parsed steps. Start a new path.");
         data = build(
-          title || (a.demo ? "Place an order" : "Feature path"),
-          (a.demo ? demo : a.steps).map(declared),
-          { origin: a.demo ? "Demo" : "Declared", path: 1, pathCount: 1, ...a.demo ? { flow: demoFlow } : {} }
+          title || prior?.title || (a.demo ? "Place an order" : "Feature path"),
+          steps,
+          { origin: a.demo ? "Demo" : "Declared", path: 1, pathCount: 1, ...a.demo ? { flow: demoFlow } : {}, ...prior?.lens ? { lens: prior.lens } : {} }
         );
       } else {
         if (a.job ? a.entry || a.analysis || a.revisionSet || a.signature : !a.entry || !!a.analysis === !!a.revisionSet)
@@ -78462,6 +78521,7 @@ var require_tools_tla_path = __commonJS({
       const effects = groups.filter((g) => g.effects);
       const guards = data.steps.filter((s) => s.assume).map((s) => s.assume + " \xB7 " + String(s.code).slice(0, 100));
       const c = data.coverage;
+      const view = require_results().saveView("tla-path", data, { title: data.title });
       return {
         ...c ? { coverage: {
           ok: c.ok,
@@ -78475,7 +78535,8 @@ var require_tools_tla_path = __commonJS({
           tlc: c.tlc?.status,
           limits: c.limits
         } } : {},
-        view: require_results().saveView("tla-path", data, { title: data.title }),
+        view,
+        ...origin === "Declared" ? { appendId: view.split("/").pop() } : {},
         origin,
         path: path3,
         pathCount,
@@ -78502,9 +78563,10 @@ var require_tools_tla_path = __commonJS({
       description: 'Draw an inline TLA+ process diagram with collapsible code between service, Kafka and Postgres effects. Use {"steps":["shop.api | validate","service: stock","postgres: save","kafka: paid","reply"]} or {"demo":true}. For a static path use analysis and entry, or an entry_exits job. Switch control flow, data flow, side effects and branches in the view. Add workspace to check changed executable JVM lines against all retained paths and test_run coverage. Optional tlc:true checks the coverage invariant.',
       codeHint: "Return view unchanged. Switch control, data, effects and retained branches inline. Use job and path for another export.",
       input: {
-        steps: { type: "array", minItems: 1, maxItems: 399, items: { type: "string", minLength: 1, maxLength: 2e3 }, description: "Ordered strings. Plain code or package | code. Inbound: kafka: consume orders.paid, postgres: read orders or postgres: SELECT ... . Outbound: service: stock, postgres: save orders, kafka: publish shipped." },
+        steps: { type: "array", minItems: 1, maxItems: 2048, items: { type: "string", minLength: 1, maxLength: 16384 }, description: "Ordered strings. Plain code or package | code. Inbound: kafka: consume orders.paid, postgres: read orders or postgres: SELECT ... . Outbound: service: stock, postgres: save orders, kafka: publish shipped." },
+        append_to: { type: "string", pattern: "^[a-z0-9]{16,96}$", description: "Previous appendId to add steps in batches. Creates a new diagram. Max 2048 steps total." },
         lens: { type: "string", enum: ["control", "data", "effects", "map"], description: "Initial diagram. Defaults to control. Data links need Joern or demo:true." },
-        title: { ...text("Optional heading"), maxLength: 160 },
+        title: { ...text("Optional heading"), maxLength: 512 },
         demo: { type: "boolean", description: "Use the order demo alone." },
         analysis: text("ID from which_analyses_exist"),
         entry: text("Exact method name or ingress ID"),
@@ -78545,8 +78607,8 @@ var require_tools_semantic = __commonJS({
       const response = { format: { type: "string", enum: ["compact", "full"], default: "compact", description: "Bounded model preview or original JSON; inline view always retains full evidence" }, max_output_bytes: { type: "integer", minimum: 4096, maximum: 65536, default: 16384, description: "Compact JSON byte budget; preview omissions are explicit" } };
       const bounds = { limit: { ...int("Result page size", 30), minimum: 1, maximum: 200 }, cursor: str("Opaque cursor from the same retained result"), budgetMs: { ...int("Query time budget", 5e3), minimum: 100, maximum: 3e4 }, ...response };
       return [
-        { name: "semantic_capabilities", description: "Read semantic engine readiness, versions, supported operations and resource limits. Missing semantic coverage never changes native code search.", input: {}, run: () => present(S().capabilities(), { title: "Semantic capabilities" }) },
-        { name: "semantic_index", description: "Index an exact repository/service revision as an owned job; use job to inspect it. No target lists retained analyses. Reparse preserves the last good generation. Cancel through job_cancel.", input: { ...scope, versions: { type: "boolean", default: false }, composite: { type: "boolean", description: "Java dependencies share one graph by default. False separates them, true also combines unrelated roots." }, reparse: { type: "boolean", default: false }, job: str("Existing semantic job id; observes the same job"), waitMs: { ...int("Observation wait, max 30000 ms", 0), minimum: 0, maximum: 3e4 } }, run: async (a) => present(await S().index(a.slug && !a.repo ? { ...a, repo: a.slug } : a), { title: "Semantic index" }) },
+        { name: "semantic_capabilities", description: "Read semantic engine readiness, versions, supported operations and resource limits. Missing semantic coverage never changes native code search.", input: {}, run: async () => present(await S().readiness(), { title: "Semantic capabilities" }) },
+        { name: "semantic_index", description: "Index a repository/service revision or repo=work/<workspace id> as an owned job. Poll with job. No target lists retained analyses. Reparse preserves the last good generation. Cancel through job_cancel.", input: { ...scope, versions: { type: "boolean", default: false }, composite: { type: "boolean", description: "Java dependencies share one graph by default. False separates them, true also combines unrelated roots." }, reparse: { type: "boolean", default: false }, job: str("Existing semantic job id; observes the same job"), waitMs: { ...int("Observation wait, max 30000 ms", 0), minimum: 0, maximum: 3e4 } }, run: async (a) => present(await S().index(a.slug && !a.repo ? { ...a, repo: a.slug } : a), { title: "Semantic index" }) },
         { name: "semantic_search", description: "Search retained symbols or typed ports, with source locations and exact revisions. Missing analysis reports a build suggestion; it never starts an implicit parse.", input: { ...selection, query: str("Symbol, signature, file or port words"), kind: str("Optional symbol or typed port kind"), ports: { type: "boolean", default: false, description: "Search typed boundary ports instead of symbols" }, ...bounds }, run: async (a) => present(await S().query({ ...a, operation: a.ports ? "ports" : "symbols" }), { title: "Semantic search" }) },
         { name: "semantic_trace", inputRules: traceRules, description: "Explain a change path: analysis=<id> or analyses=[beforeId,afterId], from and to required. Method input: from.name + parameter; sink: to.name + argument. Collects conditions, loops, stream filters/maps and inherited-library logic; from.receiver selects a concrete subclass. Graph/readable evidence, not runtime proof. List missing analyses: semantic_index; whole-entry map: semantic_query flowmap.", input: { env, analysis: selection.analysis, analyses: { ...selection.analyses, maxItems: 2 }, from: { ...traceSelector, description: "Start method parameter, ingress port or exact code line; receiver selects an inherited concrete class" }, to: { ...traceSelector, description: "Target call argument, return, exit port or exact code line" }, after_from: { ...traceSelector, description: "Complete source selector for the after revision when lines/expressions moved" }, after_to: { ...traceSelector, description: "Complete target selector for the after revision when lines/expressions moved" }, assumptions: { type: "array", maxItems: 20, items: { type: "object", properties: { expression: { type: "string", minLength: 1, maxLength: 1e3 }, holds: { type: "boolean" } }, required: ["expression", "holds"], additionalProperties: false } }, includeControl: { type: "boolean", default: true }, includeContext: { type: "boolean", default: true, description: "Collect bounded reachable source changes, loops, stream callbacks and library dispatch assumptions separately from selected paths" }, maxPaths: { ...int("Paths per layer per revision", 8), minimum: 1, maximum: 20 }, maxHops: { ...int("Nodes per path", 60), minimum: 1, maximum: 100 }, budgetMs: bounds.budgetMs, job: str("Observe this owned trace job without repeating it"), waitMs: { ...int("Observation wait", 0), minimum: 0, maximum: 3e4 } }, run: async (a) => {
           const value = await S().query({ ...a, operation: "trace" });
@@ -79137,6 +79199,13 @@ var require_semantic_navigation = __commonJS({
     };
     module2.exports.summarize = summarize;
     module2.exports.normalize = (name, args) => {
+      if (name === "tla_path" && typeof args.steps === "string" && args.steps.trim().startsWith("[")) {
+        try {
+          return { ...args, steps: JSON.parse(args.steps) };
+        } catch {
+          throw Object.assign(Error("Incomplete steps JSON. Use an array of strings and send long lists in batches with append_to."), { code: "DT_ARGUMENT_INVALID", statusCode: 400 });
+        }
+      }
       if (name === "which_analyses_exist") {
         const out3 = { ...args };
         for (const key of ["workspace", "repo", "sha"]) if (out3[key] === null || typeof out3[key] === "string" && !out3[key].trim()) delete out3[key];
@@ -94620,7 +94689,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "3fa82726c6f5534ac41d32390d9b2d132d08cb759fcc6b489fc43cda25141316";
+      if (true) return "c77a748311118701517b5eb842411483faf94a611fe255e55337545c789f493f";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -108230,7 +108299,7 @@ var require_semantic_worker = __commonJS({
       const e = process.env;
       return {
         data: path3.resolve(options.data || e.DT_SEMANTIC_DATA || "/data/semantic"),
-        token: options.token || e.DT_SEMANTIC_TOKEN,
+        token: options.token || (e.DT_SEMANTIC_TOKEN_FILE ? fs3.readFileSync(e.DT_SEMANTIC_TOKEN_FILE, "utf8").trim() : e.DT_SEMANTIC_TOKEN),
         version: options.version || e.DT_SEMANTIC_JOERN_VERSION || "4.0.564",
         image: options.image || e.DT_SEMANTIC_IMAGE || "ghcr.io/joernio/joern@sha256:54c7f728f813c1cefd4303e7c69c5d35003f0fc9fde1459872230e5bc4e4b7b4",
         java: options.java || e.DT_SEMANTIC_JAVA || "/opt/joern/joern-cli/javasrc2cpg",
@@ -108655,7 +108724,12 @@ var require_semantic_worker = __commonJS({
     }
     function serve(options = {}) {
       const worker = createWorker(options);
-      worker.server.listen(Number(options.port || process.env.PORT || 4110), options.host || "0.0.0.0");
+      const socket = process.env.DT_SEMANTIC_SOCKET;
+      if (socket) {
+        const stale = fs3.lstatSync(socket, { throwIfNoEntry: false });
+        if (stale?.isSocket()) fs3.unlinkSync(socket);
+        worker.server.listen(socket, () => fs3.chmodSync(socket, 384));
+      } else worker.server.listen(Number(options.port || process.env.PORT || 4110), options.host || "0.0.0.0");
       return worker;
     }
     module2.exports = { program, createWorker, serve, configuration, Admission, scriptsDigest, scriptDirectory };

@@ -1,6 +1,6 @@
 {
   "protocol": "dt.release-inventory/v1",
-  "sourceDigest": "3fa82726c6f5534ac41d32390d9b2d132d08cb759fcc6b489fc43cda25141316",
+  "sourceDigest": "c77a748311118701517b5eb842411483faf94a611fe255e55337545c789f493f",
   "tools": [
     {
       "name": "find",
@@ -817,6 +817,7 @@
         "test/semantic-navigation.test.js",
         "test/task-harness.test.js",
         "test/testdata.test.js",
+        "test/tla-path.test.js",
         "test/tool-discovery.test.js",
         "test/views.test.js",
         "test/webui-context.test.js",

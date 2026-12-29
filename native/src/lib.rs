@@ -16,6 +16,7 @@ pub mod pairing;
 mod reports;
 pub mod repository;
 mod runtime;
+mod semantic;
 pub mod worker;
 
 use anyhow::{Result, ensure};

@@ -175,13 +175,13 @@ phase,workstream,kind,group,name,baseline_result_schema,baseline_test_file_refer
 4,analysis,tool,semantic,joern_compare,no,1,planned,
 4,analysis,tool,semantic,joern_service,no,1,planned,
 4,analysis,tool,semantic,repo_model,no,3,planned,
-4,analysis,tool,semantic,semantic_capabilities,no,1,planned,
-4,analysis,tool,semantic,semantic_index,no,9,planned,
+4,analysis,tool,semantic,semantic_capabilities,no,1,contract,native/semantic-smoke.cjs via Rust worker bridge with Node and Joern
+4,analysis,tool,semantic,semantic_index,no,9,contract,native/semantic-smoke.cjs via Rust worker bridge with Node and Joern
 4,analysis,tool,semantic,semantic_query,no,11,planned,
-4,analysis,tool,semantic,semantic_search,no,2,planned,
+4,analysis,tool,semantic,semantic_search,no,2,contract,native/semantic-smoke.cjs via Rust worker bridge with Node and Joern
 4,analysis,tool,semantic,semantic_trace,no,9,planned,
 4,analysis,tool,semantic,test_inputs,no,2,planned,
-4,analysis,tool,semantic,tla_path,no,5,planned,
+4,analysis,tool,semantic,tla_path,no,5,contract,native/semantic-smoke.cjs via Rust worker bridge with Node and Joern
 4,analysis,tool,semantic,what_happens_from,no,5,planned,
 4,analysis,tool,semantic,where_value_flows,no,3,planned,
 4,analysis,tool,semantic,which_analyses_exist,no,4,planned,

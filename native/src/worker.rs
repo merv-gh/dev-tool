@@ -604,6 +604,14 @@ async fn probe(
         "ready":missing.is_empty(),"slots":admission.free.slots,"missing":missing,"admission":admission}),
     ))
 }
+async fn semantic(State(w): State<Worker>, req: Request) -> Response {
+    #[cfg(unix)]
+    if !w.host {
+        return crate::semantic::worker(req, &w.home).await;
+    }
+    let _ = (w, req);
+    crate::semantic::unavailable()
+}
 async fn check(State(w): State<Worker>, req: Request, next: Next) -> Result<Response, StatusCode> {
     if !auth(req.headers(), &w.key) {
         return Err(StatusCode::UNAUTHORIZED);
@@ -665,6 +673,7 @@ pub async fn serve(host: bool) -> Result<()> {
     }
     tokio::spawn(worker.clone().sweep());
     let app = Router::new()
+        .route("/v1/semantic/{*operation}", get(semantic).post(semantic))
         .route("/v1/info", get(info))
         .route("/v1/environments", post(environments))
         .route("/v1/databases/{owner}", get(databases))

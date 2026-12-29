@@ -141,3 +141,31 @@ test('inline data links preserve occurrence identity, hints and independent upst
   assert.equal(F.graph(load(await call({steps:['a','b']}))).edges.length,0);
   await assert.rejects(call({demo:true,lens:'unsupported'}),{code:'DT_ARGUMENT_INVALID'});
 });
+
+test('long declared lists retain every step across batches, with isolated immutable parents',async()=>{
+  const title='Order lifecycle '.repeat(16).trim();
+  const first=await call({title,steps:JSON.stringify(['orders | '+'x'.repeat(10000),'kafka: consume events']),lens:'effects'});
+  const next=await call({append_to:first.appendId,steps:Array.from({length:2046},(_,i)=>'postgres: INSERT '+i+' '+ '支付'.repeat(150))});
+  const data=load(next);
+  assert.equal(next.steps,2048);
+  assert.equal(next.actions,2048);
+  assert.equal(data.lens,'effects');
+  assert.equal(data.title,title);
+  assert.equal(data.steps[0].code.length,10000);
+  assert.equal(data.export.mapping.length,2048);
+  assert.equal(data.export.mapping.at(-1).source.lastStep,2048);
+  assert.match(data.export.module,/Step2047 ==/);
+  assert.equal(data.model.states.at(-1).id,'End');
+  assert.equal(load(first).steps.length,2);
+  assert.throws(()=>require('../lib/logic-model').normalize(data.model),/256 KiB/);
+  await assert.rejects(call({steps:['done'],append_to:next.appendId}),/2048/);
+  await assert.rejects(call({steps:'["unfinished"'}),/Incomplete steps/);
+  await assert.rejects(call({steps:['x'.repeat(16385)]}),/16384/);
+  await assert.rejects(call({steps:Array(2049).fill('code')}),/2048/);
+  await assert.rejects(call({append_to:first.appendId}),/next list/);
+  const scope={principalId:'lab-ui',storyId:'a',multiUser:true};
+  const as=(user,fn)=>require('../lib/access').run({...scope,webui:{chat:'a',user}},fn);
+  const owned=await as('first',()=>call({steps:['one']}));
+  await assert.rejects(as('other',()=>call({append_to:owned.appendId,steps:['two']})),/appendId/);
+  await assert.rejects(call({append_to:owned.appendId,steps:['two']}),/appendId/);
+});

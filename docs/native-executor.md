@@ -108,6 +108,49 @@ Use separate homes, free ports and separate caches when retaining an older
 Compose installation. The existing laptop should not run another tunnel to
 the same worker while this one is active.
 
+## Semantic indexing on the PC
+
+From the Linux installation containing `.env.worker`, run
+`./executor semantic` once after updating the worker. This builds the
+Joern image from the shipped scripts and starts a persistent container.
+For a fresh Linux installation use `./executor install-worker --pull --semantic`
+to prepare the build images, Joern and the worker service together.
+
+On the laptop, stop the old launcher and run the following from the updated
+checkout when an older Compose installation already set a semantic endpoint.
+
+```powershell
+.\executor.ps1 connect -Builder pc -UsePcSemantic
+```
+
+This saves `execution.workers.lab.semantic: true` without changing tool grants.
+Later starts need only `.\executor.ps1 connect -Builder pc`. On macOS use
+`node native/connect.cjs --pc-semantic "$DT_HOME"` before startup.
+With that setting absent, the generated `lab-ui` user automatically uses the
+PC when no semantic URL or token was configured. Set it to `false` to disable
+the bridge. Other principals and standalone Compose keep their existing
+configuration. A starter token still needs the relevant semantic tools enabled.
+
+1. Call `semantic_capabilities` and check for `ready: true` and the paired SSH
+   transport. This probes the worker. A configured endpoint alone does not
+   prove the parser is running.
+2. Call `semantic_index` with `{"repo":"work/<workspace id>","language":"java"}`.
+   Use `js` for JavaScript or TypeScript. For an existing code index pass its
+   exact repository key. Calling with no target lists retained analyses.
+3. Poll with `{"job":"<job id>","waitMs":15000}`. Use `analyses[0].id` with
+   `semantic_search` or `tla_path` in the same chat.
+
+The paired bridge streams only the selected frontend’s source extensions
+to the trusted PC. Code itself may contain sensitive information. The worker
+keeps sources and graphs in `.dt-worker/semantic/data`. Full revision hashes,
+repository annotations and retained search projections stay on the laptop.
+The Joern container has no external network, Docker socket or published port.
+It uses a private Unix socket, a separate local credential, a read-only root
+and a temporary filesystem that supports JVM native libraries. The defaults
+reserve a separate 10 GiB container limit and four CPUs. Size those alongside
+the worker limits using `DT_SEMANTIC_CONTAINER_MEMORY`, `DT_SEMANTIC_CPUS` and
+the parse, query and total memory settings in `native/compose.semantic.yml`.
+
 ## WebUI tools and private network access
 
 The paired home has a separate `server.accessTokens` entry for `lab-ui`.

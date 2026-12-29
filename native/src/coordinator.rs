@@ -620,6 +620,21 @@ impl Coordinator {
     }
 }
 
+async fn semantic(State(c): State<Coordinator>, req: Request) -> Response {
+    if c.local || !c.unchanged() || c.config["execution"]["workers"][&c.worker]["semantic"] == false
+    {
+        return crate::semantic::unavailable();
+    }
+    crate::semantic::forward(
+        req,
+        "/semantic",
+        &c.client,
+        &format!("{}/v1/semantic", c.base),
+        &c.key,
+    )
+    .await
+}
+
 async fn probe(State(c): State<Coordinator>, Json(q): Json<Probe>) -> Api<Value> {
     let result = async {
         ensure!(c.unchanged(), "changed configuration, restart dt");
@@ -1123,6 +1138,13 @@ pub async fn up() -> Result<()> {
         .truncate(false)
         .open(receipts.join("lock"))?;
     fs2::FileExt::try_lock_exclusive(&lock).context("another coordinator owns this home")?;
+    let semantic_policy = if local || w["semantic"] == false {
+        None
+    } else if w["semantic"] == true {
+        Some("paired")
+    } else {
+        Some("auto")
+    };
     let c = Coordinator {
         transfers: Default::default(),
         journal: Dispatches::open(&receipts)?,
@@ -1144,6 +1166,7 @@ pub async fn up() -> Result<()> {
     };
 
     let api = Router::new()
+        .route("/semantic/{*operation}", get(semantic).post(semantic))
         .route("/build", post(start))
         .route("/environment", post(environment))
         .route("/history/{scope}", get(history))
@@ -1174,6 +1197,10 @@ pub async fn up() -> Result<()> {
         && env::var_os("NODE_USE_SYSTEM_CA").is_none()
     {
         node.env("NODE_USE_SYSTEM_CA", "1");
+    }
+    node.env_remove("DT_NATIVE_SEMANTIC");
+    if let Some(policy) = semantic_policy {
+        node.env("DT_NATIVE_SEMANTIC", policy);
     }
     let mut node = node
         .arg(script)

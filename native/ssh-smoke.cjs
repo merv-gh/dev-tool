@@ -251,6 +251,8 @@ async function main(){
  assert(!config.execution.routes);
  config.tests.waitMs=110000;
  config.tests.timeoutMs=120000;
+ const semantic=require('./semantic-smoke.cjs');
+ semantic.configure(config,env.DT_WORKER_HOME);
  const leases=process.env.DT_TEST_NATIVE_LEASES==='1'?require('./lease-smoke.cjs'):null;
  if(leases)config.server.accessTokens[0].tools.push(...leases.names);
  const verifyHttps=useHttps?await privateFixture(config):null;
@@ -278,6 +280,7 @@ async function main(){
   catch(e){if(i===79)throw e;await delay(200)}
  }
  await model.check('http://127.0.0.1:14000',token);
+ await semantic.check(tool);
  const info='http://127.0.0.1:14100/v1/info';
  assert.equal((await fetch(info)).status,401);
  const r=await fetch(info,{headers:{authorization:'Bearer '+workerKey}});

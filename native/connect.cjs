@@ -132,6 +132,15 @@ function pairedUI(home) {
     throw Error('Expected the generated lab-ui user in a paired home.');
   return {cfg,token,file};
 }
+function pcSemantic(home) {
+  const {file,cfg}=pairedUI(home);
+  const lab=cfg.execution.workers.lab;
+  if (lab.transport!=='openssh') throw Error('Joern requires a paired SSH worker.');
+  if (lab.semantic!==true) {
+    lab.semantic=true;
+    publishConfig(file,cfg);
+  }
+}
 function webuiEnvironments(home,selection) {
   const {cfg,token,file}=pairedUI(home);
   const known=Object.keys(cfg.envs||{});
@@ -225,6 +234,11 @@ if (require.main===module) {
       console.error('WebUI tests now default to lab-vpn. Trusted test code on this target can reach every TCP port in the approved ranges. Offline targets are unchanged.');
       return;
     }
+    if(process.argv[2]==='--pc-semantic'){
+      pcSemantic(process.argv[3]);
+      console.error('Paired WebUI indexing uses the PC Joern worker over SSH. Existing tool grants are unchanged.');
+      return;
+    }
     if(process.argv[2]==='--webui-envs'){
       const names=webuiEnvironments(process.argv[3],process.argv[4]);
       console.error('Shared WebUI environment access: '+names.join(', ')+'. Default: '+names[0]+'.');
@@ -241,4 +255,4 @@ if (require.main===module) {
     console.error('Created a separate paired home for '+count+' environment(s). WebUI access is limited to the first environment. VPN routes are off.');
   } catch(e) { console.error(e instanceof SyntaxError?'Invalid source configuration':e.message); process.exitCode=1; }
 }
-module.exports={connect,toolPolicy,laptopNetwork,executorNetwork,gradleHome,webuiEnvironments};
+module.exports={connect,toolPolicy,pcSemantic,laptopNetwork,executorNetwork,gradleHome,webuiEnvironments};

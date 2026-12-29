@@ -225,3 +225,25 @@ observation. The laptop coordinator then stopped for the remaining lifetime
 of a 60-second Redis renewal. On reconnect the lease had expired. The test
 found no remaining lease containers or networks. This covers the two reviewed
 dependency templates, with one active consumer per lease.
+
+## Semantic indexing and long TLA+ paths
+
+A temporary OpenSSH pairing on Linux ran the Rust coordinator and worker
+against a separate Joern container with no network. The MCP fixture created
+a Java workspace, indexed it, reused its generation, checked that a second
+story saw no analyses, searched a method and generated a TLA+ path from
+that entry. It then added a JavaScript file and found its indexed function.
+Inspection of the synthetic worker directory found no `gradle.properties`.
+The semantic protocol and JavaScript tool implementation still run in Node.
+The Rust bridge restricts the HTTP operations and streams the bodies.
+
+Run `native/ssh-smoke.cjs` in an isolated test installation with
+`DT_TEST_SEMANTIC_SOCKET_HOME` pointing to the fixture's directory containing
+`token` and `socket/joern.sock`. Never reuse a production data directory
+for this test. Without the variable it checks the unavailable worker result.
+
+The declared-path tests cover 2,048 steps, a 10,000-character code step,
+a model above 256 KiB, immutable batch append, foreign owners and size
+errors. A Chromium run loaded 2,048 effects, moved the scrubber to the end
+and checked the last exported action. No corporate source or credentials
+were used for these tests.

@@ -184,7 +184,7 @@
 <script>
 (() => {
   const $ = id => document.getElementById('tp-'+id), esc = dt.esc;
-  if (!Array.isArray(DATA?.groups)||!DATA.steps?.length||DATA.steps.length>512||DATA.groups.length>399) {
+  if (!Array.isArray(DATA?.groups)||!DATA.steps?.length||DATA.steps.length>2048||DATA.groups.length>DATA.steps.length) {
     $('caption').textContent='Use tla_path with steps or demo:true to create a path.';
     return;
   }
