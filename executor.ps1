@@ -2,11 +2,11 @@ param([ValidateSet("up","connect","init","token","smoke","bench","build","doctor
       [string]$SourceHome, [string]$Pc, [string]$PairedHome = "$env:LOCALAPPDATA\dev-tool\paired",
       [ValidateSet("auto","cargo","docker","pc")][string]$Builder = "auto",
       [switch]$UseLaptopModels, [string]$ModelEnv,
-      [switch]$UseEnabledTools, [switch]$UseStarterTools,
+      [switch]$UseEnabledTools, [switch]$UseStarterTools, [string]$WebUIEnvs,
       [string]$VpnInterface, [string]$VpnRanges, [string]$VpnEnv)
 $ErrorActionPreference = 'Stop'
 $PairedHome = [System.IO.Path]::GetFullPath($PairedHome)
-if (($UseLaptopModels -or $ModelEnv -or $UseEnabledTools -or $UseStarterTools -or $VpnInterface -or $VpnRanges -or $VpnEnv) -and $Mode -ne "connect") {
+if (($UseLaptopModels -or $ModelEnv -or $UseEnabledTools -or $UseStarterTools -or $WebUIEnvs -or $VpnInterface -or $VpnRanges -or $VpnEnv) -and $Mode -ne "connect") {
     throw "Use connect for WebUI model and tool options."
 }
 if ($UseEnabledTools -and $UseStarterTools) { throw "Choose one WebUI tool policy." }
@@ -15,7 +15,7 @@ if (($VpnInterface -or $VpnRanges -or $VpnEnv) -and !($VpnInterface -and $VpnRan
 }
 if ($Mode -eq "connect") {
     if ($SourceHome) { $SourceHome = (Resolve-Path -LiteralPath $SourceHome).Path }
-    if ($SourceHome -and -not $Pc) { throw "Use -SourceHome and -Pc user@host together for first setup." }
+    if ($SourceHome -and -not $Pc -and -not (Test-Path -LiteralPath (Join-Path $PairedHome "ssh.config") -PathType Leaf)) { throw "Use -SourceHome and -Pc user@host together for first setup." }
     if ($Pc -and -not $SourceHome -and $Builder -ne "pc") { throw "Use connect without import arguments after first setup." }
 }
 $sshConfig = Join-Path $PairedHome "ssh.config"
@@ -54,11 +54,18 @@ try {
         Write-Output (Resolve-Path -LiteralPath $bin).Path
         exit 0
     } elseif ($Mode -eq "connect") {
-        if ($SourceHome) {
+        if ($SourceHome -and -not $Pc) {
+            & node native/connect.cjs --gradle-home $PairedHome $SourceHome
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        } elseif ($SourceHome) {
             & node native/connect.cjs $PairedHome $SourceHome $Pc
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
         if (-not (Test-Path -LiteralPath $sshConfig -PathType Leaf)) { throw "First use requires -SourceHome and -Pc user@host." }
+        if ($WebUIEnvs) {
+            & node native/connect.cjs --webui-envs $PairedHome $WebUIEnvs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
         if ($UseLaptopModels -or $ModelEnv) {
             & node native/model-setup.cjs $PairedHome $ModelEnv
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

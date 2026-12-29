@@ -134,6 +134,29 @@ Both choices persist. On macOS, use `node native/connect.cjs --webui-tools
 a fresh chat to reload discovery. To grant just a few more tools, edit
 the token's `tools` array directly instead.
 
+### Choose environments per tool call
+
+The importer reads every configured environment. The generated WebUI token
+initially receives the first one. Tool access and environment access are
+separate. To offer a selection on an existing pairing, stop the launcher
+and run this once. Use names from `config.json`.
+
+```powershell
+.\executor.ps1 connect -Builder pc -WebUIEnvs 'local,dev' -UseEnabledTools
+```
+
+Use `-WebUIEnvs all` for all currently configured environments. The helper
+saves the exact names. Adding another environment later requires updating
+the selection. This changes access for **everyone using that WebUI connection**.
+Omit `-UseEnabledTools` to preserve your existing tool grants. On macOS use
+`node native/connect.cjs --webui-envs "$DT_HOME" 'local,dev'` before startup.
+
+Refresh the WebUI tool list and start a new chat. For example, call
+`kafka_last` with `{"env":"dev","topic":"orders","n":5}` or change
+`env` to `local`. Omitting `env` selects the first granted environment
+in configuration order. This does not change the model provider, the
+environment of a reviewed build target, or the VPN address ranges.
+
 | Caller | Where private access happens |
 | --- | --- |
 | WebUI MCP calls to built-in connectors, including PostgreSQL, Consul and Bitbucket | The executor on the laptop uses its own DNS, credentials and VPN. Check that the selected environment is allowed. |
@@ -507,8 +530,9 @@ with its length as a four-byte big-endian integer. It excludes status events.
   also need a cached distribution. Set `useImageTool: true` on a target to
   invoke the preloaded tool version instead of the wrapper. Maven needs a
   populated `m2` under the relevant worker cache or approved repository access.
-  No local Gradle home, Maven settings, CLI flags or laptop credentials are
-  copied. The trust boundary includes project code on the worker.
+  The remote runner excludes local Gradle directories, Maven settings and
+  arbitrary CLI flags. Trusted network builds can receive selected
+  [Gradle repository settings](#nexus-and-gradle-repository-access).
 * On an offline `kind: local` target, `gradleBuildCache: true` enables
   [Gradle's build cache](https://docs.gradle.org/current/userguide/build_cache.html)
   in the private worker Gradle home. Fresh examples enable it on both lab
@@ -519,6 +543,70 @@ with its length as a four-byte big-endian integer. It excludes status events.
   `FROM-CACHE` in the retained output. The count can understate hits in long
   builds. Omit the option for incompatible wrappers. Live targets always
   run with the build cache disabled.
+
+## Prepare a PostgreSQL reference and choose how to run tests
+
+Use `test_run` with `target: "lab-pg"`. The model can write an SQL seed and
+load it in the same call. For example, these arguments create a reference
+without running project tests.
+
+```json
+{
+  "workspace": "WORKSPACE_ID",
+  "target": "lab-pg",
+  "postgres": {
+    "mode": "persistent",
+    "name": "orders",
+    "revision": "new",
+    "seed_path": "fixtures/orders.sql",
+    "prepare_only": true
+  },
+  "files": [{
+    "path": "fixtures/orders.sql",
+    "expected_revision": null,
+    "content": "CREATE TABLE orders(id integer PRIMARY KEY); INSERT INTO orders VALUES (42);"
+  }]
+}
+```
+
+For an existing custom-format `pg_dump -Fc` archive, place `fixtures/orders.dump`
+in the owned workspace, set `seed_path` to that file and omit `files`. Use a
+new name for a dump. The worker restores into the existing scratch database
+`dt`, skipping ownership and ACLs. Plain SQL uses `psql` in a transaction.
+Use files compatible with the worker's PostgreSQL version. Only use trusted
+test inputs. SQL and dumps can execute code in the isolated container. The
+normal workspace snapshot rules apply, including the 16 MiB per-file limit.
+A seed is part of the checkout and worker source cache. Keep credentials,
+production dumps and sensitive data out of both.
+
+Preparation returns `database-prepared`, zero tests and a
+`savedRevision` under `execution.host.postgres`. Pass the same workspace and
+target to `test_run` with one of these `postgres` values.
+
+| Choice | Behavior |
+| --- | --- |
+| `{"mode":"fresh"}` or omit `postgres` | Start empty. Discard all edits after this run. |
+| `{"mode":"template","name":"orders"}` | Restore a private copy. Discard test changes. Missing or expired references fail. |
+| `{"mode":"persistent","name":"orders"}` | Resume the saved state or start empty if absent. Replace the checkpoint after a successful process exit and cleanup. |
+
+Use `revision` to pin the prior `savedRevision` for clones and updates.
+Use `"new"` for create-only. To add rows, prepare again with a new SQL
+file, the same name and the prior revision. Omit `seed_path` on normal runs
+to avoid replaying inserts. Call `test_targets` with
+`{"probe":"lab-pg","workspace":"WORKSPACE_ID","profile":"node"}` to see
+`probe.databases` with names, revisions, sizes and Unix expiry times in seconds.
+The operator can restrict `tests.targets.lab-pg.postgresModes` to
+`["fresh"]` or a subset including `fresh`. All three are available by default.
+Update both the worker and laptop before using the option.
+
+Persistence covers the logical contents of database `dt`. The worker restores
+them into a new private PostgreSQL container per run. It keeps no idle server,
+host port, cluster roles or sessions. Each checkpoint is private to the user,
+story, workspace and target. The worker journal stores up to 8 per scope,
+128 total, up to 32 MiB compressed each. Retention defaults to 24 hours from
+the last save. Set `ttl_ms` from 60000 to 604800000 on a persistent write.
+Expiry removes the checkpoint on the worker's next sweep or startup. The
+source files and test evidence follow their own retention policies.
 
 ## Use the laptop network for a build
 
@@ -584,6 +672,54 @@ provide IPv6, general UDP, public Internet access or host-wide routing.
 Use preloaded images and caches for large public dependencies. The
 generated policy accepts RFC 1918 IPv4 prefixes only. No listener is
 exposed to other containers.
+
+## Nexus and Gradle repository access
+
+Use `lab-vpn` for trusted Gradle projects that need Nexus. The offline
+targets cannot resolve new dependencies. The repository and any redirects
+must be reachable through the configured laptop network. The build JVM must
+trust the server certificate. The laptop’s system CA store does not
+automatically become the container’s Java trust store.
+
+New Windows pairings remember the original folder with `config.json` and
+`envs`. For an **existing pairing**, stop the old launcher and run this
+once in the updated Git checkout. Substitute the original folder. Omit
+`-Pc` to keep the current pairing, credentials and VPN configuration.
+
+```powershell
+git pull --ff-only
+.\executor.ps1 connect -Builder pc -SourceHome 'C:\private\old-dt'
+```
+
+Later starts use `.\executor.ps1 connect -Builder pc`. If the file already
+lives beside the paired `config.json`, no relink is necessary. For other
+platforms set `tests.gradleSourceHome` to the original folder or use the
+active `DT_HOME`. In a paired setup the source paths are local to the
+laptop. To refresh changed environment file mappings run the link step again.
+
+* Gradle resolves the first matching key in `tests.gradleProperties` (paths
+  relative to the source home), the paired and original homes’ `gradle.properties`
+  and finally the laptop’s Gradle user home. Values like
+  `nexusPassword=${NEXUS_PASSWORD}` use the target environment’s files in
+  order, the shared `.env` and laptop variables. Changes to values in the
+  original files take effect on the next build.
+* The loader recognizes repository settings such as `nexusUrl`,
+  `nexusUsername`, `nexusPassword`, `mavenUser`, `artifactory_password`,
+  `ORG_GRADLE_PROJECT_nexusToken` and `NEXUS_USER`. The latter is a process
+  variable. Arbitrary project properties, JVM flags and unrelated environment
+  variables stay on the laptop.
+* Call `test_targets` with `{"probe":"lab-vpn","profile":"gradle"}`.
+  Check `probe.gradleRepositorySupported` and the names in
+  `probe.gradleRepository.properties` and `.variables`. This probe does
+  not authenticate to Nexus. Use a project test to check downloads.
+* The worker receives selected values over SSH and passes them through
+  standard input to a private Gradle container. Its properties file and daemon
+  logs live on tmpfs. The worker withholds live output for these builds and
+  masks literal values in returned logs and reports. The PC, project,
+  wrapper, plugins and tests can read the credentials. Use a read-only
+  repository account and trusted code. Set `tests.targets.lab-vpn.gradleRepository`
+  to `false` to disable forwarding. Other network targets require explicit
+  `gradleRepository: true` and `resolveDependencies: true`.
 
 ## Diagnose a lost SSH connection
 
@@ -660,7 +796,8 @@ a Gradle task writing a synthetic JUnit report. Supply paths to a local JUnit
 compile and execute an actual offline Java test instead. After `npm ci --ignore-scripts`
 and a native build, `node native/ssh-smoke.cjs` uses OpenSSH with temporary
 keys and a local test server. On Linux set `DT_TEST_NATIVE_DOCKER=1` to add
-the disposable PostgreSQL and Node containers. CI also runs
+the disposable PostgreSQL and Node containers. Add `DT_TEST_NATIVE_DATABASES=1`
+to exercise SQL seeds, custom dumps, template isolation and revision checks. CI also runs
 `DT_TEST_NATIVE_HTTPS=1` on a disposable Linux host with a dummy interface
 and test DNS entry. The Node and Gradle JUnit clients validate the synthetic
 certificate. The service checks the TLS hostname and source address. A separate

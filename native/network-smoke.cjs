@@ -2,14 +2,18 @@
 // exists on the laptop side, outside the test container's network.
 const assert=require('node:assert/strict');
 
-function configure(config) {
+function configure(config,home) {
+  const fs=require('node:fs'),path=require('node:path');
+  config.envs.dev.envFile='dev.env';
+  fs.writeFileSync(path.join(home,'dev.env'),'NEXUS_USER=fixture-reader\nSAMPLE_SECRET=fixture-only-secret\n');
+  fs.writeFileSync(path.join(home,'gradle.properties'),'nexusUrl=http://dt-mirror.test:15443\nnexusPassword=${SAMPLE_SECRET}\notherPassword=never-sent\n');
   config.execution.routes??={};
   config.execution.routes.private={worker:'lab',environment:'dev',dependency:'private',
     network:true,vpnInterface:'dt-net',allowedAddresses:['192.0.2.66/31'],ttlSeconds:180};
   config.tests.targets.private={worker:'lab',principals:['lab-ui'],reviewed:true,
     kind:'live-dev',allowLive:true,environment:'dev',effects:'read-only',deployment:{revision:'test'},
     dependencies:[{id:'private',environment:'dev',kind:'vpn-network',access:'read-only'}],
-    routes:['private'],resolveDependencies:true};
+    routes:['private'],resolveDependencies:true,gradleRepository:true};
 }
 async function check(tool,gradleWorkspace){
   const {probe}=await tool('test_targets',{probe:'private',profile:'node'});
@@ -42,10 +46,17 @@ async function check(tool,gradleWorkspace){
   assert.equal(route.firstDenial,'network_request_denied');
   console.log('Private network passed for two DNS names, two ports, direct IP and denied DNS/IP');
   if(gradleWorkspace){
+    const check=await tool('test_targets',{probe:'private',profile:'gradle'});
+    assert.equal(check.probe.gradleRepositorySupported,true);
+    assert.deepEqual(check.probe.gradleRepository.properties.sort(),['nexusPassword','nexusUrl']);
+    assert.ok(check.probe.gradleRepository.variables.includes('NEXUS_USER'));
+    assert(!JSON.stringify(check).includes('fixture-only-secret'));
     let gradle=await tool('test_run',{workspace:gradleWorkspace,target:'private',tests:['smoke.PrivateNetworkTest'],files:[{
       path:'src/test/java/smoke/PrivateNetworkTest.java',expected_revision:null,content:`package smoke;
         public class PrivateNetworkTest {
           @org.junit.Test public void throughLaptop() throws Exception {
+            org.junit.Assert.assertEquals("fixture-reader",System.getenv("NEXUS_USER"));
+            org.junit.Assert.assertEquals("yes",System.getProperty("fixtureResolved"));
             try(var s=new java.net.Socket("dt-mirror.test",15442)){
               s.setSoTimeout(5000);
               s.getOutputStream().write(1);
@@ -57,9 +68,10 @@ async function check(tool,gradleWorkspace){
     }]});
     for(let i=0;i<5 && gradle.state==='running';i++)
       gradle=await tool('test_run',{workspace:gradleWorkspace,job:gradle.job});
+    assert(!JSON.stringify(gradle).includes('fixture-only-secret'));
     assert.equal(gradle.outcome,'passed',JSON.stringify(gradle));
     assert.equal(gradle.counts.passed,1);
-    console.log('Gradle JVM reached a private hostname through the laptop network');
+    console.log('Gradle authenticated to a private Maven repository and reached a private hostname via the laptop');
   }
 }
 module.exports={configure,check};

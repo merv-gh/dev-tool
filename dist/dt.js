@@ -18335,7 +18335,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "e25b273b40e17eba2a0de5c5dbf8557d033469e4802cc3bb750c67ad511b1830",
+      sourceDigest: "031308218309879db9e31f5c0324d0acbcee995df70cd125cef93221f03bfec5",
       machines: [
         {
           id: "IO.atomic-file",
@@ -21100,7 +21100,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/testrun.js",
-              line: 584,
+              line: 594,
               snippet: "const lifecycle = require('./state-machine').create(require('./lifecycles').testInvocation);"
             }
           ],
@@ -21140,7 +21140,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/testrun.js",
-              line: 545,
+              line: 555,
               snippet: "const evidence = require('./state-machine').create(require('./lifecycles').testProof);"
             }
           ],
@@ -54320,11 +54320,11 @@ var require_model_tools = __commonJS({
       service_boundaries: 'List service boundaries. Choose exactly ONE scope. For a checkout supply only workspace. Never invent repo. Diff example {"workspace":"w1","compare":"prior snapshot"}. Poll with same arguments and job.',
       scenario_run: "For automatic JVM checks pass workspace alone. Compare generated positive and negative cases against HEAD. Supply package only for an existing packaged scenario. Poll with job.",
       workspace_open: "Open a writable checkout by service or project and repo. Reuse preserves local edits. Check id and revision.",
-      test_run: "Run workspace tests. Omit tests for all, scope=diff for affected. files writes first. For JVM changes use behavior=true (automatic HEAD comparison) and coverage=true. Poll with job only.",
+      test_run: "Run all tests or scope=diff. files writes first. For JVM edits use behavior=true and coverage=true. Poll with job only.",
       workspace_read: 'For multiple files make ONE call {"workspace":"ID","paths":["A","B"]}. Use path only for a single file.',
       workspace_write: 'After a selected batch read, save the same files in ONE call {"workspace":"ID","files":[{"path":"A","find":"old","replace":"new"},{"path":"B","find":"old","replace":"new"}]}. Whole files: content with expected_revision (null to create). Single file: path and edits.',
       workspace_resume: "Resume across chats. Inspect choices, select workspace by id, then use workspace_patch for live changes.",
-      change_investigate: "For control-flow bugs use repos, target=source path and joern=true, or target=entry method and sink=call name for paired Joern dataflow and controlflow. Trace callers and possible effects before editing. Use repos=PROJECT/repo for indexed sources or workspace=checkout ID and target=exact path. Poll running jobs with the same arguments plus job.",
+      change_investigate: "Trace callers and effects before edits. Use repos=PROJECT/repo or workspace=ID with target=path and joern=true. For Joern flows use target=entry method and sink=call. Poll with same arguments plus job.",
       code: "Execute JavaScript with await tools.NAME(args). Use tools.tool_describe({name}) for contracts. Return only needed facts and evidence links. Never expose secrets.",
       result_read: "Page or aggregate a retained result by id. Check retainedComplete and sourceComplete separately.",
       code_search: "Search indexed source. Scope repos to PROJECT/repo or work/checkout. Prefer change_investigate for callers and effects.",
@@ -54332,6 +54332,7 @@ var require_model_tools = __commonJS({
       context_find: "Find retained task context by issue, repository or text. Reuse an existing context when available."
     };
     var hints = {
+      "test_run.postgres": "lab-pg: persistent saves name, template clones it. seed_path is .sql or .dump.",
       "test_run.behavior": "Compare Kafka records, row changes and REST requests, including negative cases.",
       "test_run.tests": "Class, Class#method or Node path, individually or as a list.",
       "test_run.target": "Reviewed execution target. env only selects the source catalog.",
@@ -54347,6 +54348,8 @@ var require_model_tools = __commonJS({
       if (!Object.hasOwn(descriptions, tool.name)) return tool;
       const properties = Object.fromEntries(Object.entries(tool.inputSchema.properties || {}).map(([key, value]) => {
         const { description, ...schema } = value;
+        if (tool.name === "test_run" && key === "postgres")
+          schema.properties = Object.fromEntries(Object.entries(schema.properties).map(([field, { description: description2, ...rule }]) => [field, rule]));
         const hint = hints[tool.name + "." + key] || (description?.length <= 78 ? description : null);
         return [key, hint ? { ...schema, description: hint } : schema];
       }));
@@ -59898,6 +59901,64 @@ var require_buildenv = __commonJS({
       return t;
     };
     module2.exports = { forBuild, gradleProperties, gradleFiles, mask };
+    var repositoryName = (name) => /^[a-zA-Z][\w.-]{0,95}$/.test(name) && /^(?:nexus|artifactory|repo|repository|maven|mavenrepo|mavenrepository|nexusrepo|nexusrepository|mavenmirror|gradlerepo)(?:url|uri|host|port|baseurl|releasesurl|snapshotsurl|user|username|login|password|passwd|pass|token|apikey|accesstoken)$/i.test(name.replace(/[_.-]/g, ""));
+    function remoteGradle(id, tool) {
+      if (tool !== "gradle") return;
+      const { HOME, load, parseEnvFile, interpolate, getTests } = require_config();
+      const state = load(), target = state.raw.tests?.targets?.[id];
+      const route = state.raw.execution?.routes?.[target?.routes?.[0]];
+      if (!(target?.gradleRepository ?? id === "lab-vpn") || target?.reviewed !== true || target.kind !== "live-dev" || target.resolveDependencies !== true || target.routes?.length !== 1 || route?.network !== true || route.environment !== target.environment || route.worker !== target.worker) return;
+      const environment = target.environment;
+      require_access().checkEnv(environment);
+      const source = state.raw.tests.gradleSourceHome || HOME;
+      const cfg = getTests();
+      const envFile = state.raw.envs[environment]?.envFile;
+      const vars = { ...state.secrets, ...envFile && parseEnvFile(path3.resolve(HOME, envFile)) };
+      if (source !== HOME) {
+        const files2 = state.raw.tests.gradleEnvFiles?.[environment] || [];
+        for (const file of [".env", ...files2]) {
+          const resolved = path3.resolve(source, file);
+          if (!resolved.startsWith(path3.resolve(source) + path3.sep)) throw Error("Invalid Gradle environment file");
+          Object.assign(vars, parseEnvFile(resolved));
+        }
+      }
+      const lookup = state.lookup(vars);
+      const resolve2 = (value) => interpolate(value, (key) => {
+        if (/^DT_(?:WORKER|UI|NATIVE|MODEL)_TOKEN$/i.test(key)) throw Error("Reserved Gradle credential reference");
+        return lookup(key);
+      });
+      const properties = {}, env = {};
+      const files = [
+        ...cfg.gradleProperties.map((f) => path3.resolve(source, f)),
+        path3.join(HOME, "gradle.properties"),
+        path3.join(source, "gradle.properties"),
+        path3.join(process.env.GRADLE_USER_HOME || path3.join(os.homedir(), ".gradle"), "gradle.properties")
+      ];
+      for (const file of new Set(files)) {
+        if (!fs3.existsSync(file)) continue;
+        const entries = require_extract().parseProperties(fs3.readFileSync(file, "utf8"));
+        for (const [k, v] of Object.entries(entries)) {
+          if (!repositoryName(k) || Object.hasOwn(properties, k)) continue;
+          const value = resolve2(v);
+          if (!value) throw Error("Missing Gradle repository value for " + k + " in the selected environment");
+          properties[k] = value;
+        }
+      }
+      for (const [key, value] of Object.entries({ ...process.env, ...vars, ...cfg.env })) {
+        if (typeof value !== "string" || !value) continue;
+        if (key.startsWith("ORG_GRADLE_PROJECT_")) {
+          const name = key.slice("ORG_GRADLE_PROJECT_".length);
+          if (repositoryName(name)) properties[name] ??= resolve2(value);
+        } else if (/^[A-Za-z][A-Za-z0-9_]*$/.test(key) && repositoryName(key)) {
+          env[key] = resolve2(value);
+        }
+      }
+      const values = [...Object.values(properties), ...Object.values(env)];
+      if (!values.length) return;
+      if (values.some((v) => !v || /[\0\r\n]/.test(v))) throw Error("Missing or multiline Gradle repository variable");
+      return { properties, env };
+    }
+    module2.exports.remoteGradle = remoteGradle;
   }
 });
 
@@ -62487,7 +62548,7 @@ var require_native_runner = __commonJS({
       return { executions: newest(executions, limit), jobs: newest(jobs, jobLimit) };
     }
     function reportInfo(status) {
-      const admission = status.admission ? { admission: status.admission } : {};
+      const admission = { ...status.admission && { admission: status.admission }, ...status.postgres && { postgres: status.postgres } };
       if (!status.artifact || status.cleanup_pending) return admission;
       const { sha256, bytes, parts } = status.artifact;
       return {
@@ -62496,7 +62557,7 @@ var require_native_runner = __commonJS({
         ...Number.isInteger(status.gradle_compile_hits) && { gradleCompileHits: status.gradle_compile_hits }
       };
     }
-    async function run({ id, nativeJob, root, target, tool, module: module3, selectors, timeoutMs, log }) {
+    async function run({ id, nativeJob, postgres, root, target, tool, module: module3, selectors, timeoutMs, log }) {
       const run2 = crypto.randomBytes(32).toString("hex");
       const key = scope(id, target.metadata.id);
       const route = "/run/" + key + "/" + run2;
@@ -62507,7 +62568,9 @@ var require_native_runner = __commonJS({
       E.check();
       signal?.addEventListener("abort", cancel, { once: true });
       try {
+        const repository = require_buildenv().remoteGradle(target.metadata.id, tool);
         const receipt = await request("/build", "POST", {
+          ...repository && { repository },
           run: run2,
           scope: key,
           root,
@@ -62518,6 +62581,7 @@ var require_native_runner = __commonJS({
           selectors,
           timeout_ms: timeoutMs,
           bindings: target.env,
+          ...postgres && { database: postgres },
           ...process.env.DT_NATIVE_ADMISSION === "1" && { lane: schedulingLane() },
           ...nativeJob && { job: { context: executionContext(nativeJob), owner: jobOwner(), job: nativeJob, workspace: id, targetRevision: target.metadata.manifestSha256, profile: tool } }
         }, Math.max(6e4, Math.min(timeoutMs, 36e5)));
@@ -62588,11 +62652,24 @@ var require_native_runner = __commonJS({
         ...!remote_cancel && { events, nextAfter: events.at(-1)?.seq ?? remote_after }
       }, (v) => privacy.mask(v, Object.values(t.env)));
     }
-    async function probe(id, tool = "gradle") {
+    async function probe(id, tool = "gradle", workspace) {
       const target = require_test_targets().resolve(id);
       if (!target.worker || !["node", "gradle", "maven"].includes(tool))
         throw Error("Probe requires a native worker target and node, gradle or maven");
-      return request("/probe", "POST", { target: id, worker: target.worker, tool, bindings: target.env }, 4e4);
+      let database_owner;
+      if (workspace !== void 0) {
+        A.checkTool("test_run");
+        require_workspace().checkId(workspace);
+        if (!target.metadata.postgres) throw Error("List saved databases with a PostgreSQL target");
+        database_owner = crypto.createHash("sha256").update("postgres-v1/" + scope(workspace, id) + "/" + schedulingLane().principal).digest("hex");
+      }
+      const result = await request("/probe", "POST", { target: id, worker: target.worker, tool, bindings: target.env, database_owner }, 4e4);
+      if (result.gradleRepositorySupported !== void 0) {
+        const repo = require_buildenv().remoteGradle(id, tool);
+        result.gradleRepository = { properties: Object.keys(repo?.properties || {}), variables: Object.keys(repo?.env || {}) };
+        if (repo && !result.gradleRepositorySupported) result.ready = false;
+      }
+      return result;
     }
     async function history({ workspace, target }) {
       require_workspace().checkId(workspace);
@@ -62616,7 +62693,32 @@ var require_test_targets = __commonJS({
       return JSON.stringify(value);
     }
     var digest = (value) => crypto.createHash("sha256").update(stable(value)).digest("hex");
-    function resolve2(id = "local", { env, fixturePath, fixtureRuntime, db, inspection = false } = {}) {
+    var modes = ["fresh", "persistent", "template"];
+    function postgresPolicy(manifest) {
+      const allowed = manifest.postgresModes === void 0 ? modes : manifest.postgresModes;
+      if (!Array.isArray(allowed) || !allowed.includes("fresh") || allowed.some((m) => !modes.includes(m)))
+        throw Error("postgresModes must include fresh and may include persistent and template");
+      return { modes: allowed, default: "fresh", scope: "user, workspace and target", maxSnapshotMiB: 32 };
+    }
+    function postgresChoice(choice, policy) {
+      if (choice === void 0) return;
+      if (!policy || !choice || !policy.modes.includes(choice.mode))
+        throw Error("Select an allowed postgres mode on a reviewed Docker PostgreSQL target such as lab-pg");
+      const { mode, seed_path, name, revision, ttl_ms, prepare_only } = choice;
+      if (Object.keys(choice).some((k) => !["mode", "seed_path", "name", "revision", "ttl_ms", "prepare_only"].includes(k)))
+        throw Error("Unknown postgres option");
+      if (mode === "fresh" ? name !== void 0 : typeof name !== "string" || !/^[a-zA-Z0-9_-]{1,48}$/.test(name))
+        throw Error("persistent and template require a simple name, fresh never uses one");
+      if (seed_path !== void 0 && (typeof seed_path !== "string" || !/\.(?:sql|dump)$/.test(seed_path) || /[\\:]/.test(seed_path) || seed_path.split("/").some((s) => ["", ".", ".."].includes(s))))
+        throw Error("seed_path must be a relative workspace .sql or .dump file");
+      if (revision !== void 0 && (mode === "fresh" || typeof revision !== "string" || !(mode === "persistent" && revision === "new") && !/^[a-f0-9]{64}$/.test(revision)))
+        throw Error("Use revision=new for create-only or pin an existing PostgreSQL revision");
+      if (ttl_ms !== void 0 && (mode !== "persistent" || !Number.isInteger(ttl_ms) || ttl_ms < 6e4 || ttl_ms > 6048e5))
+        throw Error("Persistent database ttl_ms must be 60000..604800000");
+      if (prepare_only !== void 0 && (typeof prepare_only !== "boolean" || prepare_only && (mode !== "persistent" || !seed_path)))
+        throw Error("prepare_only requires persistent and seed_path");
+    }
+    function resolve2(id = "local", { env, fixturePath, fixtureRuntime, db, postgres, inspection = false } = {}) {
       const cfg = require_config().getTests();
       const configured = cfg.targets || {};
       const manifest = configured[id] || (id === "local" ? { reviewed: true, kind: "local", dependencies: [], effects: "workspace-and-scratch", runnerUrl: cfg.runnerUrl } : null);
@@ -62645,7 +62747,10 @@ var require_test_targets = __commonJS({
         if (endpoint.username || endpoint.password) throw new Error("target runnerUrl must not contain embedded credentials; use runnerToken");
       }
       if (fixtureRuntime && (manifest.kind === "live-dev" || runnerUrl)) throw new Error("fixture_runtime requires a local or captured-dev target executing on this host");
+      const policy = worker && manifest.postgres === true && manifest.kind === "local" && require_config().load().raw.execution.workers[worker].transport === "openssh" ? postgresPolicy(manifest) : null;
+      postgresChoice(postgres, policy);
       const metadata = {
+        ...policy && { postgres: policy },
         id,
         kind: manifest.kind,
         manifestSha256: digest(manifest),
@@ -62685,7 +62790,7 @@ var require_test_targets = __commonJS({
       }
       return `tests:${args.workspace}:${digest({ args: clean, cfg, workspace })}`;
     }
-    module2.exports = { resolve: resolve2, list, stable, digest, jobKey };
+    module2.exports = { postgresPolicy, postgresChoice, resolve: resolve2, list, stable, digest, jobKey };
   }
 });
 
@@ -67467,12 +67572,12 @@ ${e.message}`, ms: Date.now() - started });
         });
       });
     }
-    async function runUnlocked(id, { nativeJob, tests = [], scope, base, db, fixturePath, fixtureRuntime, fixtureBindings, fixtureTemplate = false, allowIncomplete = false, scenarioPath, scenarioOutput, behavior, log = () => {
+    async function runUnlocked(id, { nativeJob, postgres, tests = [], scope, base, db, fixturePath, fixtureRuntime, fixtureBindings, fixtureTemplate = false, allowIncomplete = false, scenarioPath, scenarioOutput, behavior, log = () => {
     }, mode = "auto", target = "local", sourceEnv, files: writes = [], check: checkFiles = true, fix, coverage = false, coverageBase } = {}) {
       if (fixtureRuntime !== void 0 && !/^[a-f0-9]{24}$/.test(fixtureRuntime || "")) throw new Error("invalid fixture_runtime lease id");
       if (fixtureRuntime && (db || fixturePath || fixtureTemplate)) throw new Error("choose fixture_runtime or db/ddl_path/fixture_path/template, never both");
       if (db && fixturePath) throw new Error("choose fixture_path or db/ddl_path for the test database");
-      const executionTarget = require_test_targets().resolve(target, { env: sourceEnv || db?.env, fixturePath, fixtureRuntime, db });
+      const executionTarget = require_test_targets().resolve(target, { env: sourceEnv || db?.env, fixturePath, fixtureRuntime, db, postgres });
       const remote = executionTarget.worker;
       if (remote && (coverage || behavior || scenarioPath || scenarioOutput || fixtureTemplate || mode === "fast"))
         throw Error("Native workers support project tests only, without laptop helpers or fixtures");
@@ -67480,7 +67585,31 @@ ${e.message}`, ms: Date.now() - started });
       const m = W.checkId(id);
       const root = m.path;
       if (scope === "diff") await require_test_selection().verifyBase(root, base || m.sha || "HEAD");
+      if (postgres?.prepare_only && (tests.length || scope === "diff" || base)) throw Error("prepare_only cannot select tests");
       const written = W.writeBatch(id, writes);
+      if (postgres?.prepare_only) {
+        const r2 = await require_limit().schedule("build", () => require_native_runner().run({
+          id,
+          nativeJob,
+          postgres,
+          root,
+          target: executionTarget,
+          tool: "node",
+          module: ".",
+          selectors: [],
+          timeoutMs: require_config().getTests().timeoutMs,
+          log
+        }));
+        if (!r2.runner.postgres?.savedRevision || r2.killed) throw Error("Database preparation did not commit");
+        return {
+          workspace: id,
+          outcome: "database-prepared",
+          execution: { ...executionTarget.metadata, host: r2.runner },
+          counts: { tests: 0, passed: 0, failed: 0, errors: 0, skipped: 0 },
+          written: written.map((f) => f.path),
+          ms: r2.ms
+        };
+      }
       const check = !remote && written.length && checkFiles !== false ? await require_javacheck().check(id, written.map((w) => w.path), { fix }).catch((e) => ({ skipped: e.message })) : null;
       if (check?.errors?.length) {
         const compile2 = check.errors.map((e) => ({ file: e.file, line: e.line, message: e.message }));
@@ -67606,6 +67735,7 @@ ${e.message}`, ms: Date.now() - started });
           r = await require_limit().schedule("build", () => require_native_runner().run({
             id,
             nativeJob,
+            postgres,
             root,
             target: executionTarget,
             tool: p.tool,
@@ -86668,12 +86798,13 @@ var require_tools_code = __commonJS({
           group: "code",
           description: "List reviewed execution target manifests: actual runner placement, dependency environment/access, deployment revision and effects. local, captured-dev and live-dev are distinct. Source env does not imply remote execution.",
           input: {
+            workspace: str("With probe=lab-pg, list this workspace\u2019s named PostgreSQL references, revisions and expiry times"),
             probe: str("Check one native target, its SSH worker, images and route settings without uploading files or opening service connections"),
             profile: { type: "string", enum: ["gradle", "maven", "node"], description: "Build image to check, defaults to gradle" }
           },
           run: async (a) => ({
             targets: require_test_targets().list(),
-            ...a.probe !== void 0 ? { probe: await require_native_runner().probe(a.probe, a.profile) } : {}
+            ...a.probe !== void 0 ? { probe: await require_native_runner().probe(a.probe, a.profile, a.workspace) } : {}
           })
         },
         {
@@ -86714,6 +86845,20 @@ var require_tools_code = __commonJS({
             db: str("Database to snapshot into the throwaway test database"),
             ddl_path: str("Or: a DDL file in the workspace to load (e.g. src/test/resources/dt-schema/pay.sql)"),
             fixture_path: str("Saved src/test/resources/dt-fixtures/<name>; replay its PG databases on scratch Postgres and expose Kafka files as DT_FIXTURE_PATH"),
+            postgres: {
+              type: "object",
+              additionalProperties: false,
+              required: ["mode"],
+              description: "On lab-pg choose fresh (default, discard), persistent (create/resume a named DB, save on exit 0), or template (clone a saved name, discard edits). List with test_targets probe and workspace. Seed using files plus seed_path.",
+              properties: {
+                mode: { type: "string", enum: ["fresh", "persistent", "template"] },
+                name: str("Required for persistent/template. Up to 48 letters, digits, _ or -"),
+                revision: str("Pin savedRevision or use new to create only"),
+                seed_path: str("Workspace .sql with schema/inserts or custom pg_dump .dump into an empty DB, max 16 MiB"),
+                prepare_only: bool("With persistent and seed_path create/update a reference without running tests"),
+                ttl_ms: { type: "integer", minimum: 6e4, maximum: 6048e5, description: "Persistent retention after save. Default 24h" }
+              }
+            },
             fixture_runtime: str("Owned native PG/ES/Kafka lease id from fixture_runtime_start; caller arms, independently checks effects and stops it. Local execution only; choose this or fixture_path/db/ddl_path"),
             fixture_template: bool("Reuse a verified immutable prefilled PostgreSQL template and allocate private leased clones"),
             fixture_bindings: { type: "object", additionalProperties: { type: "string" }, description: 'For multiple databases: {orders:"SPRING_DATASOURCE",billing:"BILLING_DATASOURCE"}; each prefix gets _URL, _USERNAME, _PASSWORD' },
@@ -86732,6 +86877,8 @@ var require_tools_code = __commonJS({
           run: async (a) => {
             const J = require_jobs();
             const cfg = require_config().getTests();
+            if (a.postgres !== void 0 && (a.remote_run || a.remote_history || a.job || a.fixture_bindings || a.fixture_template))
+              throw Error("Use postgres only on a new run without laptop fixtures");
             if (a.remote_history) {
               if (!a.workspace || !a.target || a.remote_run || a.remote_cancel || a.remote_after !== void 0 || a.job || a.files || a.tests?.length)
                 throw Error("List remote history with workspace and target only");
@@ -86760,9 +86907,10 @@ var require_tools_code = __commonJS({
             if (job && !job.key.startsWith(`tests:${a.workspace}:`)) throw new Error("test job belongs to a different workspace");
             if (!job) {
               const db = a.ddl_path || a.db ? { env: a.env || require_config().envNames()[0], db: a.db, ddlPath: a.ddl_path } : null;
-              require_test_targets().resolve(a.target || "local", { env: a.env, fixturePath: a.fixture_path, fixtureRuntime: a.fixture_runtime, db });
+              require_test_targets().resolve(a.target || "local", { env: a.env, fixturePath: a.fixture_path, fixtureRuntime: a.fixture_runtime, db, postgres: a.postgres });
               job = J.start(require_test_targets().jobKey(a), `tests ${a.tests?.length ? a.tests.join(", ") : a.scope || "all"} in ${a.workspace}`, async (log) => {
-                const r = await require_testrun().run(a.workspace, { nativeJob: job.id, tests: a.tests, scope: a.scope, base: a.base, target: a.target || "local", sourceEnv: a.env, db, fixturePath: a.fixture_path, fixtureRuntime: a.fixture_runtime, fixtureBindings: a.fixture_bindings, fixtureTemplate: a.fixture_template, allowIncomplete: a.allow_incomplete, log, mode: a.mode || "auto", files: a.files || [], check: a.check, fix: a.fix, coverage: a.coverage, coverageBase: a.coverage_base, behavior: a.behavior || a.joern ? { joern: a.joern } : null });
+                const r = await require_testrun().run(a.workspace, { nativeJob: job.id, postgres: a.postgres, tests: a.tests, scope: a.scope, base: a.base, target: a.target || "local", sourceEnv: a.env, db, fixturePath: a.fixture_path, fixtureRuntime: a.fixture_runtime, fixtureBindings: a.fixture_bindings, fixtureTemplate: a.fixture_template, allowIncomplete: a.allow_incomplete, log, mode: a.mode || "auto", files: a.files || [], check: a.check, fix: a.fix, coverage: a.coverage, coverageBase: a.coverage_base, behavior: a.behavior || a.joern ? { joern: a.joern } : null });
+                if (r.outcome === "database-prepared") return r;
                 const view = R().saveView("tests", r, { title: `${r.outcome}: ${a.tests?.length ? a.tests.join(", ") : a.scope || "all"}` });
                 const failing = r.cases.filter((c) => c.status === "failed" || c.status === "error");
                 return {
@@ -94357,7 +94505,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "e25b273b40e17eba2a0de5c5dbf8557d033469e4802cc3bb750c67ad511b1830";
+      if (true) return "031308218309879db9e31f5c0324d0acbcee995df70cd125cef93221f03bfec5";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");

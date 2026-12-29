@@ -168,3 +168,25 @@ The SSH fixture ran with the static Linux worker and Docker Engine. The
 test used a virtual Ethernet pair and synthetic services. It does not
 verify corporate network policy, Windows VPN driver behavior, Java
 credentials or reachability of a particular private repository.
+
+## PostgreSQL checkpoints, Gradle repositories and environment selection
+
+The Linux Docker and SSH fixture created a reference with SQL, cloned it,
+deleted rows in the clone and verified that the original still held its data.
+It updated the original with inserts, checked rollback after an invalid import,
+rejected a stale revision, imported a custom PostgreSQL archive and verified
+its contents in another run. A second workspace could see no references.
+Worker journal tests covered cancellation, failed processes, expiry and restart.
+
+Gradle resolved a test artifact from a Maven repository available only in the
+fixture's laptop network. The server required credentials and the expected
+source address. The password came from a variable in the selected environment,
+the URL from a Gradle file and the username from a process variable. The test
+checked that a separate password stayed out of Gradle and the credential
+stayed out of the MCP result. Docker inspection of the running build contained
+no fixture password. This exercised synthetic credentials and a private test
+server. A corporate Nexus instance and its certificate chain were not used.
+
+The pairing tests used a generated user token to check Kafka's MCP environment
+schema and route calls to a stub client with explicit and default environments.
+An ungranted environment was rejected before the client was called.

@@ -15,6 +15,37 @@ function credentials(host, user) {
     throw Error('Cannot read the two pairing values. Verify the SSH host key, key-based login and ~/dt-executor on the PC.');
   }
 }
+function environmentFiles(root,cfg) {
+  const index=Object.create(null);
+  for (const [name,def] of Object.entries(cfg.envs)) {
+    if (!def || typeof def!=='object' || Array.isArray(def)) throw Error('Invalid environment entry.');
+    const candidates = ['envs/.env.'+name,'envs/'+name+'.env','envs/'+name+'/.env','.env.'+name];
+    const matches = candidates.filter(f=>fs.existsSync(path.join(root,f)));
+    if (!def.envFile && !def.envFiles && matches.length>1) throw Error('Set envFile explicitly for '+name+' because multiple files match.');
+    if (def.envFiles && def.envFile) throw Error('Choose envFile or envFiles for '+name);
+    const selected = def.envFiles ?? (def.envFile ? [def.envFile] : matches);
+    if (!Array.isArray(selected) || selected.some(f=>typeof f!=='string')) throw Error('Invalid envFiles for '+name);
+    index[name]=selected.map(file=>{
+      const rel=file.replaceAll('\\','/');
+      if(!/^[\w. /-]+$/.test(rel) || rel.split('/').some(s=>!s || s==='.' || s==='..'))
+        throw Error('Use relative environment file names in the source home.');
+      return rel;
+    });
+  }
+  return index;
+}
+function gradleHome(home,source){
+  const file=path.join(home,'config.json');
+  const root=fs.realpathSync(source);
+  const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
+  const original=JSON.parse(fs.readFileSync(path.join(root,'config.json'),'utf8'));
+  if(!cfg.tests || cfg.execution?.workers?.lab?.transport!=='openssh' ||
+     !original.envs || !Object.keys(cfg.envs).every(k=>Object.hasOwn(original.envs,k)))
+    throw Error('Choose the original configuration folder for this pairing.');
+  cfg.tests.gradleSourceHome=root;
+  cfg.tests.gradleEnvFiles=environmentFiles(root,original);
+  publishConfig(file,cfg);
+}
 function connect(destination, source, address, fetchPair = credentials) {
   const parts = /^([a-zA-Z0-9_][\w.-]{0,62})@([a-zA-Z0-9][\w.-]{0,252})$/.exec(address || '');
   if (!parts || !source || !destination) throw Error('Specify a private source home and user@host.');
@@ -46,14 +77,11 @@ function connect(destination, source, address, fetchPair = credentials) {
   for (const name of ['.env','.env.browser','.env.personal']) {
     if (fs.existsSync(path.join(root,name))) files.set(name,read(name));
   }
+  cfg.tests??={};
+  cfg.tests.gradleSourceHome=root;
+  cfg.tests.gradleEnvFiles=environmentFiles(root,cfg);
   for (const [name,def] of Object.entries(cfg.envs)) {
-    if (!def || typeof def!=='object' || Array.isArray(def)) throw Error('Invalid environment entry.');
-    const candidates = ['envs/.env.'+name,'envs/'+name+'.env','envs/'+name+'/.env','.env.'+name];
-    const matches = candidates.filter(f=>fs.existsSync(path.join(root,f)));
-    if (!def.envFile && !def.envFiles && matches.length>1) throw Error('Set envFile explicitly for '+name+' because multiple files match.');
-    if (def.envFiles && def.envFile) throw Error('Choose envFile or envFiles for '+name);
-    const selected = def.envFiles ?? (def.envFile ? [def.envFile] : matches);
-    if (!Array.isArray(selected) || selected.some(f=>typeof f!=='string')) throw Error('Invalid envFiles for '+name);
+    const selected=cfg.tests.gradleEnvFiles[name];
     if (!selected.length) continue;
     const dest = 'envs/.env.'+name;
     if ([...files.keys()].some(f=>f.toLowerCase()===dest.toLowerCase())) throw Error('Conflicting environment names.');
@@ -93,8 +121,7 @@ function connect(destination, source, address, fetchPair = credentials) {
 }
 // Apply only to the generated WebUI identity. Absence of "tools" means
 // follow the active registry, still subject to the normal user policy.
-function toolPolicy(home,mode) {
-  if (!['enabled','starter'].includes(mode)) throw Error('Expected enabled or starter.');
+function pairedUI(home) {
   const file=path.join(home,'config.json');
   if (!fs.lstatSync(file).isFile()) throw Error('Expected a regular paired config.json.');
   const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
@@ -103,6 +130,25 @@ function toolPolicy(home,mode) {
   if (!cfg.execution?.workers?.lab || ui.length!==1 || token.role!=='user' ||
       token.token!=='${DT_UI_TOKEN}' || token.revoked || token.modelOnly || token.principal && token.principal!=='lab-ui')
     throw Error('Expected the generated lab-ui user in a paired home.');
+  return {cfg,token,file};
+}
+function webuiEnvironments(home,selection) {
+  const {cfg,token,file}=pairedUI(home);
+  const known=Object.keys(cfg.envs||{});
+  const names=selection==='all'?known:String(selection||'').split(',').map(s=>s.trim());
+  if(!names.length || names.some(name=>!name || !known.includes(name)))
+    throw Error('Choose configured environment names separated by commas or all. Available: '+known.join(', '));
+  // Persist the exact set so adding a new environment later never grants access silently.
+  const allowed=known.filter(name=>names.includes(name));
+  if(!require('node:util').isDeepStrictEqual(allowed,token.envs)){
+    token.envs=allowed;
+    publishConfig(file,cfg);
+  }
+  return allowed;
+}
+function toolPolicy(home,mode) {
+  if (!['enabled','starter'].includes(mode)) throw Error('Expected enabled or starter.');
+  const {cfg,token,file}=pairedUI(home);
   const starter=require('./config.example.json').server.accessTokens[0].tools;
   if (Object.hasOwn(token,'tools') && JSON.stringify(token.tools)!==JSON.stringify(starter))
     throw Error('The lab-ui tools list was customized. Review server.accessTokens in the paired config.json before changing it.');
@@ -159,9 +205,19 @@ function laptopNetwork(home,vpnInterface,ranges,envName){
 }
 if (require.main===module) {
   try {
+    if(process.argv[2]==='--gradle-home'){
+      gradleHome(process.argv[3],process.argv[4]);
+      console.error('Linked the original laptop folder for repository settings on trusted lab-vpn Gradle builds.');
+      return;
+    }
     if(process.argv[2]==='--laptop-network'){
       laptopNetwork(...process.argv.slice(3));
       console.error('Configured lab-vpn. Trusted test code on this target can reach every TCP port in the approved ranges. Offline targets are unchanged.');
+      return;
+    }
+    if(process.argv[2]==='--webui-envs'){
+      const names=webuiEnvironments(process.argv[3],process.argv[4]);
+      console.error('Shared WebUI environment access: '+names.join(', ')+'. Default: '+names[0]+'.');
       return;
     }
     if(process.argv[2]==='--webui-tools'){
@@ -175,4 +231,4 @@ if (require.main===module) {
     console.error('Created a separate paired home for '+count+' environment(s). WebUI access is limited to the first environment. VPN routes are off.');
   } catch(e) { console.error(e instanceof SyntaxError?'Invalid source configuration':e.message); process.exitCode=1; }
 }
-module.exports={connect,toolPolicy,laptopNetwork};
+module.exports={connect,toolPolicy,laptopNetwork,gradleHome,webuiEnvironments};

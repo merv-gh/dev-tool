@@ -142,3 +142,75 @@ test('private network targets require explicit VPN ranges and preserve existing 
   assert.throws(()=>laptopNetwork(dest,'vpn','10.0.0.0/8'),/existing/);
   assert.deepEqual(read(),after);
 });
+
+test('existing and new pairings discover only repository inputs from the selected laptop environment',t=>{
+  const {home,dest,put,config}=fixture(t);
+  const {laptopNetwork,gradleHome}=require('./connect.cjs');
+  config({dev:{envFiles:['envs/shared.env','envs/dev.env']},uat:{}});
+  put('gradle.properties','nexusUrl=${MIRROR}\nnexusPassword=${PRIVATE_VALUE}\norg.gradle.jvmargs=-Xmx4g\nawsSecret=ignore');
+  put('.env','MIRROR=https://example.invalid\nPRIVATE_VALUE=old\n');
+  put('envs/shared.env','PRIVATE_VALUE=shared');
+  put('envs/dev.env','PRIVATE_VALUE=selected\nNEXUS_USER=reader\nORG_GRADLE_PROJECT_mavenToken=demo');
+  put('envs/uat.env','PRIVATE_VALUE=wrong');
+  connect(dest,home,'person@pc',pair);
+  laptopNetwork(dest,'vpn','10.0.0.0/8','dev');
+  const file=path.join(dest,'config.json');
+  const read=()=>JSON.parse(fs.readFileSync(file,'utf8'));
+  const check=secret=>{
+    const code=`
+      const get=require('./lib/buildenv').remoteGradle;
+      const assert=require('node:assert/strict');
+      const data=get('lab-vpn','gradle');
+      assert.deepEqual(data.properties,{nexusUrl:'https://example.invalid',nexusPassword:process.argv[1],mavenToken:'demo'});
+      assert.equal(data.env.NEXUS_USER,'reader');
+      assert.equal(data.env.PRIVATE_VALUE,undefined);
+      assert.equal(get('lab-pg','gradle'),undefined);
+      assert.equal(get('lab-vpn','node'),undefined);
+      assert.equal(get('lab-vpn','maven'),undefined);
+    `;
+    execFileSync(process.execPath,['-e',code,secret],{cwd:path.join(__dirname,'..'),env:{DT_HOME:dest,HOME:dest,USERPROFILE:dest,PATH:process.env.PATH,SystemRoot:process.env.SystemRoot}});
+  };
+  check('selected');
+  const cfg=read();
+  delete cfg.tests.gradleSourceHome;
+  delete cfg.tests.gradleEnvFiles;
+  fs.writeFileSync(file,JSON.stringify(cfg));
+  put('envs/dev.env','PRIVATE_VALUE=rotated\nNEXUS_USER=reader\nORG_GRADLE_PROJECT_mavenToken=demo');
+  gradleHome(dest,home);
+  assert(!JSON.stringify(read()).includes('rotated'));
+  check('rotated');
+});
+
+test('WebUI environment grants follow configuration order and Kafka routes each call independently',t=>{
+  const {home,dest,config}=fixture(t);
+  config({local:{},dev:{},qa:{}});
+  connect(dest,home,'person@pc',pair);
+  const {toolPolicy,webuiEnvironments}=require('./connect.cjs');
+  toolPolicy(dest,'enabled');
+  const file=path.join(dest,'config.json');
+  const read=()=>JSON.parse(fs.readFileSync(file));
+  const before=read();
+  assert.throws(()=>webuiEnvironments(dest,'local,unknown'),/Available/);
+  assert.deepEqual(read(),before);
+  assert.deepEqual(webuiEnvironments(dest,'all'),['local','dev','qa']);
+  assert.deepEqual(webuiEnvironments(dest,'dev, local'),['local','dev']);
+  before.server.accessTokens[0].envs=['local','dev'];
+  assert.deepEqual(read(),before);
+  execFileSync(process.execPath,['-e',`
+    const assert=require('node:assert/strict');
+    const A=require('./lib/access');
+    const auth=A.identity({headers:{authorization:'Bearer '+'b'.repeat(64)},socket:{}});
+    A.run(auth,async()=>{
+      const tools=require('./lib/tools');
+      const kafka=(await tools.schemas()).find(t=>t.name==='kafka_last');
+      assert.deepEqual(kafka.inputSchema.properties.env.enum,['local','dev']);
+      assert.equal(kafka.inputSchema.properties.env.default,'local');
+      const calls=[];
+      require('./lib/kafka').lastMessages=async(env,topic)=>{calls.push([env,topic]);return []};
+      await tools.call('kafka_last',{topic:'example',env:'dev'});
+      await tools.call('kafka_last',{topic:'example'});
+      await assert.rejects(tools.call('kafka_last',{topic:'example',env:'qa'}));
+      assert.deepEqual(calls,[['dev','example'],['local','example']]);
+    }).catch(e=>{console.error(e);process.exitCode=1;});
+  `],{env:{...process.env,DT_HOME:dest,DT_NO_DOCTOR:'1',DT_LOG:'quiet',DT_TOOLS:'all'}});
+});

@@ -189,6 +189,12 @@ pub(crate) fn summary(s: &Status, profile: Tool) -> Result<Value> {
     );
     let outcome = if s.state == "timeout" {
         "timeout"
+    } else if s.state == "finished"
+        && s.postgres
+            .as_ref()
+            .is_some_and(|p| p.prepare_only && p.saved_revision.is_some())
+    {
+        "database-prepared"
     } else if cases.is_empty() {
         "no-tests-ran"
     } else if skipped == cases.len() {

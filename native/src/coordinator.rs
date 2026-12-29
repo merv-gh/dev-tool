@@ -34,6 +34,8 @@ use tokio::{net::TcpListener, process::Command};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RequestPlan {
+    repository: Option<crate::repository::Repository>,
+    database: Option<crate::database::Choice>,
     lane: Option<Lane>,
     job: Option<crate::jobs::Binding>,
     run: String,
@@ -51,6 +53,7 @@ struct RequestPlan {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Probe {
+    database_owner: Option<String>,
     target: String,
     worker: String,
     tool: Tool,
@@ -244,6 +247,44 @@ impl Coordinator {
                     || info["gradleBuildCache"] == true),
             "worker version or isolation mismatch"
         );
+        if let Some(repo) = &q.repository {
+            let target = &self.config["tests"]["targets"][&q.target];
+            ensure!(
+                info["gradleRepository"] == true,
+                "update the Linux worker to use laptop Gradle repository settings"
+            );
+            ensure!(
+                !self.local
+                    && target["resolveDependencies"] == true
+                    && (target["gradleRepository"] == true
+                        || q.target == "lab-vpn" && target.get("gradleRepository").is_none()),
+                "Gradle repository disabled on target"
+            );
+            repo.validate(q.tool, routes.len() == 1 && routes[0].1.network)?;
+        }
+        if let Some(choice) = &q.database {
+            choice.validate()?;
+            ensure!(
+                info["postgresSnapshots"] == true && info.get("admission").is_some(),
+                "update the PC worker for PostgreSQL snapshots"
+            );
+            ensure!(
+                postgres
+                    && !self.local
+                    && routes.is_empty()
+                    && q.lane.is_some()
+                    && q.bindings.is_empty(),
+                "database choice requires isolated PostgreSQL"
+            );
+            if let Some(modes) = self.config["tests"]["targets"][&q.target].get("postgresModes") {
+                ensure!(
+                    modes
+                        .as_array()
+                        .is_some_and(|a| a.contains(&json!(choice.mode))),
+                    "PostgreSQL mode disabled on this target"
+                );
+            }
+        }
         if routes.iter().any(|(_, r)| r.network) {
             ensure!(
                 info["laptopNetwork"] == true,
@@ -310,6 +351,8 @@ impl Coordinator {
         }
         let run = q.run.clone();
         let b = Build {
+            repository: q.repository,
+            database: q.database,
             lane,
             generation,
             run: run.clone(),
@@ -580,6 +623,16 @@ async fn probe(State(c): State<Coordinator>, Json(q): Json<Probe>) -> Api<Value>
         let mut result=json!({"target":q.target, "worker":q.worker,"profile":q.tool,
             "ready":info["ready"],"missing":info["missing"],"slots":info["slots"],
             "checkedRoutes":routes.len(),"connectedToDependencies":false});
+        if routes.iter().any(|(_,r)|r.network) && q.tool==Tool::Gradle{
+            result["gradleRepositorySupported"]=json!(info["gradleRepository"]==true);
+        }
+        if pg {
+            result["postgresSnapshots"]=json!(info["postgresSnapshots"]==true);
+        }
+        if let Some(owner)=q.database_owner {
+            ensure!(pg && routes.is_empty() && id(&owner) && info["postgresSnapshots"]==true,"probe a PostgreSQL target with an updated worker");
+            result["databases"]=c.request(Method::GET,&format!("databases/{owner}")).send().await?.error_for_status()?.json().await?;
+        }
         if let Some(admission)=info.get("admission") {
             let limits:Snapshot=serde_json::from_value(admission.clone())?;
             let requested=Resources::build(pg,routes.len());
@@ -1163,6 +1216,7 @@ mod recovery {
         let server = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
         let c = fixture(home.path(), base, config);
         let target = Probe {
+            database_owner: None,
             target: "test".into(),
             worker: "lab".into(),
             tool: Tool::Node,
@@ -1172,6 +1226,8 @@ mod recovery {
         assert_eq!(result["ready"], false);
         assert_eq!(result["admission"]["fits"], false);
         let plan = RequestPlan {
+            repository: None,
+            database: None,
             lane: None,
             job: None,
             run: nonce(),
@@ -1344,6 +1400,8 @@ mod recovery {
         let run = nonce();
         let scope = nonce();
         let q = RequestPlan {
+            repository: None,
+            database: None,
             lane: None,
             job: None,
             run: run.clone(),

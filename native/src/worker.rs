@@ -42,6 +42,7 @@ struct Pending {
 #[derive(Clone)]
 pub(crate) struct Task {
     pub stop: CancellationToken,
+    private_output: bool,
     pub status: Arc<Mutex<Status>>,
 }
 impl Task {
@@ -49,7 +50,12 @@ impl Task {
         f(&mut self.status.lock().unwrap())
     }
     pub fn status(&self) -> Status {
-        self.status.lock().unwrap().clone()
+        let mut s = self.status.lock().unwrap().clone();
+        if self.private_output {
+            s.output.clear();
+            s.reports.clear();
+        }
+        s
     }
 }
 impl Worker {
@@ -83,6 +89,9 @@ impl Worker {
     async fn sweep(self) {
         loop {
             tokio::time::sleep(Duration::from_secs(30)).await;
+            if let Err(e) = self.journal.expire_databases() {
+                eprintln!("checkpoint cleanup: {e}");
+            }
             let runs: Vec<_> = self.pending.lock().unwrap().keys().cloned().collect();
             for run in runs {
                 if let Ok(s) = self.get(&run)
@@ -152,6 +161,7 @@ impl Worker {
         };
         self.journal.accept(&b.run, &s, b.expires, b.generation)?;
         let task = Task {
+            private_output: b.repository.is_some(),
             stop: CancellationToken::new(),
             status: Arc::new(Mutex::new(s.clone())),
         };
@@ -179,6 +189,7 @@ impl Worker {
         task.update(|s| {
             s.admission.as_mut().unwrap().queue_ms = Some(start.elapsed().as_millis() as u64)
         });
+        let mut database = None;
         let result = if admitted {
             let cas = self.cas(&b.scope);
             let work = self.home.join("work").join(run);
@@ -194,7 +205,13 @@ impl Worker {
                 tokio::task::spawn_blocking(move || artifacts::materialize(&files, &cas, &root))
                     .await??;
                 ensure!(!task.stop.is_cancelled(), "cancelled");
-                runtime::run(&b, &source, &state, &task, self.host).await
+                if b.database.is_some() {
+                    let journal = self.journal.clone();
+                    let build = b.clone();
+                    database =
+                        tokio::task::spawn_blocking(move || journal.database(&build)).await??;
+                }
+                runtime::run(&b, &source, &state, &task, self.host, database.as_mut()).await
             }
             .await;
             if !task.status.lock().unwrap().cleanup_pending
@@ -208,7 +225,7 @@ impl Worker {
             Err(anyhow::anyhow!("cancelled before admission"))
         };
         timer.abort();
-        let mut receipt = task.status();
+        let mut receipt = task.status.lock().unwrap().clone();
         {
             let s = &mut receipt;
             s.elapsed_ms = start.elapsed().as_millis() as u64;
@@ -230,7 +247,15 @@ impl Worker {
         }
         // Mask private URL bindings before writing the immutable report.
         // The build receives neither the worker token nor route capabilities.
-        for value in b.bindings.values().filter(|v| !v.is_empty()) {
+        let mut secrets: Vec<_> = b
+            .bindings
+            .values()
+            .chain(b.repository.iter().flat_map(|r| r.values()))
+            .filter(|v| !v.is_empty())
+            .collect();
+        secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        secrets.dedup();
+        for value in secrets {
             let xml = value
                 .replace('&', "&amp;")
                 .replace('<', "&lt;")
@@ -247,11 +272,17 @@ impl Worker {
         }
         // Keep the reservation until the terminal receipt and its event have
         // committed. Never announce success during an I/O failure.
+        let database = database.map(Arc::new);
         loop {
+            let database = database.clone();
             let journal = self.journal.clone();
             let id = run.clone();
             let status = receipt.clone();
-            match tokio::task::spawn_blocking(move || journal.finish(&id, &status)).await {
+            match tokio::task::spawn_blocking(move || {
+                journal.publish(&id, &status, database.as_deref())
+            })
+            .await
+            {
                 Ok(Ok(())) => break,
                 Ok(Err(e)) => eprintln!("cannot commit result {run}: {e}"),
                 Err(e) => eprintln!("result writer failed for {run}: {e}"),
@@ -274,6 +305,12 @@ impl Worker {
 }
 
 fn validate(b: &Build, host: bool) -> Result<()> {
+    if let Some(repo) = &b.repository {
+        repo.validate(
+            b.tool,
+            !host && b.resolve_dependencies && b.routes.len() == 1 && b.routes[0].network,
+        )?;
+    }
     if let Some(lane) = &b.lane {
         lane.validate()?;
     }
@@ -313,8 +350,20 @@ fn validate(b: &Build, host: bool) -> Result<()> {
             )
         }
     }
+    let prepare = b.database.as_ref().is_some_and(|c| c.prepare_only);
+    if let Some(c) = &b.database {
+        c.validate()?;
+        ensure!(
+            b.postgres && !host && b.lane.is_some() && b.routes.is_empty() && b.bindings.is_empty(),
+            "database choice requires isolated PostgreSQL"
+        );
+        ensure!(
+            !prepare || b.tool == Tool::Node && b.selectors.is_empty(),
+            "unexpected test selection during preparation"
+        );
+    }
     ensure!(
-        b.tool != Tool::Node || !b.selectors.is_empty(),
+        prepare || b.tool != Tool::Node || !b.selectors.is_empty(),
         "Node test files required"
     );
     ensure!(
@@ -486,10 +535,13 @@ async fn cancel(
         .map_err(anyhow::Error::from)??,
     ))
 }
+async fn databases(State(w): State<Worker>, Path(owner): Path<String>) -> Api<serde_json::Value> {
+    Ok(Json(serde_json::json!(w.journal.databases(&owner)?)))
+}
 async fn info(State(w): State<Worker>) -> Json<serde_json::Value> {
     let admission = w.capacity.snapshot();
     Json(serde_json::json!({
-        "protocol":"dt.worker/v1","laptopNetwork":cfg!(all(target_os="linux",target_env="musl")) && !w.host,"generationFence":true,"reportParts":true,"gradleBuildCache":true,
+        "protocol":"dt.worker/v1","gradleRepository":!w.host,"postgresSnapshots":!w.host,"laptopNetwork":cfg!(all(target_os="linux",target_env="musl")) && !w.host,"generationFence":true,"reportParts":true,"gradleBuildCache":true,
         "host":w.host,"slots":admission.total.slots,"admission":admission
     }))
 }
@@ -504,7 +556,7 @@ async fn probe(
     };
     let admission = w.capacity.snapshot();
     Ok(Json(
-        serde_json::json!({"protocol":"dt.worker/v1","laptopNetwork":cfg!(all(target_os="linux",target_env="musl")) && !w.host,"generationFence":true,"reportParts":true,"gradleBuildCache":true,"host":w.host,
+        serde_json::json!({"protocol":"dt.worker/v1","gradleRepository":!w.host,"postgresSnapshots":!w.host,"laptopNetwork":cfg!(all(target_os="linux",target_env="musl")) && !w.host,"generationFence":true,"reportParts":true,"gradleBuildCache":true,"host":w.host,
         "ready":missing.is_empty(),"slots":admission.free.slots,"missing":missing,"admission":admission}),
     ))
 }
@@ -563,6 +615,7 @@ pub async fn serve(host: bool) -> Result<()> {
     tokio::spawn(worker.clone().sweep());
     let app = Router::new()
         .route("/v1/info", get(info))
+        .route("/v1/databases/{owner}", get(databases))
         .route("/v1/probe", post(probe))
         .route("/v1/missing/{scope}", post(missing))
         .route("/v1/blob/{scope}/{sha}", put(upload))
@@ -587,6 +640,8 @@ mod tests {
     use super::*;
     fn build() -> Build {
         Build {
+            repository: None,
+            database: None,
             lane: None,
             generation: 1,
             run: crate::nonce(),

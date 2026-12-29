@@ -171,6 +171,52 @@ async function tool(name,args){
  if(body.result.isError)throw Error(body.result.content[0].text);
  return JSON.parse(body.result.content[0].text);
 }
+async function databaseSmoke(workspace){
+ const base={workspace,target:'lab-pg'};
+ const list=async()=> (await tool('test_targets',{probe:'lab-pg',workspace,profile:'node'})).probe.databases;
+ const file=(path,content)=>({path,expected_revision:null,content});
+ const persistent={mode:'persistent',name:'reference'};
+ const prepare=(postgres,files)=>tool('test_run',{...base,postgres:{...postgres,prepare_only:true},files});
+ const seed="create table sample(id int primary key); insert into sample values (7);";
+ const check=n=>"do $$ begin if (select sum(id) from sample) is distinct from "+n+" then raise exception 'wrong data'; end if; end $$;";
+ const first=await prepare({...persistent,revision:'new',seed_path:'seed.sql'},[file('seed.sql',seed)]);
+ assert.equal(first.outcome,'database-prepared',JSON.stringify(first));
+ const revision=first.execution.host.postgres.savedRevision;
+ assert.match(revision,/^[a-f0-9]{64}$/);
+ assert.equal((await list())[0].revision,revision);
+ const clone={mode:'template',name:'reference',revision};
+ const run=(postgres,files)=>tool('test_run',{...base,tests:['app.test.cjs'],postgres,files});
+ const copy=await run({...clone,seed_path:'copy.sql'},[file('copy.sql',check(7)+' delete from sample;')]);
+ assert.equal(copy.outcome,'passed',JSON.stringify(copy));
+ assert.equal(copy.execution.host.postgres.sourceRevision,revision);
+ assert.equal(copy.execution.host.postgres.savedRevision,null);
+ const fresh=await run({mode:'fresh',seed_path:'empty.sql'},[file('empty.sql',seed)]);
+ assert.equal(fresh.outcome,'passed');
+ const failure=await prepare({...persistent,revision,seed_path:'broken.sql'},[file('broken.sql','truncate sample; select * from missing_table;')]).catch(e=>({error:e.message}));
+ assert.match(JSON.stringify(failure),/import failed/);
+ assert.equal((await list())[0].revision,revision);
+ const updated=await prepare({...persistent,revision,seed_path:'update.sql'},[file('update.sql',check(7)+' insert into sample values (8);')]);
+ assert.equal(updated.outcome,'database-prepared',JSON.stringify(updated));
+ const next=updated.execution.host.postgres.savedRevision;
+ assert.notEqual(next,revision);
+ const stale=await run(clone).catch(e=>({error:e.message}));
+ assert.match(JSON.stringify(stale),/stale PostgreSQL revision/);
+ assert.equal((await run({...clone,revision:next,seed_path:'verify.sql'},[file('verify.sql',check(15))])).outcome,'passed');
+ // Create a real custom-format archive entirely in a separate test container.
+ // The SSH fixture runs on this event loop. Keep it serving keepalives during initdb.
+ const {stdout:dump}=await require('node:util').promisify(require('node:child_process').execFile)('docker',['run','--rm','--network=none','--tmpfs','/tmp','--user','postgres','postgres:16-alpine','sh','-ec',
+  'initdb -D /tmp/pg -A trust >/dev/null; pg_ctl -D /tmp/pg -l /tmp/pg.log -w start >/dev/null; psql -d postgres -c "create table sample(id int); insert into sample values(9)" >/dev/null; pg_dump -Fc postgres'],{encoding:'buffer',timeout:60000});
+ const seeds=fs.readdirSync(home,{recursive:true}).filter(p=>path.basename(p)==='seed.sql'&&!p.startsWith('worker/'));
+ assert.equal(seeds.length,1);
+ fs.writeFileSync(path.join(home,path.dirname(seeds[0]),'base.dump'),dump);
+ const loaded=await prepare({...persistent,name:'restored',seed_path:'base.dump',revision:'new'});
+ assert.equal(loaded.outcome,'database-prepared',JSON.stringify(loaded));
+ assert.equal((await run({mode:'template',name:'restored',seed_path:'archive.sql'},[file('archive.sql',check(9))])).outcome,'passed');
+ const other=(await tool('workspace_create',{name:'isolatedpg'})).id;
+ assert.deepEqual((await tool('test_targets',{probe:'lab-pg',workspace:other,profile:'node'})).probe.databases,[]);
+ assert.equal((await list()).length,2);
+ console.log('PostgreSQL SQL and custom dump preparation, fresh, persistent, clone isolation, rollback, stale revision and ownership passed');
+}
 async function main(){
  server.listen(0,'127.0.0.1');await once(server,'listening');
  const port=server.address().port;
@@ -207,7 +253,7 @@ async function main(){
  config.tests.timeoutMs=120000;
  const verifyHttps=useHttps?await privateFixture(config):null;
  const network=process.env.DT_TEST_NATIVE_NETWORK==='1'?require('./network-smoke.cjs'):null;
- if(network)network.configure(config);
+ if(network)network.configure(config,home);
  fs.writeFileSync(path.join(home,'config.json'),JSON.stringify(config));
  model=await require('./model-smoke.cjs').provider(home);
  for(const name of ['dt-worker','dt']){
@@ -251,6 +297,7 @@ async function main(){
     const s=require('node:net').connect(5432,'postgres');await require('node:events').once(s,'connect');s.end()})`}]});
   assert.equal(data.outcome,'passed',JSON.stringify(data));
   assert.deepEqual(data.execution.host.admission.requested,probe.admission.requested);
+  if(process.env.DT_TEST_NATIVE_DATABASES==="1")await databaseSmoke(workspace);
   const wave=await Promise.all(['one','two'].map(async name=>{
    const {id}=await tool('workspace_create',{name});
    return tool('test_run',{workspace:id,target:'lab-offline',files:[{path:'wait.test.cjs',expected_revision:null,
@@ -274,6 +321,22 @@ async function main(){
     {path:'settings.gradle',expected_revision:null,content:"rootProject.name='dt-pg'"},
     {path:'build.gradle',expected_revision:null,content:`plugins { id 'java' }
      dependencies { testImplementation files("junit.jar", "hamcrest.jar") }
+     if (findProperty('nexusUrl')) {
+       assert !findProperty('otherPassword')
+       repositories {
+         maven {
+           url = uri(project.nexusUrl)
+           allowInsecureProtocol = true
+           credentials { username=System.getenv('NEXUS_USER'); password=project.nexusPassword }
+           metadataSources { artifact() }
+         }
+       }
+       configurations { fixture }
+       dependencies { fixture 'lab:demo:1' }
+       assert configurations.fixture.singleFile.length() == file('junit.jar').length()
+       println "Checking worker masking: " + project.nexusPassword
+       test { systemProperty 'fixtureResolved','yes' }
+     }
      test { useJUnit() }`},
     {path:'src/test/java/smoke/DependencyTest.java',expected_revision:null,content:`package smoke;
      public class DependencyTest {

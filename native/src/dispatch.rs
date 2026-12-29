@@ -143,6 +143,8 @@ impl Dispatches {
         // Additive extension to the v4 journal. No work is replayed here.
         tx.execute_batch("CREATE TABLE IF NOT EXISTS admissions(
             run TEXT PRIMARY KEY REFERENCES dispatch(run), stats TEXT NOT NULL) STRICT;
+            CREATE TABLE IF NOT EXISTS database_receipts(
+            run TEXT PRIMARY KEY REFERENCES dispatch(run),stats TEXT NOT NULL) STRICT;
             CREATE TABLE IF NOT EXISTS route_usage(
             run TEXT NOT NULL REFERENCES dispatch(run), route TEXT NOT NULL, stats TEXT NOT NULL,
             closed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(run,route)) STRICT;
@@ -272,6 +274,15 @@ impl Dispatches {
         } else {
             old == "legacy"
         };
+        if forward
+            && s.terminal()
+            && let Some(pg) = &s.postgres
+        {
+            tx.execute(
+                "INSERT OR IGNORE INTO database_receipts(run,stats) VALUES(?,?)",
+                params![run, serde_json::to_string(pg)?],
+            )?;
+        }
         if forward && let Some(admission) = &s.admission {
             tx.execute("INSERT INTO admissions(run,stats) VALUES(?,?) ON CONFLICT(run) DO UPDATE SET stats=excluded.stats
             WHERE json_extract(admissions.stats,'$.queueMs') IS NULL AND json_extract(excluded.stats,'$.queueMs') IS NOT NULL",params![run,serde_json::to_string(admission)?])?;

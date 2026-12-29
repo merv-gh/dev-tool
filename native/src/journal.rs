@@ -101,6 +101,7 @@ impl Journal {
             tx.execute_batch("PRAGMA user_version=3;")?;
             tx.commit()?;
         }
+        crate::database::schema(&db)?;
         Ok(Self(Arc::new(Mutex::new(db))))
     }
 
@@ -146,7 +147,24 @@ impl Journal {
         Ok(())
     }
 
+    pub fn database(&self, b: &crate::Build) -> Result<Option<crate::database::Session>> {
+        crate::database::Session::open(&self.0.lock().unwrap(), b)
+    }
+    pub fn databases(&self, owner: &str) -> Result<Vec<serde_json::Value>> {
+        crate::database::list(&self.0.lock().unwrap(), owner)
+    }
+    pub fn expire_databases(&self) -> Result<()> {
+        crate::database::purge(&self.0.lock().unwrap())
+    }
     pub fn finish(&self, run: &str, s: &Status) -> Result<()> {
+        self.publish(run, s, None)
+    }
+    pub fn publish(
+        &self,
+        run: &str,
+        s: &Status,
+        database: Option<&crate::database::Session>,
+    ) -> Result<()> {
         ensure!(s.terminal(), "expected a terminal receipt");
         // The metadata and every part commit in the same transaction. A
         // cleanup retry reuses the already committed immutable bundle.
@@ -161,8 +179,7 @@ impl Journal {
             receipt.artifact = Some(meta);
             Some(data)
         };
-        let s = &receipt;
-        let body = serde_json::to_vec(s)?;
+
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         let (state, cancelled): (String, bool) = tx.query_row(
@@ -170,6 +187,26 @@ impl Journal {
             params![run, s.manifest, s.scope],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+        if let Some(session) = database {
+            let mut metadata = session.receipt.clone();
+            if !cancelled && s.state == "finished" && s.code == Some(0) && !s.cleanup_pending {
+                if let Err(error) = session.commit(&tx) {
+                    if error.is::<rusqlite::Error>() {
+                        return Err(error);
+                    }
+                    receipt.state = "failed".into();
+                    receipt.message = error.to_string();
+                    metadata.saved_revision = None;
+                    metadata.expires_at = None;
+                }
+            } else {
+                metadata.saved_revision = None;
+                metadata.expires_at = None;
+            }
+            receipt.postgres = Some(metadata);
+        }
+        let s = &receipt;
+        let body = serde_json::to_vec(s)?;
         // A cancellation which commits before publication wins the race.
         let (body, next) = if cancelled && matches!(s.state.as_str(), "finished" | "failed") {
             let mut cancelled = s.clone();

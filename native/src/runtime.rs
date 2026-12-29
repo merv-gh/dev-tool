@@ -262,7 +262,8 @@ async fn dependencies(
     label: &str,
     task: &Task,
     stop: &CancellationToken,
-) -> Result<()> {
+) -> Result<Option<String>> {
+    let mut pg_id = None;
     docker(&["network", "create", "--internal", "--label", label, net]).await?;
     if b.postgres {
         task.update(|s| s.message = "starting disposable PostgreSQL".into());
@@ -303,6 +304,7 @@ async fn dependencies(
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         ensure!(ready, "PostgreSQL readiness timeout");
+        pg_id = Some(pg);
     }
     for (i, r) in b.routes.iter().enumerate() {
         ensure!(!task.stop.is_cancelled(), "cancelled");
@@ -353,7 +355,7 @@ async fn dependencies(
         ])
         .await?;
     }
-    Ok(())
+    Ok(pg_id)
 }
 
 // Gradle fingerprints task inputs and classpaths itself. Also isolate its
@@ -508,8 +510,11 @@ async fn execute(
     task: &Task,
     host: bool,
     stop: &CancellationToken,
+    mut database: Option<&mut crate::database::Session>,
 ) -> Result<()> {
-    let mut args = profile(b, root)?;
+    let prepare = b.database.as_ref().is_some_and(|c| c.prepare_only);
+    let mut args = if prepare { vec![] } else { profile(b, root)? };
+    let mut pg_id = None;
     let cache = home.join("cache").join(&b.scope);
     fs::create_dir_all(&cache)?;
     let mut image = tool_image(&b.tool);
@@ -569,7 +574,23 @@ async fn execute(
             }
         } else if private {
             let net = format!("dt-{}", b.run);
-            dependencies(b, root, &net, &label, task, stop).await?;
+            pg_id = dependencies(b, root, &net, &label, task, stop).await?;
+            if let Some(session) = database.as_deref_mut() {
+                let pg = pg_id.as_ref().unwrap();
+                task.update(|s| s.message = "preparing PostgreSQL database".into());
+                tokio::select! {
+                    _=task.stop.cancelled()=>bail!("cancelled"),
+                    result=session.restore(pg,b,root)=>result?,
+                }
+                if prepare {
+                    checkpoint(session, pg, b, task).await?;
+                    task.update(|s| {
+                        s.code = Some(0);
+                        s.message = "database prepared without running tests".into()
+                    });
+                    return Ok(());
+                }
+            }
             net
         } else {
             "none".into()
@@ -599,7 +620,11 @@ async fn execute(
             "-e",
             "HOME=/cache",
             "-e",
-            "GRADLE_USER_HOME=/cache/gradle",
+            if b.repository.is_some() {
+                "GRADLE_USER_HOME=/run/dt-gradle"
+            } else {
+                "GRADLE_USER_HOME=/cache/gradle"
+            },
             "-e",
             "CI=true",
         ]);
@@ -626,7 +651,19 @@ async fn execute(
                 "GRADLE_RO_DEP_CACHE=/seed",
             ]);
         }
-        c.arg(image);
+        if b.repository.is_some() {
+            c.args([
+                "-i",
+                "--tmpfs",
+                "/run/dt-gradle:rw,nosuid,nodev,size=128m,mode=1777",
+                "--entrypoint",
+                "/bin/sh",
+            ]);
+            c.arg(image)
+                .args(["-c", crate::repository::BOOT, "dt-gradle"]);
+        } else {
+            c.arg(image);
+        }
         task.update(|s| s.root = "/src".into());
         c
     };
@@ -639,8 +676,21 @@ async fn execute(
         .kill_on_drop(true)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .stdin(Stdio::null())
+        .stdin(if b.repository.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .spawn()?;
+    if let Some(r) = &b.repository {
+        use tokio::io::AsyncWriteExt;
+        let mut stdin = child.stdin.take().unwrap();
+        let data = r.input();
+        tokio::select! {
+            _=task.stop.cancelled()=>bail!("cancelled"),
+            sent=stdin.write_all(&data)=>sent?,
+        }
+    }
     let a = tokio::spawn(output(child.stdout.take().unwrap(), task.clone()));
     let d = tokio::spawn(output(child.stderr.take().unwrap(), task.clone()));
     let code = tokio::select! {
@@ -663,6 +713,12 @@ async fn execute(
         task.update(|s| s.gradle_compile_hits = Some(hits));
     }
     let reports = artifacts::reports(root, b.tool == Tool::Node)?;
+    if code == 0
+        && let Some(session) = database
+        && session.receipt.mode == crate::database::Mode::Persistent
+    {
+        checkpoint(session, pg_id.as_ref().unwrap(), b, task).await?;
+    }
     task.update(|s| {
         s.code = Some(code);
         s.reports = reports;
@@ -670,9 +726,28 @@ async fn execute(
     });
     Ok(())
 }
-pub async fn run(b: &Build, root: &Path, home: &Path, task: &Task, host: bool) -> Result<()> {
+async fn checkpoint(
+    session: &mut crate::database::Session,
+    pg: &str,
+    b: &Build,
+    task: &Task,
+) -> Result<()> {
+    task.update(|s| s.message = "saving PostgreSQL checkpoint".into());
+    tokio::select! {
+        _=task.stop.cancelled()=>bail!("cancelled"),
+        result=session.capture(pg,&b.run)=>result,
+    }
+}
+pub async fn run(
+    b: &Build,
+    root: &Path,
+    home: &Path,
+    task: &Task,
+    host: bool,
+    database: Option<&mut crate::database::Session>,
+) -> Result<()> {
     let stop = CancellationToken::new();
-    let result = execute(b, root, home, task, host, &stop).await;
+    let result = execute(b, root, home, task, host, &stop, database).await;
     stop.cancel();
     if !host && let Err(e) = cleanup(&b.run).await {
         task.update(|s| s.cleanup_pending = true);

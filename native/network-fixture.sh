@@ -20,6 +20,15 @@ sudo ip -n dt-test link set app up
 sudo ip -n dt-test link set lo up
 printf '192.0.2.66 dt-app.test # dt-network-test\n192.0.2.67 dt-mirror.test # dt-network-test\n192.0.2.68 dt-unrelated.test # dt-network-test\n' | sudo tee -a /etc/hosts >/dev/null
 sudo ip netns exec dt-test sudo -u "$(id -un)" "$(command -v node)" -e '
+  if (process.argv[1]) {
+    const jar=require("node:fs").readFileSync(process.argv[1]);
+    require("node:http").createServer((req,res)=>{
+      if(req.socket.remoteAddress!=="192.0.2.65" || req.url!=="/lab/demo/1/demo-1.jar")return res.writeHead(404).end();
+      if(req.headers.authorization!=="Basic "+Buffer.from("fixture-reader:fixture-only-secret").toString("base64"))
+        return res.writeHead(401,{"WWW-Authenticate":"Basic realm=fixture"}).end();
+      res.writeHead(200,{"content-length":jar.length}).end(jar);
+    }).listen(15443,"0.0.0.0");
+  }
   for (const p of [15441,15442]) {
     require("node:net").createServer(s=>{
       s.on("error",()=>{});
@@ -28,6 +37,6 @@ sudo ip netns exec dt-test sudo -u "$(id -un)" "$(command -v node)" -e '
         else s.destroy();
       });
     }).listen(p,"0.0.0.0");
-  }' &
+  }' "${DT_JUNIT_JAR:-}" &
 fixture=$!
 node native/ssh-smoke.cjs

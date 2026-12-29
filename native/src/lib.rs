@@ -4,6 +4,7 @@ pub mod artifacts;
 pub mod broker;
 mod catalog;
 pub mod coordinator;
+pub mod database;
 mod dispatch;
 pub mod evidence;
 #[cfg(target_os = "linux")]
@@ -12,6 +13,7 @@ mod jobs;
 mod journal;
 pub mod pairing;
 mod reports;
+pub mod repository;
 mod runtime;
 pub mod worker;
 
@@ -132,6 +134,10 @@ pub struct Grant {
 #[serde(deny_unknown_fields)]
 pub struct Build {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<repository::Repository>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<database::Choice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lane: Option<admission::Lane>,
     pub generation: u64,
     pub run: String,
@@ -161,6 +167,8 @@ pub struct Transition {
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Status {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub postgres: Option<database::Receipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admission: Option<admission::Admission>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

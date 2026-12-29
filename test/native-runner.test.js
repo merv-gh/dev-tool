@@ -9,6 +9,8 @@ process.env.DT_UI_TOKEN = 'fixture-ui-credential-123456789';
 delete process.env.DT_NATIVE_URL;
 delete process.env.DT_NATIVE_TOKEN;
 const config = require('../native/config.example.json');
+config.tests.targets.strictPg = {...config.tests.targets['lab-pg'],postgresModes:['fresh']};
+config.tests.targets.invalidPg = {...config.tests.targets['lab-pg'],postgresModes:['raw']};
 const live = config.tests.targets['lab-orders'];
 live.reviewed = live.allowLive = true;
 live.deployment.revision = 'abc';
@@ -48,4 +50,22 @@ test('native targets never silently use the legacy runner or local computer',()=
     finally{delete process.env.DT_NATIVE_URL}
   });
   as('other',()=>assert.throws(()=>T.resolve('lab-orders',{inspection:true}),/principal/));
+});
+
+test('PostgreSQL choices are explicit, bounded and restricted to reviewed container targets',()=>{
+  const postgres={mode:'persistent',name:'reference',revision:'new',prepare_only:true,seed_path:'fixtures/data.sql'};
+  const select=(choice,target='lab-pg')=>T.resolve(target,{inspection:true,postgres:choice}).metadata;
+  as('lab-ui',()=>{
+    assert.equal(select(postgres).postgres.default,'fresh');
+    assert.deepEqual(select({mode:'fresh'},'strictPg').postgres.modes,['fresh']);
+    assert.throws(()=>select(postgres,'strictPg'),/allowed postgres mode/);
+    assert.throws(()=>select(undefined,'invalidPg'),/postgresModes/);
+    for(const id of ['local','lab-offline','lab-orders']) assert.throws(()=>select(postgres,id),/Docker PostgreSQL/);
+    for(const bad of [{seed_path:'../escape.sql'},{seed_path:'C:\\private.sql'},{name:'../db'},
+      {revision:'stale'},{mode:'fresh'},{mode:'template'},{ttl_ms:1000},{command:'docker'}])
+      assert.throws(()=>select({...postgres,...bad}));
+    assert.throws(()=>T.resolve('lab-pg',{inspection:true,postgres,fixtureRuntime:'fixture'}),/laptop database/);
+    assert.notEqual(T.jobKey({workspace:'example',postgres}),T.jobKey({workspace:'example',postgres:{mode:'fresh'}}));
+  });
+  as('other',()=>assert.throws(()=>select(postgres),/principal/));
 });
