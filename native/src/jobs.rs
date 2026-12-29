@@ -101,12 +101,14 @@ pub(crate) struct Job {
     files: u64,
     uploaded: u64,
     events: Vec<Value>,
+    route_usage: Vec<Value>,
 }
 const SELECT: &str = "SELECT d.run,d.scope,j.profile,j.workspace,d.target,d.worker,d.manifest,j.target_revision,
-         d.state,d.active,d.cancel,d.pending,r.ready,d.created,d.updated,d.generation,d.ack,d.files,d.uploaded,j.job,j.context
+         d.state,d.active,d.cancel,d.pending,r.ready,d.created,d.updated,d.generation,d.ack,d.files,d.uploaded,j.job,j.context,
+         (SELECT json_group_array(json(stats)) FROM route_usage u WHERE u.run=d.run)
          FROM native_jobs j JOIN dispatch d ON d.run=j.run LEFT JOIN receipts r ON r.run=d.run";
 
-fn decode<T: serde::de::DeserializeOwned>(
+pub(crate) fn decode<T: serde::de::DeserializeOwned>(
     r: &rusqlite::Row<'_>,
     column: usize,
 ) -> rusqlite::Result<T> {
@@ -139,6 +141,7 @@ fn read(r: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
         uploaded: r.get(18)?,
         job: r.get(19)?,
         context: decode(r, 20)?,
+        route_usage: decode(r, 21)?,
         events: vec![],
     })
 }
@@ -251,6 +254,9 @@ impl Job {
                 "acknowledged":self.acknowledged,"cleanupPending":self.cleanup,
                 "cancelPending":self.active && self.cancel,
                 "reportState":self.report.map(|r|if r{"ready"}else{"receiving"})}});
+        if !self.route_usage.is_empty() {
+            v["remote"]["routeUsage"] = json!(self.route_usage);
+        }
         if !pending {
             v["endedMs"] = json!((self.updated * 1000).max(started));
         }
@@ -273,6 +279,9 @@ impl Job {
             "cancelPending":self.active && self.cancel,"reportState":self.report.map(|r|if r{"ready"}else{"receiving"}),
             "events":self.events
         }});
+        if !self.route_usage.is_empty() {
+            v["remote"]["routeUsage"] = json!(self.route_usage);
+        }
         if state == "done" {
             if let Some(mut result) = summary {
                 result["workspace"] = json!(self.workspace);

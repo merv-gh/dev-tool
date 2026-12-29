@@ -4,6 +4,11 @@ set -eu
 cd "$(dirname "$0")"
 export PATH="$HOME/.cargo/bin:$PATH"
 mode=${1:-up}
+if [ "$mode" = model-provider ]; then
+  sh native/model-provider.sh
+  export DT_WORKER_HOME="$PWD/.dt-worker" DT_WORKER_USER="$(id -u):$(id -g)"
+  exec docker compose --env-file .env.webui -f native/compose.pc.yml up -d --no-deps webui
+fi
 if [ -x ./dt ] && [ -x ./dt-worker ]; then
   bin=.
 else

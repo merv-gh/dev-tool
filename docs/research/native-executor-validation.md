@@ -114,3 +114,23 @@ PostgreSQL 16 and a socat relay. The inputs were synthetic.
   remain unverified. Only the WebUI backend client was exercised. Interactive
   browser chat, real model responses and corporate VPN behavior need their
   own tests.
+
+## Paired model provider and VPN disconnect checks
+
+Follow-up on the preview based on `d08fd99` with 39 passing Rust tests and
+six passing pairing and Windows build tests. The Node suite passed 1,685
+tests with 80 skipped. Each of the three archives contained 322 files,
+verified against the source tree and release binaries.
+
+* The running WebUI container discovered a synthetic model and streamed a
+  reply over a separate SSH connection. The test kept the existing laptop
+  forwards in place. The PC change recreated only WebUI and retained the
+  existing Ollama connection. The SSH fixture also checked ordinary chat
+  responses, bounded credential permissions and header isolation.
+* On a disposable Linux VM, an HTTPS fixture verified the TLS hostname and
+  source address on a dedicated dummy interface. A mismatched address was
+  rejected. The test checked route usage and confirmed that taking the
+  interface down closed an open HTTPS stream. The same run exercised
+  PostgreSQL and cancellation after coordinator recovery.
+* These tests used no private model service or corporate network. Model
+  discovery on the actual VPN and Windows adapter behavior remain unverified.

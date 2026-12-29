@@ -53,3 +53,33 @@ test('reject ambiguous sources, unsafe paths and failed pairing before publishin
   assert.throws(()=>connect(dest,home,'person@pc',()=>pair().replaceAll('b','a')),/overlapping/);
   assert(!fs.existsSync(dest));
 });
+test('model pairing preserves provider secrets and restrictions across repeated setup',t=>{
+  const {setup}=require('./model-setup.cjs');
+  const {home,dest,put,config}=fixture(t);
+  const local='LLM_BASE_URL=https://example.invalid/internal/v1\nLLM_API_KEY=local-only\n';
+  config({dev:{}});
+  put('envs/dev.env',local);
+  connect(dest,home,'person@pc',pair);
+  const env=path.join(dest,'.env'),file=path.join(dest,'config.json');
+  fs.appendFileSync(env,'EXTRA=unchanged  ');
+  const before=fs.readFileSync(env,'utf8'),original=fs.readFileSync(file,'utf8');
+  const token=()=> 'c'.repeat(64);
+  assert.throws(()=>setup(dest,'absent',token),/Unknown provider/);
+  assert.throws(()=>setup(dest,'dev',()=> 'a'.repeat(64)),/overlapping/);
+  assert.throws(()=>setup(dest,'dev',()=> 'short'),/Invalid/);
+  assert.equal(fs.readFileSync(file,'utf8'),original);
+  assert.equal(fs.readFileSync(env,'utf8'),before);
+  setup(dest,'dev',token);
+  const cfg=JSON.parse(fs.readFileSync(file));
+  assert.deepEqual(cfg.llm.pairedProvider,{useLaptopModels:true,environment:'dev'});
+  assert.deepEqual(cfg.server.accessTokens.filter(t=>t.id==='lab-model'),[
+    {id:'lab-model',role:'user',token:'${DT_MODEL_TOKEN}',modelOnly:true,tools:[],envs:[]}
+  ]);
+  cfg.llm.pairedProvider.models=['specific-id'];
+  fs.writeFileSync(file,JSON.stringify(cfg));
+  setup(dest,'dev',token);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)),cfg);
+  assert.equal(fs.readFileSync(env,'utf8'),before+'\nDT_MODEL_TOKEN='+token()+'\n');
+  assert.equal(fs.readFileSync(path.join(dest,cfg.envs.dev.envFile),'utf8').trim(),local.trim());
+  assert.equal(fs.readFileSync(path.join(home,'envs/dev.env'),'utf8'),local);
+});

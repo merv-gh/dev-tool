@@ -108,6 +108,52 @@ Use separate homes, free ports and separate caches when retaining an older
 Compose installation. The existing laptop should not run another tunnel to
 the same worker while this one is active.
 
+## OpenAI-compatible provider on the laptop VPN
+
+The PC's `host.docker.internal` reaches the PC. To use a model service that
+only the laptop can reach, leave its API base and key on the laptop. For a
+paired installation, place `LLM_BASE_URL=https://inference.internal.example/v1`
+and, if required, `LLM_API_KEY` in the paired home's `.env` or `.env.personal`.
+The helper imports these files once. Windows environment variables also work
+when the files have no matching entry. Use the complete API base including any
+deployment prefix. Omit the final `/models` or `/chat/completions`.
+
+1. On a PC with the WebUI stack running, run `./executor model-provider`
+   once from the installation directory. This uses OpenSSL to create a
+   separate pairing token and recreates only WebUI when the configuration
+   changes. It preserves Ollama and refuses to replace an existing OpenAI
+   connection. The managed WebUI reads provider settings from the environment
+   at startup. [Admin changes last until the next restart](https://docs.openwebui.com/reference/env-configuration/#enable_persistent_config).
+2. With the VPN connected, stop the old laptop executor and run
+   `.\executor.ps1 connect -Builder pc -UseLaptopModels`. If the variables
+   live in a per-environment file, append `-ModelEnv dev` with its configured
+   name. This selects only that file's provider URL and key. For macOS with
+   an SSH config containing the paired `dt-lab` alias, run
+   `node native/model-setup.cjs "$DT_HOME"` with an optional environment
+   name, then `./executor up`. The setup reads the model pairing token via
+   SSH from `~/dt-executor/.env.webui`. A forwarding-only SSH account needs
+   the operator to provision this token separately.
+3. Refresh [WebUI](http://127.0.0.1:3000). The server-side OpenAI connection
+   uses `http://dt-gateway:8443/model/v1`. No direct browser connection or
+   upstream key in WebUI is required. Later launches can omit the model flags.
+
+The executor exposes only model discovery and chat completions for this
+credential. It discovers model IDs from the laptop's `GET /models` and caches
+them for 60 seconds. A configured `llm.pairedProvider.models` array can
+restrict the list to explicit IDs without discovery. Only authorized models
+can receive `POST /chat/completions`, including streaming replies. The
+laptop sends the provider key, with no WebUI authorization, cookies or
+identity headers. This connection is shared by the WebUI installation.
+Grant it only to an approved PC and users. Prompts and outputs pass through
+both hosts. The provider follows the laptop's own DNS and routing policy.
+It is independent of the per-test network grants below.
+
+For discovery errors, check the VPN, the API base, the provider key and the
+certificate chain on the laptop. With this option the Windows launcher uses
+Node's system CA support unless `NODE_USE_SYSTEM_CA` is set explicitly.
+Keep TLS verification enabled. A provider with an internal CA may need an
+approved PEM bundle in `NODE_EXTRA_CA_CERTS` before startup.
+
 ## Catalog reads
 
 The native launcher handles `find`, `catalog_search` and `catalog_usage` on
@@ -432,10 +478,13 @@ a shared endpoint. Do not grant access to endpoints relying solely on source IP.
 
 1. In `execution.routes.orders-read` set the actual HTTPS hostname, port,
    exact approved IPv4 addresses with `/32`, and the active laptop VPN
-   interface name. All DNS answers must be allowed. Mixed IPv4/IPv6 responses
+   interface name. Windows also accepts an adapter GUID. If that interface
+   has multiple usable IPv4 addresses, set `vpnSource` to the intended one.
+   The broker checks the operating system interface index, pins the socket
+   and binds that source before connecting. All DNS answers must be allowed. Mixed IPv4/IPv6 responses
    are rejected. Match the worker, dependency ID and environment in the target.
-   Verify the laptop routing and the worker firewall independently. Binding
-   the source address checks an interface and does not attest VPN policy.
+   Verify the laptop routing and the worker firewall independently. The
+   operator is responsible for selecting the approved VPN interface.
 2. Set the deployment revision, application URL, principal and environment.
    Use an approved image with the required CA. The original host and TLS
    hostname reach the test JVM unchanged. Only reviewed `*_URL` settings without
@@ -448,7 +497,14 @@ a shared endpoint. Do not grant access to endpoints relying solely on source IP.
    Grants expire after at most one hour, are limited to eight concurrent
    connections per route and 64 MiB per direction per connection, and close on
    cancellation, detected VPN interface loss or changes to the laptop's
-   `config.json` or `.env`. Restart after changing either file.
+   `config.json` or `.env`. The broker rechecks the interface every second
+   and pinned DNS during active streams every ten seconds. A failed check
+   closes the grant. Restart after changing either file. Inspect
+   `remote.routeUsage` in `job_get` or `routeUsage` in remote history for
+   connection and byte totals, grant duration, closure reason and the first
+   denial. Totals appear after the last socket closes. A crash may leave an
+   interrupted entry with unknown totals. No payloads or addresses are stored
+   in this summary.
 4. Confirm failure with a missing interface and a disallowed hostname, then
    verify an authorized synthetic service before using real data. Inspect
    worker network rules for access to host services, metadata and DNS. Keep

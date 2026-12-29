@@ -1,8 +1,12 @@
 param([ValidateSet("up","connect","init","token","smoke","bench","build")][string]$Mode = "up", [string]$SshAlias,
       [string]$SourceHome, [string]$Pc, [string]$PairedHome = "$env:LOCALAPPDATA\dev-tool\paired",
-      [ValidateSet("auto","cargo","docker","pc")][string]$Builder = "auto")
+      [ValidateSet("auto","cargo","docker","pc")][string]$Builder = "auto",
+      [switch]$UseLaptopModels, [string]$ModelEnv)
 $ErrorActionPreference = 'Stop'
 $PairedHome = [System.IO.Path]::GetFullPath($PairedHome)
+if (($UseLaptopModels -or $ModelEnv) -and $Mode -ne "connect") {
+    throw "Use connect -UseLaptopModels with an optional -ModelEnv."
+}
 if ($Mode -eq "connect") {
     if ($SourceHome) { $SourceHome = (Resolve-Path -LiteralPath $SourceHome).Path }
     if ($SourceHome -and -not $Pc) { throw "Use -SourceHome and -Pc user@host together for first setup." }
@@ -40,6 +44,10 @@ try {
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
         if (-not (Test-Path -LiteralPath $sshConfig -PathType Leaf)) { throw "First use requires -SourceHome and -Pc user@host." }
+        if ($UseLaptopModels -or $ModelEnv) {
+            & node native/model-setup.cjs $PairedHome $ModelEnv
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
         $oldHome, $oldConfig = $env:DT_HOME, $env:DT_SSH_CONFIG
         try {
             $env:DT_HOME = $PairedHome

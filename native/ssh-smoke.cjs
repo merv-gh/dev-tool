@@ -11,7 +11,7 @@ const key=generateKeyPairSync('rsa',{modulusLength:2048}).privateKey.export({for
 const host=utils.parseKey(key).getPublicSSH().toString('base64');
 let token;
 const children=[],forwards=[],sessions=new Set();
-let privateService;
+let privateService,model;
 const useHttps=process.env.DT_TEST_NATIVE_HTTPS==='1';
 const synthetic='dt-private.test',address='192.0.2.18';
 async function privateFixture(config){
@@ -20,8 +20,12 @@ async function privateFixture(config){
   '-subj','/CN='+synthetic,'-addext','subjectAltName=DNS:'+synthetic,
   '-keyout',key,'-out',cert],{stdio:'ignore'});
  const ca=fs.readFileSync(cert,'utf8');
- let requests=0;
+ let requests=0,held;
+ const clientReady=new Promise(resolve=>{held=resolve});
  privateService=require('node:https').createServer({key:fs.readFileSync(key),cert:ca},(req,res)=>{
+  if(req.socket.remoteAddress===address&&req.socket.servername===synthetic&&req.url==='/hold'){
+   res.write('open');held();return;
+  }
   if(req.socket.remoteAddress!==address||req.socket.servername!==synthetic||req.url!='/probe'){
    res.writeHead(403).end();return;
   }
@@ -52,10 +56,25 @@ async function privateFixture(config){
    })`}]});
   assert.equal(data.outcome,'passed',JSON.stringify(data));
   assert.equal(requests,1);
+  const usage=async job=>{
+   for(let i=0;i<30;i++){
+    const audit=(await tool('job_get',{job})).remote.routeUsage[0];
+    if(audit.state!=='pending')return audit;
+    await delay(100);
+   }
+   throw Error('Route accounting was never closed');
+  };
+  const entry=await usage(data.job);
+  assert.equal(entry.route,'approved');
+  assert.equal(entry.connections,1);
+  assert(entry.bytesSent>0&&entry.bytesReceived>0);
+  assert(!JSON.stringify(entry).includes(address));
   const failure=await tool('test_run',{workspace,target:'denied'}).catch(e=>({error:e.message}));
   assert.match(failure.error,/address outside route/);
   assert.equal(requests,1);
-  console.log('Verified TLS hostname, VPN source address and wrong address denial');
+  const denied=(await tool('test_run',{workspace,target:'denied',remote_history:true})).runs[0];
+  assert.equal(denied.routeUsage[0].firstDenial,'dns_or_address');
+  console.log('Verified TLS hostname, VPN interface binding, route audit and wrong address denial');
   if(gradleWorkspace){
    // Only the public certificate enters the build. Use normal hostname
    // verification and trust only the generated certificate for this client.
@@ -88,6 +107,31 @@ async function privateFixture(config){
    assert.equal(gradle.counts.passed,1);
    assert.equal(requests,2);
    console.log('Docker Gradle and JUnit private HTTPS request passed');
+  }
+  if(process.env.DT_TEST_NATIVE_FLAP==='1'){
+   // Only the explicit, disposable CI dummy device is eligible.
+   const [nic]=JSON.parse(execFileSync('ip',['-j','-d','address','show','dev','dt-fixture']));
+   assert.equal(nic.linkinfo.info_kind,'dummy');
+   assert(nic.addr_info.some(a=>a.local===address&&a.prefixlen===32));
+   const link=state=>execFileSync('sudo',['-n','ip','link','set','dev','dt-fixture',state]);
+   const test=tool('test_run',{workspace,target:'approved',tests:['hold.test.cjs'],files:[{
+    path:'hold.test.cjs',expected_revision:null,content:`
+    require('node:test')('held stream loses VPN',async()=>new Promise((resolve,reject)=>{
+     require('node:https').get(process.env.SERVICE_URL+'/hold',{ca:${JSON.stringify(ca)},timeout:8000},res=>{
+      res.resume();res.on('aborted',resolve).on('end',()=>reject(Error('response unexpectedly completed')));
+     }).on('error',reject).on('timeout',function(){this.destroy(Error('timeout'))});
+    }))`
+   }]});
+   await Promise.race([clientReady,test.then(()=>{throw Error('Missing open socket')})]);
+   try{
+    link('down');
+    const interrupted=await test;
+    const closed=await usage(interrupted.job);
+    assert.equal(closed.state,'interface_changed');
+    assert.equal(closed.connections,1);
+    assert.equal(interrupted.outcome,'passed');
+    console.log('Active HTTPS stream closed on interface loss');
+   }finally{link('up')}
   }
  };
 }
@@ -160,6 +204,7 @@ async function main(){
  config.tests.timeoutMs=120000;
  const verifyHttps=useHttps?await privateFixture(config):null;
  fs.writeFileSync(path.join(home,'config.json'),JSON.stringify(config));
+ model=await require('./model-smoke.cjs').provider(home);
  for(const name of ['dt-worker','dt']){
   if(name==='dt' && process.env.DT_TEST_NATIVE_DOCKER==='1'){
    // Reuse the isolated worker, SSH server and image set from this fixture.
@@ -178,6 +223,7 @@ async function main(){
   try{const t=await tool('test_targets',{});assert(t.targets.some(t=>t.id==='lab-pg'&&t.available));break}
   catch(e){if(i===79)throw e;await delay(200)}
  }
+ await model.check('http://127.0.0.1:14000',token);
  const info='http://127.0.0.1:14100/v1/info';
  assert.equal((await fetch(info)).status,401);
  const r=await fetch(info,{headers:{authorization:'Bearer '+workerKey}});
@@ -240,6 +286,7 @@ main().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{
  for(const l of forwards)l.close();
  server.close();
  privateService?.close();
+ model?.close();
  await delay(500);
  fs.rmSync(home,{recursive:true,force:true});
 });

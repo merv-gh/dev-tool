@@ -6,6 +6,9 @@ on:
       - 'native/**'
       - 'executor*'
       - 'lib/native-runner.js'
+      - 'lib/access.js'
+      - 'lib/config.js'
+      - 'lib/model-gateway.js'
       - 'lib/tools-runtime.js'
       - 'lib/runtime-admin.js'
       - 'lib/tools-global-context.js'
@@ -118,7 +121,7 @@ jobs:
           sudo ip address add 192.0.2.18/32 dev dt-fixture
           sudo ip link set dt-fixture up
           echo '192.0.2.18 dt-private.test' | sudo tee -a /etc/hosts
-          DT_TEST_NATIVE_DOCKER=1 DT_TEST_NATIVE_HTTPS=1 node native/ssh-smoke.cjs
+          DT_TEST_NATIVE_DOCKER=1 DT_TEST_NATIVE_HTTPS=1 DT_TEST_NATIVE_FLAP=1 node native/ssh-smoke.cjs
           DT_WORKER_USER=1000:1000 DT_WORKER_HOME=/tmp/worker DT_UI_TOKEN=fixture WEBUI_SECRET_KEY=fixture docker compose -f native/compose.pc.yml config --quiet
       - run: |
           set -eu

@@ -1,8 +1,13 @@
 //! No CONNECT destination comes from the wire. A 32-byte random capability
 //! selects exactly one operator route, one run and one pinned VPN interface.
+pub(crate) mod audit;
+mod interface;
 use crate::{Grant, nonce};
 use anyhow::{Result, bail, ensure};
+use audit::Audit;
+use interface::Source;
 use serde::Deserialize;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::{
     collections::HashMap,
     net::{IpAddr, SocketAddr},
@@ -11,7 +16,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpSocket, TcpStream, lookup_host},
+    net::{TcpListener, TcpStream, lookup_host},
     time::{Instant, timeout},
 };
 use tokio_util::sync::CancellationToken;
@@ -24,6 +29,7 @@ pub struct Route {
     pub allowed_addresses: Vec<String>,
     pub ttl_seconds: u64,
     pub vpn_interface: String,
+    pub vpn_source: Option<std::net::Ipv4Addr>,
     pub worker: String,
     pub dependency: String,
     pub environment: String,
@@ -42,17 +48,12 @@ pub fn hostname(name: &str) -> bool {
 }
 impl Route {
     pub async fn preflight(&self) -> Result<()> {
-        self.source()?;
+        self.source()?.socket()?;
         timeout(Duration::from_secs(3), self.address()).await??;
         Ok(())
     }
-    fn source(&self) -> Result<IpAddr> {
-        ensure!(!self.vpn_interface.is_empty(), "VPN interface required");
-        let list = if_addrs::get_if_addrs()?;
-        list.into_iter()
-            .find(|i| i.name == self.vpn_interface && !i.is_loopback() && i.ip().is_ipv4())
-            .map(|i| i.ip())
-            .ok_or_else(|| anyhow::anyhow!("configured VPN interface unavailable"))
+    fn source(&self) -> Result<Source> {
+        Source::find(&self.vpn_interface, self.vpn_source)
     }
     async fn address(&self) -> Result<SocketAddr> {
         ensure!(
@@ -78,6 +79,8 @@ impl Route {
                     && !ip.is_link_local()
                     && !ip.is_unspecified()
                     && !ip.is_multicast()
+                    && !ip.is_broadcast()
+                    && ip.octets()[0] != 0
                     && self.allowed_addresses.contains(&format!("{ip}/32")),
                 "address outside route"
             );
@@ -86,20 +89,115 @@ impl Route {
     }
 }
 struct Entry {
+    audit: Audit,
     run: String,
-    source: IpAddr,
+    source: Source,
     dest: SocketAddr,
     route: Route,
     deadline: Instant,
     stop: CancellationToken,
     slots: tokio::sync::Semaphore,
 }
+impl Entry {
+    fn close(&self, reason: &'static str) {
+        self.audit.close(reason);
+        self.stop.cancel();
+    }
+
+    fn check_source(&self) -> Result<()> {
+        if self.route.source().as_ref().ok() != Some(&self.source) {
+            self.close("interface_changed");
+            bail!("VPN interface changed")
+        }
+        Ok(())
+    }
+
+    async fn check_dns(&self) -> Result<()> {
+        // Check every answer on each new connection and periodically during
+        // long streams. Never migrate a grant to a different destination.
+        let current = timeout(Duration::from_secs(3), self.route.address()).await;
+        if !matches!(current,Ok(Ok(dest)) if dest==self.dest) {
+            self.close("dns_changed");
+            bail!("DNS changed or unavailable")
+        }
+        Ok(())
+    }
+
+    async fn open(&self, mut client: TcpStream) -> Result<()> {
+        self.check_source()
+            .inspect_err(|_| self.audit.deny("interface_changed"))?;
+        self.check_dns()
+            .await
+            .inspect_err(|_| self.audit.deny("dns_changed"))?;
+        // Recheck after DNS, before opening anything on the network.
+        self.check_source()
+            .inspect_err(|_| self.audit.deny("interface_changed"))?;
+        let socket = self.source.socket().inspect_err(|_| {
+            self.audit.deny("interface_binding");
+            self.close("interface_changed");
+        })?;
+        let mut peer = timeout(Duration::from_secs(5), socket.connect(self.dest))
+            .await
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))
+            .and_then(|r| r)
+            .inspect_err(|_| self.audit.deny("connect_failed"))?;
+        self.check_source()
+            .inspect_err(|_| self.audit.deny("interface_changed"))?;
+        ensure!(
+            !self.stop.is_cancelled() && Instant::now() < self.deadline,
+            "grant expired"
+        );
+        self.audit.connections.fetch_add(1, Relaxed);
+        client.write_all(&[1]).await?;
+        relay(&mut client, &mut peer, &self.audit).await
+    }
+
+    async fn monitor(&self) {
+        let interface = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if self.check_source().is_err() {
+                    break;
+                }
+            }
+        };
+        let dns = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                if self.slots.available_permits() < 8 && self.check_dns().await.is_err() {
+                    break;
+                }
+            }
+        };
+        tokio::select! {
+            _=self.stop.cancelled()=>(),
+            _=tokio::time::sleep_until(self.deadline)=>self.close("expired"),
+            _=interface=>(),
+            _=dns=>(),
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Broker(Arc<Mutex<HashMap<String, Arc<Entry>>>>);
 impl Broker {
-    pub async fn issue(&self, run: &str, r: Route, ttl: u64) -> Result<Grant> {
-        let source = r.source()?;
-        let dest = timeout(Duration::from_secs(5), r.address()).await??;
+    pub(crate) async fn issue(&self, run: &str, r: Route, ttl: u64, audit: Audit) -> Result<Grant> {
+        let source = r
+            .source()
+            .and_then(|s| {
+                s.socket()?;
+                Ok(s)
+            })
+            .inspect_err(|_| {
+                audit.deny("interface_unavailable");
+                audit.close("denied");
+            })?;
+        let dest = async { timeout(Duration::from_secs(5), r.address()).await? }
+            .await
+            .inspect_err(|_| {
+                audit.deny("dns_or_address");
+                audit.close("denied");
+            })?;
         let key = nonce();
         let grant = Grant {
             host: r.host.clone(),
@@ -109,6 +207,7 @@ impl Broker {
         let entry = Arc::new(Entry {
             run: run.into(),
             source,
+            audit,
             dest,
             deadline: Instant::now() + Duration::from_secs(ttl.min(r.ttl_seconds)),
             route: r,
@@ -118,22 +217,15 @@ impl Broker {
         self.0.lock().unwrap().insert(key.clone(), entry.clone());
         let broker = self.clone();
         tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                 _=entry.stop.cancelled()=>break,
-                 _=tokio::time::sleep_until(entry.deadline)=>break,
-                 _=tokio::time::sleep(Duration::from_secs(1))=>if entry.route.source().ok()!=Some(source){break}
-                }
-            }
-            entry.stop.cancel();
+            entry.monitor().await;
             broker.0.lock().unwrap().remove(&key);
         });
         Ok(grant)
     }
-    pub fn revoke(&self, run: Option<&str>) {
+    pub(crate) fn revoke(&self, run: Option<&str>, reason: &'static str) {
         self.0.lock().unwrap().retain(|_, e| {
             if run.is_none_or(|id| id == e.run) {
-                e.stop.cancel();
+                e.close(reason);
                 false
             } else {
                 true
@@ -164,37 +256,34 @@ impl Broker {
             .get(std::str::from_utf8(&key)?)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("invalid grant"))?;
-        let _permit = e.slots.try_acquire()?;
-        ensure!(
-            Instant::now() < e.deadline && e.route.source()? == e.source,
-            "grant unavailable"
-        );
+        let _permit = e
+            .slots
+            .try_acquire()
+            .inspect_err(|_| e.audit.deny("connection_limit"))?;
         tokio::select! {
-         biased;
-         _=e.stop.cancelled()=>(),
-         _=tokio::time::sleep_until(e.deadline)=>(),
-         r=async {
-          ensure!(e.route.address().await?==e.dest,"DNS changed");
-          relay(client,e.source,e.dest).await
-         }=>r?
+            biased;
+            _=e.stop.cancelled()=>(),
+            _=tokio::time::sleep_until(e.deadline)=>e.close("expired"),
+            result=e.open(client)=>result?
         }
         Ok(())
     }
 }
-async fn relay(mut client: TcpStream, source: IpAddr, dest: SocketAddr) -> Result<()> {
-    let socket = TcpSocket::new_v4()?;
-    socket.bind(SocketAddr::new(source, 0))?;
-    let mut peer = timeout(Duration::from_secs(5), socket.connect(dest)).await??;
-    client.write_all(&[1]).await?;
+async fn relay(client: &mut TcpStream, peer: &mut TcpStream, audit: &Audit) -> Result<()> {
     let (a, b) = client.split();
     let (c, d) = peer.split();
-    tokio::try_join!(pump(a, d), pump(c, b))?;
+    tokio::try_join!(
+        pump(a, d, &audit.sent, audit),
+        pump(c, b, &audit.received, audit)
+    )?;
     Ok(())
 }
 
 async fn pump(
     mut input: impl tokio::io::AsyncRead + Unpin,
     mut output: impl tokio::io::AsyncWrite + Unpin,
+    traffic: &AtomicU64,
+    audit: &Audit,
 ) -> Result<()> {
     let mut buf = [0; 16384];
     let mut bytes = 0;
@@ -206,8 +295,17 @@ async fn pump(
             break;
         }
         bytes += n;
-        ensure!(bytes <= 64 << 20, "stream quota");
-        timeout(idle, output.write_all(&buf[..n])).await??;
+        if bytes > 64 << 20 {
+            audit.deny("stream_quota");
+            bail!("stream quota")
+        }
+        let mut written = 0;
+        while written < n {
+            let count = timeout(idle, output.write(&buf[written..n])).await??;
+            ensure!(count > 0, "stream closed");
+            written += count;
+            traffic.fetch_add(count as u64, Relaxed);
+        }
     }
     Ok(())
 }
@@ -224,6 +322,12 @@ mod tests {
         assert!(Broker::default().connect(s).await.is_err());
     }
 
+    fn audit(home: &tempfile::TempDir) -> Audit {
+        let db = crate::dispatch::Dispatches::open(home.path()).unwrap();
+        let run = nonce();
+        db.reserve(&run, &nonce(), "t", "lab", None).unwrap();
+        Audit::begin(db, &run, "orders").unwrap()
+    }
     fn fixture() -> Route {
         Route {
             host: "orders.dev.example".into(),
@@ -231,6 +335,7 @@ mod tests {
             allowed_addresses: vec!["192.0.2.18/32".into()],
             ttl_seconds: 60,
             vpn_interface: "does-not-exist".into(),
+            vpn_source: None,
             worker: "lab".into(),
             dependency: "orders".into(),
             environment: "dev".into(),
@@ -258,19 +363,27 @@ mod tests {
     }
     #[tokio::test]
     async fn no_interface_no_grant() {
+        let home = tempfile::tempdir().unwrap();
         let broker = Broker::default();
-        assert!(broker.issue("test", fixture(), 60).await.is_err());
+        assert!(
+            broker
+                .issue("test", fixture(), 60, audit(&home))
+                .await
+                .is_err()
+        );
         assert!(broker.0.lock().unwrap().is_empty());
     }
     #[tokio::test]
     async fn scoped_revocation() {
+        let home = tempfile::tempdir().unwrap();
         let broker = Broker::default();
         let stop = CancellationToken::new();
         broker.0.lock().unwrap().insert(
             nonce(),
             Arc::new(Entry {
                 run: "first".into(),
-                source: "127.0.0.1".parse().unwrap(),
+                audit: audit(&home),
+                source: Source::loopback(),
                 dest: "127.0.0.1:1234".parse().unwrap(),
                 route: fixture(),
                 deadline: Instant::now() + Duration::from_secs(60),
@@ -278,25 +391,35 @@ mod tests {
                 slots: tokio::sync::Semaphore::new(1),
             }),
         );
-        broker.revoke(Some("second"));
+        broker.revoke(Some("second"), "test");
         assert!(!stop.is_cancelled());
-        broker.revoke(Some("first"));
+        broker.revoke(Some("first"), "test");
         assert!(stop.is_cancelled());
     }
     #[tokio::test]
     async fn byte_stream_preserves_half_close() {
+        let home = tempfile::tempdir().unwrap();
         let edge = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut request = TcpStream::connect(edge.local_addr().unwrap())
             .await
             .unwrap();
         let (client, _) = edge.accept().await.unwrap();
-        let running = tokio::spawn(relay(
-            client,
-            "127.0.0.1".parse().unwrap(),
-            target.local_addr().unwrap(),
-        ));
-        let (mut service, _) = target.accept().await.unwrap();
+        let dest = target.local_addr().unwrap();
+        let running = tokio::spawn(async move {
+            let mut client = client;
+            let mut peer = Source::loopback().socket()?.connect(dest).await?;
+            client.write_all(&[1]).await?;
+            let audit = audit(&home);
+            relay(&mut client, &mut peer, &audit).await?;
+            assert_eq!(audit.sent.load(Relaxed), 7);
+            assert_eq!(audit.received.load(Relaxed), 6);
+            Ok::<_, anyhow::Error>(())
+        });
+        let (mut service, _) = timeout(Duration::from_secs(5), target.accept())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(request.read_u8().await.unwrap(), 1);
         request.write_all(b"request").await.unwrap();
         request.shutdown().await.unwrap();

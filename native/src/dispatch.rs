@@ -140,6 +140,12 @@ impl Dispatches {
                 PRAGMA user_version=4;",
             )?;
         }
+        // Additive extension to the v4 journal. No work is replayed here.
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS route_usage(
+            run TEXT NOT NULL REFERENCES dispatch(run), route TEXT NOT NULL, stats TEXT NOT NULL,
+            closed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(run,route)) STRICT;
+            CREATE INDEX IF NOT EXISTS open_routes ON route_usage(closed) WHERE closed=0;
+            UPDATE route_usage SET closed=1,stats=json_set(stats,'$.state','interrupted') WHERE closed=0;")?;
         // The only path from staging to POST commits 'unknown' before the
         // network write. Anything left staging never reached the worker.
         tx.execute(
@@ -366,6 +372,30 @@ impl Dispatches {
         Ok(())
     }
 
+    pub fn open_route(&self, run: &str, route: &str, stats: &Value) -> Result<()> {
+        let db = self.0.lock().unwrap();
+        ensure!(
+            db.execute(
+                "INSERT INTO route_usage(run,route,stats)
+            SELECT run,?,? FROM dispatch WHERE run=? AND state='staging' AND cancel=0 AND active=1",
+                params![route, stats.to_string(), run]
+            )? == 1,
+            "route outside active dispatch"
+        );
+        Ok(())
+    }
+    pub fn close_route(&self, run: &str, route: &str, stats: &Value) -> Result<()> {
+        let db = self.0.lock().unwrap();
+        ensure!(
+            db.execute(
+                "UPDATE route_usage SET stats=?,closed=1 WHERE run=? AND route=? AND closed=0",
+                params![stats.to_string(), run, route]
+            )? == 1,
+            "route already closed"
+        );
+        Ok(())
+    }
+
     pub fn jobs(
         &self,
         owner: &str,
@@ -402,7 +432,8 @@ impl Dispatches {
         let mut stmt=db.prepare("SELECT run,target,generation,manifest,expires,files,uploaded,state,active,cancel,ack,pending,created,updated,
             coalesce((SELECT max(seq) FROM transitions WHERE transitions.run=d.run),0),
             (SELECT CASE WHEN ready THEN 'ready' ELSE 'receiving' END FROM receipts WHERE receipts.run=d.run),
-            (SELECT job FROM native_jobs WHERE native_jobs.run=d.run)
+            (SELECT job FROM native_jobs WHERE native_jobs.run=d.run),
+            (SELECT json_group_array(json(stats)) FROM route_usage u WHERE u.run=d.run)
             FROM dispatch d WHERE scope=? AND worker=? ORDER BY generation DESC LIMIT 50")?;
         let rows=stmt.query_map(params![scope,worker],|r|{
             let active:bool=r.get(8)?;
@@ -411,7 +442,7 @@ impl Dispatches {
                 "files":r.get::<_,u64>(5)?,"uploaded":r.get::<_,u64>(6)?,"state":r.get::<_,String>(7)?,
                 "active":active,"cancelPending":active&&r.get::<_,bool>(9)?,"acknowledged":r.get::<_,bool>(10)?,
                 "cleanupPending":r.get::<_,bool>(11)?,"created":r.get::<_,u64>(12)?,"updated":r.get::<_,u64>(13)?,
-                "lastSequence":r.get::<_,u64>(14)?,"reportState":r.get::<_,Option<String>>(15)?,"job":r.get::<_,Option<String>>(16)?}))
+                "lastSequence":r.get::<_,u64>(14)?,"reportState":r.get::<_,Option<String>>(15)?,"job":r.get::<_,Option<String>>(16)?,"routeUsage":crate::jobs::decode::<Value>(r,17)?}))
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(json!({"runs":rows,"limit":50,"source":"coordinator"}))
     }

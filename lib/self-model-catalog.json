@@ -1,7 +1,7 @@
 {
   "protocol": "dt.repo-source/v1",
   "repo": "dev-tool",
-  "sourceDigest": "92ea1b793db13f0671fa397bd2ada5121ae2c89a8da5071838b161cf197c8495",
+  "sourceDigest": "38c457c68ccd90ec87f987d379d48f8618dd8896da0d46617f5db3c5e506e59f",
   "machines": [
     {
       "id": "IO.atomic-file",
@@ -1526,7 +1526,7 @@
       "consumers": [
         {
           "file": "lib/access.js",
-          "line": 38,
+          "line": 39,
           "snippet": "const lifecycle = require('./state-machine').create(require('./lifecycles').identity);"
         }
       ],

@@ -481,6 +481,7 @@ var require_access = __commonJS({
         multiUser: !!value.multiUser,
         ...value.webui?.chat === storyId && !value.storyBound ? { webui: Object.freeze({ ...value.webui }) } : {},
         ...value.storyBound ? { storyBound: true } : {},
+        ...value.modelOnly === true ? { modelOnly: true } : {},
         ...typeof value.authId === "string" ? { authId: value.authId } : {},
         ...Object.fromEntries(["envs", "tools"].filter((k) => Array.isArray(value[k])).map((k) => [k, Object.freeze([...value[k]])])),
         scopeKey: crypto.createHash("sha256").update(principalId + "\0" + storyId).digest("hex").slice(0, 32)
@@ -538,6 +539,7 @@ var require_access = __commonJS({
           const token = tokens.find((item) => !item.revoked && (!item.expiresAt || Date.parse(item.expiresAt) > Date.now()) && sameSecret(supplied, item.token));
           if (!token && !(cfg.apiKey && sameSecret(supplied, cfg.apiKey))) return rejected();
           const principal = token || { id: "operator", role: "admin" }, role = principal.role === "admin" ? "admin" : "user";
+          if (token?.modelOnly && (!bearer || !(req.method === "GET" && req.url === "/model/v1/models" || req.method === "POST" && req.url === "/model/v1/chat/completions"))) return rejected();
           if (role !== "admin" && config.generation().lastError) throw Object.assign(deny("Configuration is invalid; ask an administrator to repair it"), { statusCode: 503, code: "DT_CONFIG_INVALID" });
           let principalId = principal.principal || principal.id;
           if (req.headers["x-dt-principal"]) {
@@ -545,7 +547,7 @@ var require_access = __commonJS({
             principalId = String(req.headers["x-dt-principal"]);
           }
           if (principal.story && req.headers["x-dt-story"] && principal.story !== req.headers["x-dt-story"]) throw deny("This token is bound to another story");
-          return accepted({ principalId, storyId: String(principal.story || selectedStory(req.headers)), role, multiUser: true, storyBound: !!principal.story, authId: token?.id, envs: principal.envs, tools: principal.tools });
+          return accepted({ principalId, storyId: String(principal.story || selectedStory(req.headers)), role, multiUser: true, storyBound: !!principal.story, authId: token?.id, modelOnly: token?.modelOnly, envs: principal.envs, tools: principal.tools });
         }
         if (cfg.securityProfile === "team") {
           if (cfg.apiKey && sameSecret(supplied, cfg.apiKey)) return accepted({ ...LEGACY, multiUser: true, principalId: "operator", storyId: selectedStory(req.headers) });
@@ -1143,9 +1145,10 @@ var require_config = __commonJS({
         if (!v || !ident.test(v.id || "") || typeof v.token !== "string" || v.token.length < 16 || v.token.includes("${") || !["admin", "user"].includes(v.role || "user") || v.story !== void 0 && !ident.test(v.story) || v.principal !== void 0 && !ident.test(v.principal) || ids.has(v.id) || tokens.has(v.token)) throw new Error("Each access token needs a unique id, resolved token (at least 16 characters), and role admin/user");
         for (const k of ["envs", "tools"]) if (v[k] !== void 0 && (!Array.isArray(v[k]) || v[k].length > 1e3 || v[k].some((x) => typeof x !== "string" || !(k === "envs" ? /^[\w-]+$/ : /^[a-z][a-z0-9_]*\*?$/).test(x)))) throw Error("Token " + k + " must be a bounded allowlist");
         if (v.expiresAt !== void 0 && (typeof v.expiresAt !== "string" || !Number.isFinite(Date.parse(v.expiresAt)))) throw Error("Token expiresAt must be an ISO date");
+        if (v.modelOnly !== void 0 && (typeof v.modelOnly !== "boolean" || v.modelOnly && v.role === "admin")) throw Error("Use a non-admin modelOnly credential");
         ids.add(v.id);
         tokens.add(v.token);
-        return { ...Object.fromEntries(["principal", "story", "expiresAt", "envs", "tools"].filter((k) => v[k] !== void 0).map((k) => [k, v[k]])), id: v.id, token: v.token, role: v.role || "user", revoked: v.revoked === true };
+        return { ...Object.fromEntries(["principal", "story", "expiresAt", "envs", "tools", "modelOnly"].filter((k) => v[k] !== void 0).map((k) => [k, v[k]])), id: v.id, token: v.token, role: v.role || "user", revoked: v.revoked === true };
       });
     }
     function validateCandidate(raw, lookup = load().lookup()) {
@@ -18330,7 +18333,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "92ea1b793db13f0671fa397bd2ada5121ae2c89a8da5071838b161cf197c8495",
+      sourceDigest: "38c457c68ccd90ec87f987d379d48f8618dd8896da0d46617f5db3c5e506e59f",
       machines: [
         {
           id: "IO.atomic-file",
@@ -19855,7 +19858,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/access.js",
-              line: 38,
+              line: 39,
               snippet: "const lifecycle = require('./state-machine').create(require('./lifecycles').identity);"
             }
           ],
@@ -94343,7 +94346,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "92ea1b793db13f0671fa397bd2ada5121ae2c89a8da5071838b161cf197c8495";
+      if (true) return "38c457c68ccd90ec87f987d379d48f8618dd8896da0d46617f5db3c5e506e59f";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -108799,16 +108802,72 @@ var require_model_gateway = __commonJS({
     var C = require_config();
     var O = require_observations();
     var invalid = (message) => Object.assign(Error(message), { statusCode: 400, code: "DT_ARGUMENT_INVALID" });
-    function upstream() {
-      const c = C.getPersonal().llm;
-      if (c.gatewayEnabled !== true && process.env.DT_MODEL_GATEWAY !== "1") throw Object.assign(Error("Model observation gateway is disabled; enable llm.gatewayEnabled explicitly"), { statusCode: 403, code: "DT_MODEL_GATEWAY_DISABLED" });
-      require_access().checkTool("context_hint");
-      if (!c.baseUrl) throw Object.assign(Error("Configure llm.baseUrl for the model observation gateway"), { statusCode: 503, code: "DT_MODEL_UNCONFIGURED" });
-      const u = new URL(c.baseUrl);
-      if (!["http:", "https:"].includes(u.protocol) || u.username || u.password || u.search || u.hash || /\/model\/v1\/?$/.test(u.pathname)) throw invalid("Use an upstream HTTP(S) API base without credentials/query; do not point llm.baseUrl at the observation gateway");
-      const models = Array.isArray(c.gatewayModels) ? c.gatewayModels : [c.model];
-      if (!models.length || models.length > 100 || models.some((m) => typeof m !== "string" || !m || m.length > 200)) throw invalid("Configure llm.model or an explicit gatewayModels allowlist");
-      return { base: u.href.replace(/\/$/, ""), key: c.key, models, timeout: Math.max(1e3, Math.min(18e5, Number(c.requestTimeoutMs) || 3e5)) };
+    function laptopProvider(provider) {
+      if (provider?.useLaptopModels !== true) throw Object.assign(Error("Configure a paired model provider on the laptop"), { statusCode: 503 });
+      const s = C.load();
+      let lookup = s.lookup();
+      if (provider.environment) {
+        const file = Object.hasOwn(s.raw.envs || {}, provider.environment) && s.raw.envs[provider.environment].envFile;
+        if (!file) throw invalid("Provider environment has no envFile");
+        const local = C.parseEnvFile(require("node:path").join(C.HOME, file));
+        if (!local.LLM_BASE_URL) throw invalid("The selected environment needs LLM_BASE_URL");
+        lookup = (k) => local[k];
+      }
+      return { baseUrl: lookup("LLM_BASE_URL"), key: lookup("LLM_API_KEY") };
+    }
+    function upstream(req) {
+      const llm = C.getPersonal().llm, access = require_access();
+      const paired = access.current().modelOnly === true;
+      const provider = paired && llm.pairedProvider;
+      if (!paired && req.headers["x-dt-paired-provider"]) throw access.deny("Use the dedicated paired provider credential");
+      if (!paired) {
+        if (llm.gatewayEnabled !== true && process.env.DT_MODEL_GATEWAY !== "1") throw Object.assign(Error("Model observation gateway is disabled; enable llm.gatewayEnabled explicitly"), { statusCode: 403, code: "DT_MODEL_GATEWAY_DISABLED" });
+        access.checkTool("context_hint");
+      }
+      const { baseUrl, key } = paired ? laptopProvider(provider) : llm;
+      if (!baseUrl) throw Object.assign(Error(paired ? "Set LLM_BASE_URL on the laptop" : "Configure llm.baseUrl for the model observation gateway"), { statusCode: 503, code: "DT_MODEL_UNCONFIGURED" });
+      let u;
+      try {
+        u = new URL(baseUrl);
+      } catch {
+        throw invalid("Invalid model upstream API base");
+      }
+      if (!["http:", "https:"].includes(u.protocol) || u.username || u.password || u.search || u.hash || /\/model\/v1\/?$/.test(u.pathname))
+        throw invalid("Use an upstream HTTP(S) API base without credentials/query; do not point llm.baseUrl at the observation gateway");
+      const models = paired ? provider.models : Array.isArray(llm.gatewayModels) ? llm.gatewayModels : [llm.model];
+      if ((!paired || models !== void 0) && (!Array.isArray(models) || !models.length || models.length > 100 || models.some((m) => typeof m !== "string" || !m || m.length > 200)))
+        throw invalid("Configure llm.model or an explicit gatewayModels allowlist");
+      return { base: u.href.replace(/\/$/, ""), key, models, timeout: Math.max(1e3, Math.min(18e5, Number(llm.requestTimeoutMs) || 3e5)) };
+    }
+    var discovery;
+    async function discover(cfg, req) {
+      const revision = C.load().revision;
+      if (discovery?.revision === revision && discovery.base === cfg.base && discovery.until > Date.now()) return discovery.ids;
+      const deadline = AbortSignal.timeout(12e3);
+      const signal = req.dtSignal ? AbortSignal.any([req.dtSignal, deadline]) : deadline;
+      let response;
+      try {
+        response = await fetch(cfg.base + "/models", { redirect: "error", signal, headers: cfg.key ? { authorization: "Bearer " + cfg.key } : {} });
+        if (!response.ok) throw Error("upstream status");
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of response.body) {
+          size += chunk.length;
+          if (size > 4 * 1024 * 1024) throw Error("oversize");
+          chunks.push(chunk);
+        }
+        const value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        const ids = [...new Set(value.data.map((row) => row?.id).filter((id) => typeof id === "string" && id && id.length <= 200))];
+        if (ids.length > 2e3) throw Error("too many models");
+        discovery = { revision, base: cfg.base, until: Date.now() + 6e4, ids };
+        return ids;
+      } catch (error) {
+        await response?.body?.cancel().catch(() => {
+        });
+        const code = error.cause?.code;
+        const detail = response?.ok ? "expected a bounded OpenAI data list" : response ? "HTTP " + response.status : deadline.aborted ? "timeout" : /^(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ETIMEDOUT|UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_GET_ISSUER_CERT_LOCALLY|ERR_TLS_CERT_ALTNAME_INVALID)$/.test(code) ? code : "check laptop VPN and certificate trust";
+        throw Object.assign(Error("Model discovery failed on the laptop (" + detail + ")"), { statusCode: 502, code: "DT_MODEL_DISCOVERY" });
+      }
     }
     function metadataParser(type, started) {
       let buffer = "", bytes = 0, json = [], overflow = false, decoder = new TextDecoder(), facts = {}, done = false;
@@ -108858,8 +108917,9 @@ var require_model_gateway = __commonJS({
       } };
     }
     async function proxy(req, res, route, body, span) {
-      const cfg = upstream(), method = req.method;
+      const cfg = upstream(req), method = req.method;
       let payload;
+      if (!cfg.models) cfg.models = await discover(cfg, req);
       if (route === "models") {
         res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
         res.end(JSON.stringify({ object: "list", data: cfg.models.map((id) => ({ id, object: "model", owned_by: "configured-upstream" })) }));

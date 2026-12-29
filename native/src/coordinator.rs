@@ -111,7 +111,7 @@ impl Coordinator {
         name: &str,
         worker: &str,
         bindings: &BTreeMap<String, String>,
-    ) -> Result<Vec<Route>> {
+    ) -> Result<Vec<(String, Route)>> {
         let target = &self.config["tests"]["targets"][name];
         ensure!(
             worker == self.worker && target["worker"] == worker && target["reviewed"] == true,
@@ -156,7 +156,7 @@ impl Coordinator {
                             && d["access"] == "read-only"),
                     "route requires reviewed HTTPS dependency"
                 );
-                out.push(r)
+                out.push((k.as_str().context("route id")?.to_owned(), r))
             }
         }
         ensure!(
@@ -172,8 +172,10 @@ impl Coordinator {
                     && url.password().is_none()
                     && url.query().is_none()
                     && url.fragment().is_none()
-                    && out.iter().any(|r| Some(r.host.as_str()) == url.host_str()
-                        && Some(r.port) == url.port_or_known_default()),
+                    && out
+                        .iter()
+                        .any(|(_, r)| Some(r.host.as_str()) == url.host_str()
+                            && Some(r.port) == url.port_or_known_default()),
                 "URL must reference an approved route"
             );
         }
@@ -254,8 +256,9 @@ impl Coordinator {
         let total = files.len();
         let ttl = q.timeout_ms.div_ceil(1000).clamp(1, 3600);
         let mut grants = vec![];
-        for r in routes {
-            grants.push(self.broker.issue(&q.run, r, ttl).await?)
+        for (name, r) in routes {
+            let audit = crate::broker::audit::Audit::begin(self.journal.clone(), &q.run, &name)?;
+            grants.push(self.broker.issue(&q.run, r, ttl, audit).await?)
         }
         let run = q.run.clone();
         let b = Build {
@@ -321,7 +324,7 @@ impl Coordinator {
                 }
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
-            owner.broker.revoke(Some(&run));
+            owner.broker.revoke(Some(&run), "dispatch_closed");
         });
         Ok(record)
     }
@@ -398,7 +401,7 @@ impl Coordinator {
         ensure!(id(run) && id(scope), "invalid run");
         let record = self.journal.record(run, scope, &self.worker, cancel)?;
         if cancel {
-            self.broker.revoke(Some(run));
+            self.broker.revoke(Some(run), "cancel_requested");
         }
         if record.state == "cancelled" && record.manifest.is_empty() {
             return Ok(Status {
@@ -478,7 +481,7 @@ impl Coordinator {
             "mismatched remote result"
         );
         if s.terminal() {
-            self.broker.revoke(Some(run));
+            self.broker.revoke(Some(run), "worker_terminal");
         }
         if record.imported && s.scope.is_empty() {
             s.scope = scope.to_owned();
@@ -498,7 +501,7 @@ async fn probe(State(c): State<Coordinator>, Json(q): Json<Probe>) -> Api<Value>
         let routes = c.routes(&q.target, &q.worker, &q.bindings)?;
         let pg = c.config["tests"]["targets"][&q.target]["postgres"] == true;
         ensure!(!pg || !c.local, "host mode cannot run PostgreSQL");
-        for r in &routes {
+        for (_, r) in &routes {
             r.preflight().await?;
         }
         let info: Value = c
@@ -542,7 +545,7 @@ async fn start(State(c): State<Coordinator>, Json(q): Json<RequestPlan>) -> Api<
     let result = tokio::spawn(async move {
         let result = c.dispatch(q, generation).await;
         if result.is_err() {
-            c.broker.revoke(Some(&run));
+            c.broker.revoke(Some(&run), "dispatch_failed");
             c.journal.abort_stage(&run)?;
         }
         result
@@ -721,6 +724,8 @@ async fn gateway(
     let valid = match path {
         "/mcp" => matches!(method, Method::POST | Method::GET | Method::DELETE),
         "/openapi.json" => method == Method::GET,
+        "/model/v1/models" => method == Method::GET && uri.query().is_none(),
+        "/model/v1/chat/completions" => method == Method::POST && uri.query().is_none(),
         _ => {
             method == Method::POST
                 && path
@@ -746,6 +751,9 @@ async fn gateway(
             format!("{}{}", c.backend, uri.path_and_query().unwrap()),
         )
         .body(body);
+    if path.starts_with("/model/v1/") {
+        req = req.header("x-dt-paired-provider", "1");
+    }
     for k in [
         "authorization",
         "content-type",
@@ -848,7 +856,7 @@ async fn tunnel(c: Coordinator, alias: String) -> Result<()> {
             ])
             .spawn()?;
         let exit = child.wait().await?;
-        c.broker.revoke(None);
+        c.broker.revoke(None, "tunnel_lost");
         eprintln!("SSH closed ({exit}), retrying in five seconds");
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
@@ -982,6 +990,12 @@ pub async fn up() -> Result<()> {
     ensure!(port > 0 && port != 4001, "invalid compatibility port");
     let mut node = Command::new("node");
     catalog.configure(&mut node)?;
+    #[cfg(windows)]
+    if c.config["llm"]["pairedProvider"]["useLaptopModels"] == true
+        && env::var_os("NODE_USE_SYSTEM_CA").is_none()
+    {
+        node.env("NODE_USE_SYSTEM_CA", "1");
+    }
     let mut node = node
         .arg(script)
         .args(["serve", "--port", &port.to_string()])
@@ -1011,7 +1025,7 @@ pub async fn up() -> Result<()> {
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
             if !c.unchanged() {
-                c.broker.revoke(None)
+                c.broker.revoke(None, "policy_changed")
             }
         }
     };
