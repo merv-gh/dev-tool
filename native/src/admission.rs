@@ -80,7 +80,9 @@ impl Resources {
         }
     }
     pub fn worker(slots: usize, host: bool) -> Result<Self> {
-        if host {
+        // The non-Linux smoke worker can negotiate capabilities, but start()
+        // refuses Docker jobs there. Never read procfs on macOS or Windows.
+        if host || !cfg!(target_os = "linux") {
             return Ok(Self::slots(slots));
         }
         let cpus = std::thread::available_parallelism()?.get();

@@ -18335,7 +18335,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "0375c2a9699a7d4d5f2ec356f1f86c72a33dd189d9c737532289b95e9c5d13ca",
+      sourceDigest: "e25b273b40e17eba2a0de5c5dbf8557d033469e4802cc3bb750c67ad511b1830",
       machines: [
         {
           id: "IO.atomic-file",
@@ -62319,11 +62319,13 @@ var require_native_runner = __commonJS({
         throw Error("Gradle build cache requires a local target");
       if (target.resolveDependencies && !routes.length) throw Error("Dependency downloads require reviewed routes");
       if (kind === "local" && !routes.length && !Object.keys(target.env || {}).length) return;
-      if (kind !== "live-dev" || !routes.length || target.effects !== "read-only" || target.postgres || config.workers[worker].transport !== "openssh") throw Error("Only reviewed live-dev HTTPS routes are supported");
+      if (kind !== "live-dev" || !routes.length || target.effects !== "read-only" || target.postgres || config.workers[worker].transport !== "openssh") throw Error("Only reviewed live-dev laptop routes are supported");
       for (const id of routes) {
         const route = config.routes?.[id];
-        if (typeof id !== "string" || !route || route.worker !== worker || route.environment !== environment || !target.dependencies?.some((d) => d.id === route.dependency && d.environment === environment && d.kind === "https" && d.access === "read-only"))
-          throw Error("Route must match a reviewed HTTPS dependency on this worker");
+        if (route?.network === true && (routes.length !== 1 || Object.keys(target.env || {}).length))
+          throw Error("A laptop network requires a single reviewed route with no injected bindings");
+        if (typeof id !== "string" || !route || route.worker !== worker || route.environment !== environment || !target.dependencies?.some((d) => d.id === route.dependency && d.environment === environment && d.kind === (route.network === true ? "vpn-network" : "https") && d.access === "read-only"))
+          throw Error("Route must match a reviewed HTTPS or VPN network dependency on this worker");
       }
       for (const [k, v] of Object.entries(target.env || {})) {
         if (!/^[A-Z_]+_URL$/.test(k) || typeof v !== "string" || !v.startsWith("https://"))
@@ -94355,7 +94357,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "0375c2a9699a7d4d5f2ec356f1f86c72a33dd189d9c737532289b95e9c5d13ca";
+      if (true) return "e25b273b40e17eba2a0de5c5dbf8557d033469e4802cc3bb750c67ad511b1830";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");

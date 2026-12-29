@@ -142,6 +142,12 @@ impl Coordinator {
                 let r: Route = serde_json::from_value(
                     self.config["execution"]["routes"][k.as_str().context("route id")?].clone(),
                 )?;
+                if r.network {
+                    ensure!(
+                        keys.len() == 1 && target["postgres"] != true && bindings.is_empty(),
+                        "a laptop network must be the sole route and cannot accept injected bindings"
+                    );
+                }
                 ensure!(
                     r.worker == self.worker
                         && target["environment"] == r.environment
@@ -155,9 +161,9 @@ impl Coordinator {
                         .iter()
                         .any(|d| d["id"] == r.dependency
                             && d["environment"] == r.environment
-                            && d["kind"] == "https"
+                            && d["kind"] == if r.network { "vpn-network" } else { "https" }
                             && d["access"] == "read-only"),
-                    "route requires reviewed HTTPS dependency"
+                    "route requires a matching reviewed dependency"
                 );
                 out.push((k.as_str().context("route id")?.to_owned(), r))
             }
@@ -238,6 +244,12 @@ impl Coordinator {
                     || info["gradleBuildCache"] == true),
             "worker version or isolation mismatch"
         );
+        if routes.iter().any(|(_, r)| r.network) {
+            ensure!(
+                info["laptopNetwork"] == true,
+                "update the Linux worker and install the network helper"
+            );
+        }
         let lane = if let Some(admission) = info.get("admission") {
             let limits: Snapshot = serde_json::from_value(admission.clone())?;
             let requested = Resources::build(postgres, routes.len());
@@ -545,6 +557,7 @@ async fn probe(State(c): State<Coordinator>, Json(q): Json<Probe>) -> Api<Value>
             .request(Method::POST, "probe")
             .json(&crate::Requirements {
                 tool: q.tool,
+                network:routes.iter().any(|(_,r)|r.network),
                 postgres: pg,
                 relay: !routes.is_empty(),
             })
@@ -556,6 +569,7 @@ async fn probe(State(c): State<Coordinator>, Json(q): Json<Probe>) -> Api<Value>
             .await?;
         ensure!(
             info["protocol"] == "dt.worker/v1"
+                && (!routes.iter().any(|(_,r)|r.network)||info["laptopNetwork"]==true)
                 && info["host"] == c.local
                 && info["generationFence"] == true
                 && info["reportParts"] == true

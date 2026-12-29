@@ -1,7 +1,9 @@
-//! No CONNECT destination comes from the wire. A 32-byte random capability
-//! selects exactly one operator route, one run and one pinned VPN interface.
+//! One capability selects one operator route, run and pinned interface.
+//! Fixed routes accept no destination from the client. A separate network
+//! profile validates each DNS answer and TCP destination against its CIDRs.
 pub(crate) mod audit;
 mod interface;
+mod network;
 use crate::{Grant, nonce};
 use anyhow::{Result, bail, ensure};
 use audit::Audit;
@@ -24,7 +26,11 @@ use tokio_util::sync::CancellationToken;
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Route {
+    #[serde(default)]
+    pub network: bool,
+    #[serde(default)]
     pub host: String,
+    #[serde(default)]
     pub port: u16,
     pub allowed_addresses: Vec<String>,
     pub ttl_seconds: u64,
@@ -55,13 +61,17 @@ impl Route {
     fn source(&self) -> Result<Source> {
         Source::find(&self.vpn_interface, self.vpn_source)
     }
-    async fn address(&self) -> Result<SocketAddr> {
+    async fn address(&self) -> Result<Option<SocketAddr>> {
+        if self.network {
+            self.validate_network()?;
+            return Ok(None);
+        }
         ensure!(
             hostname(&self.host) && self.port > 0 && (1..=3600).contains(&self.ttl_seconds),
             "invalid route"
         );
         let addresses = lookup_host((&*self.host, self.port)).await?;
-        self.validate_addresses(addresses)
+        self.validate_addresses(addresses).map(Some)
     }
     fn validate_addresses(
         &self,
@@ -92,7 +102,7 @@ struct Entry {
     audit: Audit,
     run: String,
     source: Source,
-    dest: SocketAddr,
+    dest: Option<SocketAddr>,
     route: Route,
     deadline: Instant,
     stop: CancellationToken,
@@ -126,9 +136,20 @@ impl Entry {
     async fn open(&self, mut client: TcpStream) -> Result<()> {
         self.check_source()
             .inspect_err(|_| self.audit.deny("interface_changed"))?;
-        self.check_dns()
-            .await
-            .inspect_err(|_| self.audit.deny("dns_changed"))?;
+        let dest = if let Some(dest) = self.dest {
+            self.check_dns()
+                .await
+                .inspect_err(|_| self.audit.deny("dns_changed"))?;
+            dest
+        } else {
+            let answer = timeout(Duration::from_secs(5), self.request(&mut client))
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|r| r)
+                .inspect_err(|_| self.audit.deny("network_request_denied"))?;
+            let Some(dest) = answer else { return Ok(()) };
+            dest
+        };
         // Recheck after DNS, before opening anything on the network.
         self.check_source()
             .inspect_err(|_| self.audit.deny("interface_changed"))?;
@@ -136,7 +157,7 @@ impl Entry {
             self.audit.deny("interface_binding");
             self.close("interface_changed");
         })?;
-        let mut peer = timeout(Duration::from_secs(5), socket.connect(self.dest))
+        let mut peer = timeout(Duration::from_secs(5), socket.connect(dest))
             .await
             .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))
             .and_then(|r| r)
@@ -164,7 +185,10 @@ impl Entry {
         let dns = async {
             loop {
                 tokio::time::sleep(Duration::from_secs(10)).await;
-                if self.slots.available_permits() < 8 && self.check_dns().await.is_err() {
+                if self.dest.is_some()
+                    && self.slots.available_permits() < 8
+                    && self.check_dns().await.is_err()
+                {
                     break;
                 }
             }
@@ -200,6 +224,7 @@ impl Broker {
             })?;
         let key = nonce();
         let grant = Grant {
+            network: r.network,
             host: r.host.clone(),
             port: r.port,
             capability: key.clone(),
@@ -212,7 +237,7 @@ impl Broker {
             deadline: Instant::now() + Duration::from_secs(ttl.min(r.ttl_seconds)),
             route: r,
             stop: CancellationToken::new(),
-            slots: tokio::sync::Semaphore::new(8),
+            slots: tokio::sync::Semaphore::new(if grant.network { 32 } else { 8 }),
         });
         self.0.lock().unwrap().insert(key.clone(), entry.clone());
         let broker = self.clone();
@@ -330,6 +355,7 @@ mod tests {
     }
     fn fixture() -> Route {
         Route {
+            network: false,
             host: "orders.dev.example".into(),
             port: 443,
             allowed_addresses: vec!["192.0.2.18/32".into()],
@@ -384,7 +410,7 @@ mod tests {
                 run: "first".into(),
                 audit: audit(&home),
                 source: Source::loopback(),
-                dest: "127.0.0.1:1234".parse().unwrap(),
+                dest: Some("127.0.0.1:1234".parse().unwrap()),
                 route: fixture(),
                 deadline: Instant::now() + Duration::from_secs(60),
                 stop: stop.clone(),

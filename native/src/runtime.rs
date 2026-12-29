@@ -18,6 +18,7 @@ async fn forward(
     socket: &Path,
     port: u16,
     key: Option<String>,
+    network: bool,
     stop: CancellationToken,
 ) -> Result<()> {
     use tokio::io::AsyncWriteExt;
@@ -52,7 +53,9 @@ async fn forward(
                     let mut server = TcpStream::connect(("127.0.0.1", port)).await?;
                     if let Some(key) = key {
                         server.write_all(key.as_bytes()).await?;
-                        ensure!(server.read_u8().await? == 1, "denied");
+                        if !network {
+                            ensure!(server.read_u8().await? == 1, "denied");
+                        }
                     }
                     tokio::io::copy_bidirectional(&mut client, &mut server).await?;
                     Ok::<_, anyhow::Error>(())
@@ -71,7 +74,7 @@ pub async fn web_gateway(home: &Path) -> Result<()> {
     if s.exists() {
         fs::remove_file(&s)?
     }
-    forward(&s, 14000, None, CancellationToken::new()).await
+    forward(&s, 14000, None, false, CancellationToken::new()).await
 }
 
 async fn docker(args: &[&str]) -> Result<String> {
@@ -131,7 +134,9 @@ pub async fn missing_images(req: &crate::Requirements) -> Vec<&'static str> {
     if req.postgres {
         images.push(("postgres", image("DT_PG_IMAGE", "postgres:16-alpine")));
     }
-    if req.relay {
+    if req.network {
+        images.push(("network", image("DT_NETWORK_IMAGE", "dt-network:1")));
+    } else if req.relay {
         images.push(("relay", image("DT_RELAY_IMAGE", "alpine/socat:latest")));
     }
     let mut missing = vec![];
@@ -148,6 +153,106 @@ pub async fn missing_images(req: &crate::Requirements) -> Vec<&'static str> {
         }
     }
     missing
+}
+
+// Only the one-shot initializer gets NET_ADMIN inside the fresh, empty
+// namespace. It has no mounts. Neither helper uses the host network, and
+// the application gets neither a capability nor the worker socket.
+#[cfg(target_os = "linux")]
+async fn network(
+    root: &Path,
+    label: &str,
+    key: String,
+    task: &Task,
+    stop: &CancellationToken,
+) -> Result<String> {
+    use crate::admission::RELAY;
+    task.update(|s| s.message = "preparing isolated laptop network".into());
+    let dir = root.parent().unwrap().join("network");
+    fs::create_dir(&dir)?;
+    forward(
+        &dir.join("route.sock"),
+        14200,
+        Some(key),
+        true,
+        stop.clone(),
+    )
+    .await?;
+    let tag = image("DT_NETWORK_IMAGE", "dt-network:1");
+    let image = docker(&["image", "inspect", "--format", "{{.Id}}", &tag]).await?;
+    ensure!(
+        image.strip_prefix("sha256:").is_some_and(crate::id),
+        "unknown network image"
+    );
+    let [mem, cpu] = RELAY.docker_limits();
+    let relay = docker(&[
+        "run",
+        "-d",
+        "--pull=never",
+        "--network=none",
+        "--dns=127.0.0.53",
+        "--label",
+        label,
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--read-only",
+        "--pids-limit=32",
+        "--sysctl",
+        "net.ipv4.ip_unprivileged_port_start=0",
+        "--tmpfs",
+        "/tmp:rw,noexec,nosuid,nodev,size=1m,mode=1777",
+        "--user",
+        &uid(),
+        &mem,
+        &cpu,
+        "-e",
+        "TOKIO_WORKER_THREADS=2",
+        "-v",
+        &format!("{}:/relay:ro", dir.display()),
+        "-v",
+        &format!("{}:/dt-worker:ro", env::current_exe()?.display()),
+        "--entrypoint",
+        "/dt-worker",
+        &image,
+        "--network-helper",
+    ])
+    .await?;
+    ensure!(crate::id(&relay), "invalid relay container");
+    let net = format!("container:{relay}");
+    ensure!(!task.stop.is_cancelled(), "cancelled");
+    // All non-loopback TCP is locally delivered to the Rust relay. There
+    // is no external interface or alternate route if SSH or the VPN fails.
+    let setup = r#"ip route add local default dev lo src 127.0.0.1
+nft add table ip dt
+nft "add chain ip dt out { type nat hook output priority dstnat; policy accept; }"
+nft add rule ip dt out ip daddr != 127.0.0.0/8 tcp dport 1-65535 redirect to :18080
+nft "add chain ip dt filter { type filter hook output priority filter; policy accept; }"
+nft add rule ip dt filter ip daddr != 127.0.0.0/8 drop"#;
+    docker(&[
+        "run",
+        "--rm",
+        "--pull=never",
+        "--network",
+        &net,
+        "--label",
+        label,
+        "--cap-drop=ALL",
+        "--cap-add=NET_ADMIN",
+        "--read-only",
+        "--security-opt=no-new-privileges",
+        "--pids-limit=16",
+        "--memory=32m",
+        "--cpus=0.125",
+        "--entrypoint",
+        "sh",
+        &image,
+        "-ec",
+        setup,
+    ])
+    .await?;
+    docker(&["exec", &relay, "test", "-f", "/tmp/ready"]).await?;
+    ensure!(!task.stop.is_cancelled(), "cancelled");
+    Ok(net)
 }
 
 async fn dependencies(
@@ -208,6 +313,7 @@ async fn dependencies(
             &dir.join("route.sock"),
             14200,
             Some(r.capability.clone()),
+            false,
             stop.clone(),
         )
         .await?;
@@ -451,14 +557,23 @@ async fn execute(
     } else {
         let label = format!("dt.remote={}", b.run);
         let private = b.postgres || !b.routes.is_empty();
-        let net = if private {
-            format!("dt-{}", b.run)
+        let net = if let Some(grant) = b.routes.first().filter(|r| r.network) {
+            #[cfg(target_os = "linux")]
+            {
+                network(root, &label, grant.capability.clone(), task, stop).await?
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = grant;
+                bail!("a laptop network requires a Linux worker")
+            }
+        } else if private {
+            let net = format!("dt-{}", b.run);
+            dependencies(b, root, &net, &label, task, stop).await?;
+            net
         } else {
             "none".into()
         };
-        if private {
-            dependencies(b, root, &net, &label, task, stop).await?
-        }
         let [memory, cpu] = BUILD.docker_limits();
         let mut c = Command::new("docker");
         c.args([

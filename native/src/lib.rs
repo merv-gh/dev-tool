@@ -6,6 +6,8 @@ mod catalog;
 pub mod coordinator;
 mod dispatch;
 pub mod evidence;
+#[cfg(target_os = "linux")]
+pub mod gateway;
 mod jobs;
 mod journal;
 pub mod pairing;
@@ -109,6 +111,8 @@ pub enum Tool {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Requirements {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub network: bool,
     pub tool: Tool,
     pub postgres: bool,
     pub relay: bool,
@@ -117,6 +121,8 @@ pub struct Requirements {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Grant {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub network: bool,
     pub host: String,
     pub port: u16,
     pub capability: String,

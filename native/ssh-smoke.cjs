@@ -206,6 +206,8 @@ async function main(){
  config.tests.waitMs=110000;
  config.tests.timeoutMs=120000;
  const verifyHttps=useHttps?await privateFixture(config):null;
+ const network=process.env.DT_TEST_NATIVE_NETWORK==='1'?require('./network-smoke.cjs'):null;
+ if(network)network.configure(config);
  fs.writeFileSync(path.join(home,'config.json'),JSON.stringify(config));
  model=await require('./model-smoke.cjs').provider(home);
  for(const name of ['dt-worker','dt']){
@@ -296,6 +298,7 @@ async function main(){
    console.log('Docker Gradle and PostgreSQL protocol check passed');
   }
  }
+ if(network)await network.check(tool,gradleWorkspace);
  if(verifyHttps)await verifyHttps(gradleWorkspace);
  console.log('Three OpenSSH forwards passed');
 }

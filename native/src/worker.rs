@@ -331,6 +331,18 @@ fn validate(b: &Build, host: bool) -> Result<()> {
         bail!("host test mode forbids live routes and services")
     }
     for r in &b.routes {
+        if r.network {
+            ensure!(
+                b.routes.len() == 1
+                    && !b.postgres
+                    && b.bindings.is_empty()
+                    && r.port == 0
+                    && r.host.is_empty()
+                    && id(&r.capability),
+                "invalid laptop network grant"
+            );
+            continue;
+        }
         ensure!(
             crate::broker::hostname(&r.host) && r.port > 0 && id(&r.capability),
             "invalid route"
@@ -477,7 +489,7 @@ async fn cancel(
 async fn info(State(w): State<Worker>) -> Json<serde_json::Value> {
     let admission = w.capacity.snapshot();
     Json(serde_json::json!({
-        "protocol":"dt.worker/v1","generationFence":true,"reportParts":true,"gradleBuildCache":true,
+        "protocol":"dt.worker/v1","laptopNetwork":cfg!(all(target_os="linux",target_env="musl")) && !w.host,"generationFence":true,"reportParts":true,"gradleBuildCache":true,
         "host":w.host,"slots":admission.total.slots,"admission":admission
     }))
 }
@@ -492,7 +504,7 @@ async fn probe(
     };
     let admission = w.capacity.snapshot();
     Ok(Json(
-        serde_json::json!({"protocol":"dt.worker/v1","generationFence":true,"reportParts":true,"gradleBuildCache":true,"host":w.host,
+        serde_json::json!({"protocol":"dt.worker/v1","laptopNetwork":cfg!(all(target_os="linux",target_env="musl")) && !w.host,"generationFence":true,"reportParts":true,"gradleBuildCache":true,"host":w.host,
         "ready":missing.is_empty(),"slots":admission.free.slots,"missing":missing,"admission":admission}),
     ))
 }
@@ -661,6 +673,7 @@ mod tests {
         let mut b = build();
         assert!(validate(&b, true).is_ok());
         b.routes.push(crate::Grant {
+            network: false,
             host: "orders.dev.example".into(),
             port: 443,
             capability: crate::nonce(),

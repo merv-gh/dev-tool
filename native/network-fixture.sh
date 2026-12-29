@@ -1,0 +1,33 @@
+#!/bin/sh
+# For disposable Linux CI runners only. Refuse to reuse an existing namespace.
+set -eu
+test "${DT_TEST_NATIVE_NETWORK:-}" = 1 || exit 1
+test ! -e /run/netns/dt-test
+if grep -Eq 'dt-(app|mirror|unrelated)\.test' /etc/hosts; then exit 1; fi
+sudo ip netns add dt-test
+fixture=''
+cleanup(){
+  if [ -n "$fixture" ]; then sudo kill "$fixture" 2>/dev/null || true; fi
+  sudo ip netns del dt-test || true
+  sudo sed -i '/# dt-network-test$/d' /etc/hosts
+}
+trap cleanup EXIT
+sudo ip link add dt-net type veth peer name app netns dt-test
+sudo ip address add 192.0.2.65/29 dev dt-net
+sudo ip link set dt-net up
+for ip in 66 67 68; do sudo ip -n dt-test address add "192.0.2.$ip/29" dev app; done
+sudo ip -n dt-test link set app up
+sudo ip -n dt-test link set lo up
+printf '192.0.2.66 dt-app.test # dt-network-test\n192.0.2.67 dt-mirror.test # dt-network-test\n192.0.2.68 dt-unrelated.test # dt-network-test\n' | sudo tee -a /etc/hosts >/dev/null
+sudo ip netns exec dt-test sudo -u "$(id -un)" "$(command -v node)" -e '
+  for (const p of [15441,15442]) {
+    require("node:net").createServer(s=>{
+      s.on("error",()=>{});
+      s.once("data",()=>{
+        if(s.remoteAddress==="192.0.2.65") s.end(s.localAddress+":"+s.localPort);
+        else s.destroy();
+      });
+    }).listen(p,"0.0.0.0");
+  }' &
+fixture=$!
+node native/ssh-smoke.cjs

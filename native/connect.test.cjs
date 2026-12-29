@@ -120,3 +120,25 @@ test('WebUI opt-in follows the registry without elevating role or changing envir
   assert.throws(()=>require('./connect.cjs').toolPolicy(dest,'enabled'),/customized/);
   assert.deepEqual(read(),custom);
 });
+test('private network targets require explicit VPN ranges and preserve existing grants and offline execution',t=>{
+  const {home,dest,config}=fixture(t);
+  const {laptopNetwork}=require('./connect.cjs');
+  config({dev:{},qa:{}});
+  connect(dest,home,'person@pc',pair);
+  const file=path.join(dest,'config.json');
+  const read=()=>JSON.parse(fs.readFileSync(file));
+  const before=read();
+  for(const ranges of ['0.0.0.0/0','10.1.0.1/16','127.0.0.0/8','169.254.0.0/16','10.4.0.0/16,','192.168.0.0/15'])
+    assert.throws(()=>laptopNetwork(dest,'vpn',ranges),/private IPv4/);
+  assert.throws(()=>laptopNetwork(dest,'vpn','10.1.0.0/16','qa'),/granted/);
+  assert.deepEqual(read(),before);
+  for(let i=0;i<2;i++)laptopNetwork(dest,'vpn','10.1.0.0/16, 172.16.0.0/12');
+  const after=read();
+  assert.deepEqual(after.server,before.server);
+  assert.deepEqual(after.tests.targets['lab-offline'],before.tests.targets['lab-offline']);
+  assert.deepEqual(after.execution.routes['lab-vpn'].allowedAddresses,['10.1.0.0/16','172.16.0.0/12']);
+  assert.equal(after.tests.targets['lab-vpn'].resolveDependencies,true);
+  assert.deepEqual(after.tests.targets['lab-vpn'].routes,['lab-vpn']);
+  assert.throws(()=>laptopNetwork(dest,'vpn','10.0.0.0/8'),/existing/);
+  assert.deepEqual(read(),after);
+});

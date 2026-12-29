@@ -151,3 +151,20 @@ lets the WebUI token discover and describe `pg_query`. A disabled tool,
 an administrator action and a second environment stayed unavailable. The
 test restored the original starter list and rejected changes to a custom
 list. PowerShell on macOS exercised the flags with a fixture executable.
+
+## Network namespace, DNS and TCP checks
+
+On a disposable Linux VM the worker launched a build with only a loopback
+interface. A separate network namespace hosted two authorized addresses
+and an unauthorized neighbor. The test exercised two DNS names from the
+laptop hosts file, two TCP ports, direct IP access and negative checks for
+both DNS and direct connections outside the approved CIDR. The TCP servers
+checked the source address. A real Gradle JUnit test contacted a private
+hostname using an ordinary Java socket. The same run exercised the separate
+named HTTPS route, the PostgreSQL protocol, coordinator restart, cancellation
+and interface loss. No labeled test containers or networks remained.
+
+The SSH fixture ran with the static Linux worker and Docker Engine. The
+test used a virtual Ethernet pair and synthetic services. It does not
+verify corporate network policy, Windows VPN driver behavior, Java
+credentials or reachability of a particular private repository.

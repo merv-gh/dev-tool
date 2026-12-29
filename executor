@@ -4,6 +4,9 @@ set -eu
 cd "$(dirname "$0")"
 export PATH="$HOME/.cargo/bin:$PATH"
 mode=${1:-up}
+if [ "$mode" = network-image ]; then
+  exec docker build --tag dt-network:1 - < native/network.Dockerfile
+fi
 if [ "$mode" = model-provider ]; then
   sh native/model-provider.sh
   export DT_WORKER_HOME="$PWD/.dt-worker" DT_WORKER_USER="$(id -u):$(id -g)"
@@ -18,6 +21,7 @@ fi
 if [ "${2:-}" = --pull ] && { [ "$mode" = worker ] || [ "$mode" = install-worker ]; }; then
   test "$(uname -s)" = Linux || { echo "Use a Linux Docker host for the worker" >&2; exit 1; }
   docker compose --env-file .env.worker -f native/compose.images.yml pull
+  docker build --tag dt-network:1 - < native/network.Dockerfile
 fi
 case "$mode" in
   init) exec "$bin/dt" "$@" ;;
@@ -65,5 +69,5 @@ UNIT
     systemctl --user daemon-reload
     exec systemctl --user enable --now dt-worker.service
     ;;
-  *) echo "usage: ./executor [up|init SSH_ALIAS|worker|install-worker|token|smoke|bench|webui-smoke] [--pull]" >&2; exit 2 ;;
+  *) echo "usage: ./executor [up|init SSH_ALIAS|worker|install-worker|token|smoke|bench|webui-smoke|model-provider|network-image] [--pull]" >&2; exit 2 ;;
 esac

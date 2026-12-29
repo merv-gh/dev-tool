@@ -138,7 +138,7 @@ the token's `tools` array directly instead.
 | --- | --- |
 | WebUI MCP calls to built-in connectors, including PostgreSQL, Consul and Bitbucket | The executor on the laptop uses its own DNS, credentials and VPN. Check that the selected environment is allowed. |
 | WebUI's paired OpenAI connection | The laptop contacts `LLM_BASE_URL` using its normal OS routing. |
-| Gradle, Maven or Node running in a worker build | Offline by default. A reviewed target can grant specific private HTTPS services through the laptop. See [private service setup](#enable-one-private-service). |
+| Gradle, Maven or Node running in a worker build | Offline by default. Use [the laptop network](#use-the-laptop-network-for-a-build) for private DNS and TCP, or grant [one private HTTPS service](#enable-one-private-service). |
 | Other PC containers, image pulls and browser processes | No automatic VPN forwarding. A service running on the PC needs its own approved connection or a laptop-side adapter. |
 
 ## OpenAI-compatible provider on the laptop VPN
@@ -519,6 +519,83 @@ with its length as a four-byte big-endian integer. It excludes status events.
   `FROM-CACHE` in the retained output. The count can understate hits in long
   builds. Omit the option for incompatible wrappers. Live targets always
   run with the build cache disabled.
+
+## Use the laptop network for a build
+
+Use this profile for trusted code that needs several internal APIs,
+artifact mirrors or database endpoints. The laptop resolves DNS names and
+opens TCP sockets on the configured VPN adapter. The application uses
+its regular hostnames and ports. No per-service proxy configuration is
+needed. Applications still need their own approved service credentials
+and certificate trust. The worker receives no laptop login or VPN keys.
+
+**Review which networks the PC may reach before enabling this profile.**
+Anyone who can submit code to this target can reach every TCP port in those
+networks, including by IP. Network access does not enforce read-only effects.
+Use service-side permissions and private test environments. Leave shared or
+untrusted projects on the offline targets. Use a single named HTTPS route
+when the client should reach only one service.
+
+1. Use the Linux x64 musl worker package on the PC. Prepare the small
+   network helper image with `./executor network-image` once. The
+   `./executor worker --pull` setup includes this step. This needs a local
+   Linux Docker daemon with network namespaces and nftables support.
+2. With the VPN connected, identify the Windows adapter name using
+   `Get-NetIPConfiguration`. For a known adapter, list its assigned
+   prefixes with `Get-NetRoute -InterfaceAlias 'Office VPN' -AddressFamily IPv4`.
+   Select only approved private ranges. The following adapter and ranges
+   are examples. Stop the previous executor first.
+
+   ```powershell
+   .\executor.ps1 connect -Builder pc -VpnInterface 'Office VPN' -VpnRanges '10.42.0.0/16,172.20.8.0/24'
+   ```
+
+   This adds the `lab-vpn` route and target to the paired home. The
+   default is the first configured environment. Use `-VpnEnv dev` to
+   select an environment already granted to the token. On macOS use
+   `node native/connect.cjs --laptop-network "$DT_HOME" utun8 '10.42.0.0/16' dev`
+   and restart the executor. A conflicting target or route requires
+   manual review. For a multihomed adapter set the approved IPv4
+   `vpnSource` on the route in the paired config. To disable access,
+   remove both `tests.targets.lab-vpn` and `execution.routes.lab-vpn`
+   and restart.
+3. Call `test_targets` with `{"probe":"lab-vpn","profile":"gradle"}`.
+   This checks permissions, image presence, worker capacity and the VPN
+   socket binding. It does not attempt a live connection. Select
+   `"target":"lab-vpn"` on `test_run` to allow network access, including
+   Gradle or Maven downloads from approved private mirrors. Subsequent
+   starts need only `.\executor.ps1 connect -Builder pc`.
+
+The worker creates a private network namespace with no external interface.
+A short-lived helper has `NET_ADMIN` only inside that namespace to install
+local routing rules. It exits before the build starts. The application
+and relay run without capabilities. DNS A queries go to the laptop.
+Both returned addresses and direct TCP destinations must match the
+configured IPv4 ranges. Addresses assigned to the laptop itself are
+rejected. The broker pins outbound TCP sockets to the VPN. The local
+relay accepts TCP before the remote connection is established, so check
+the application response to verify reachability. Revoking the grant,
+losing the VPN adapter or losing SSH cuts off access. No direct PC route
+is used as a fallback.
+
+This mode supports up to 32 simultaneous requests per run, a one-hour
+maximum grant, and 64 MiB per direction per TCP stream. It does not
+provide IPv6, general UDP, public Internet access or host-wide routing.
+Use preloaded images and caches for large public dependencies. The
+generated policy accepts RFC 1918 IPv4 prefixes only. No listener is
+exposed to other containers.
+
+## Diagnose a lost SSH connection
+
+Run `.\executor.ps1 doctor` in another PowerShell window while the
+executor is running. It uses the paired SSH alias without creating new
+forwards and tests the PC worker, WebUI and the reverse MCP port.
+`MCP-HTTP-403` is the expected rejection of the unauthenticated test.
+If SSH itself times out, check that the VPN permits a LAN connection to
+the PC. A working PC with a failed reverse port can indicate a stopped
+executor, a previous session holding the ports, or a stale connection
+after a network change. Stop duplicate laptop executors. The coordinator
+retries SSH every five seconds. Never disable host key verification.
 
 ## Enable one private service
 

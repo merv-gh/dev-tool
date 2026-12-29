@@ -9,6 +9,7 @@ on:
       - 'lib/access.js'
       - 'lib/config.js'
       - 'lib/model-gateway.js'
+      - 'lib/tools-discovery.js'
       - 'lib/tools-runtime.js'
       - 'lib/runtime-admin.js'
       - 'lib/tools-global-context.js'
@@ -121,11 +122,22 @@ jobs:
           sudo ip address add 192.0.2.18/32 dev dt-fixture
           sudo ip link set dt-fixture up
           echo '192.0.2.18 dt-private.test' | sudo tee -a /etc/hosts
-          DT_TEST_NATIVE_DOCKER=1 DT_TEST_NATIVE_HTTPS=1 DT_TEST_NATIVE_FLAP=1 node native/ssh-smoke.cjs
+          # The networkless helper runs the static worker binary in Alpine.
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --locked --release --target x86_64-unknown-linux-musl --manifest-path native/Cargo.toml --bins
+          ./executor network-image
+          DT_BUILD_PROFILE=x86_64-unknown-linux-musl/release DT_TEST_NATIVE_DOCKER=1 DT_TEST_NATIVE_HTTPS=1 DT_TEST_NATIVE_FLAP=1 DT_TEST_NATIVE_NETWORK=1 sh native/network-fixture.sh
           DT_WORKER_USER=1000:1000 DT_WORKER_HOME=/tmp/worker DT_UI_TOKEN=fixture WEBUI_SECRET_KEY=fixture docker compose -f native/compose.pc.yml config --quiet
       - run: |
           set -eu
-          node native/package.cjs native/target/release preview
+          if [ "$RUNNER_OS" = Linux ]; then
+            export TARGET=x86_64-unknown-linux-musl
+            node native/package.cjs native/target/$TARGET/release preview
+          else
+            node native/package.cjs native/target/release preview
+          fi
           mkdir extracted
           case "$RUNNER_OS" in
             Windows)

@@ -109,14 +109,61 @@ function toolPolicy(home,mode) {
   if ((mode==='enabled')===!Object.hasOwn(token,'tools'))return;
   if (mode==='enabled') delete token.tools;
   else token.tools=starter;
+  publishConfig(file,cfg);
+}
+function publishConfig(file,cfg){
   const tmp=file+'.'+require('node:crypto').randomUUID()+'.tmp';
   try {
     fs.writeFileSync(tmp,JSON.stringify(cfg,null,2)+'\n',{mode:0o600,flag:'wx'});
     fs.renameSync(tmp,file);
   } finally { fs.rmSync(tmp,{force:true}); }
 }
+function privateRanges(list) {
+  const ranges=[...new Set(list.split(',').map(s=>s.trim()))];
+  if (ranges.length>32) throw Error('Use up to 32 private IPv4 networks.');
+  for (const range of ranges) {
+    const [ip,len,...extra]=range.split('/');
+    const [a,b]=ip.split('.').map(Number);
+    const bits=Number(len);
+    const min=a===10?8:a===172&&b>=16&&b<=31?12:a===192&&b===168?16:33;
+    const value=ip.split('.').reduce((n,x)=>n*256+Number(x),0);
+    if(extra.length||!require('node:net').isIPv4(ip)||!/^\d{1,2}$/.test(len)||bits<min||bits>32||value%2**(32-bits))
+      throw Error('Use comma-separated private IPv4 network addresses with CIDR prefixes, for example 10.42.0.0/16.');
+  }
+  return ranges;
+}
+function laptopNetwork(home,vpnInterface,ranges,envName){
+  const file=path.join(home,'config.json');
+  if (!fs.lstatSync(file).isFile()) throw Error('Expected a regular paired config.json.');
+  const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
+  const environment=envName||Object.keys(cfg.envs||{})[0];
+  const ui=cfg.server?.accessTokens?.find(t=>t.id==='lab-ui');
+  if(!vpnInterface?.trim()||!ranges||cfg.execution?.workers?.lab?.transport!=='openssh'||
+     !Object.hasOwn(cfg.envs||{},environment)||ui?.role!=='user'||ui.revoked||
+     ui.token!=='${DT_UI_TOKEN}'||!ui.envs?.includes(environment))
+    throw Error('Use a paired home, a VPN adapter, private ranges and an environment granted to lab-ui.');
+  const name='lab-vpn';
+  const route={network:true,worker:'lab',environment,dependency:name,vpnInterface,
+    allowedAddresses:privateRanges(ranges),ttlSeconds:3600};
+  const revision=require('node:crypto').createHash('sha256').update(JSON.stringify(route)).digest('hex');
+  const target={worker:'lab',principals:['lab-ui'],reviewed:true,kind:'live-dev',allowLive:true,
+    environment,effects:'read-only',deployment:{revision},resolveDependencies:true,
+    dependencies:[{id:name,environment,kind:'vpn-network',access:'read-only'}],routes:[name]};
+  cfg.execution.routes??={};
+  for(const [entries,expected] of [[cfg.execution.routes,route],[cfg.tests.targets,target]]){
+    if(Object.hasOwn(entries,name)&&!require('node:util').isDeepStrictEqual(entries[name],expected))
+      throw Error('Review the existing lab-vpn route and target in the paired config.json before changing them.');
+    entries[name]=expected;
+  }
+  publishConfig(file,cfg);
+}
 if (require.main===module) {
   try {
+    if(process.argv[2]==='--laptop-network'){
+      laptopNetwork(...process.argv.slice(3));
+      console.error('Configured lab-vpn. Trusted test code on this target can reach every TCP port in the approved ranges. Offline targets are unchanged.');
+      return;
+    }
     if(process.argv[2]==='--webui-tools'){
       toolPolicy(process.argv[3],process.argv[4]);
       console.error(process.argv[4]==='enabled'
@@ -128,4 +175,4 @@ if (require.main===module) {
     console.error('Created a separate paired home for '+count+' environment(s). WebUI access is limited to the first environment. VPN routes are off.');
   } catch(e) { console.error(e instanceof SyntaxError?'Invalid source configuration':e.message); process.exitCode=1; }
 }
-module.exports={connect,toolPolicy};
+module.exports={connect,toolPolicy,laptopNetwork};

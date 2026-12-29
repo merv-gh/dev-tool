@@ -1,20 +1,33 @@
-param([ValidateSet("up","connect","init","token","smoke","bench","build")][string]$Mode = "up", [string]$SshAlias,
+param([ValidateSet("up","connect","init","token","smoke","bench","build","doctor")][string]$Mode = "up", [string]$SshAlias,
       [string]$SourceHome, [string]$Pc, [string]$PairedHome = "$env:LOCALAPPDATA\dev-tool\paired",
       [ValidateSet("auto","cargo","docker","pc")][string]$Builder = "auto",
       [switch]$UseLaptopModels, [string]$ModelEnv,
-      [switch]$UseEnabledTools, [switch]$UseStarterTools)
+      [switch]$UseEnabledTools, [switch]$UseStarterTools,
+      [string]$VpnInterface, [string]$VpnRanges, [string]$VpnEnv)
 $ErrorActionPreference = 'Stop'
 $PairedHome = [System.IO.Path]::GetFullPath($PairedHome)
-if (($UseLaptopModels -or $ModelEnv -or $UseEnabledTools -or $UseStarterTools) -and $Mode -ne "connect") {
+if (($UseLaptopModels -or $ModelEnv -or $UseEnabledTools -or $UseStarterTools -or $VpnInterface -or $VpnRanges -or $VpnEnv) -and $Mode -ne "connect") {
     throw "Use connect for WebUI model and tool options."
 }
 if ($UseEnabledTools -and $UseStarterTools) { throw "Choose one WebUI tool policy." }
+if (($VpnInterface -or $VpnRanges -or $VpnEnv) -and !($VpnInterface -and $VpnRanges)) {
+    throw "Provide both -VpnInterface and -VpnRanges."
+}
 if ($Mode -eq "connect") {
     if ($SourceHome) { $SourceHome = (Resolve-Path -LiteralPath $SourceHome).Path }
     if ($SourceHome -and -not $Pc) { throw "Use -SourceHome and -Pc user@host together for first setup." }
     if ($Pc -and -not $SourceHome -and $Builder -ne "pc") { throw "Use connect without import arguments after first setup." }
 }
 $sshConfig = Join-Path $PairedHome "ssh.config"
+if ($Mode -eq "doctor") {
+    if (-not (Test-Path -LiteralPath $sshConfig -PathType Leaf)) { throw "Missing paired ssh.config." }
+    Write-Output "Testing SSH from this laptop without creating forwards..."
+    & ssh -F $sshConfig -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes -o ForwardAgent=no -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 dt-lab 'echo SSH-connected; systemctl --user is-active dt-worker.service; curl -sS --max-time 4 --fail http://127.0.0.1:3000/health; echo; curl -sS --max-time 5 -o /dev/null -w "MCP-HTTP-%{http_code}" http://127.0.0.1:14000/mcp'
+    if ($LASTEXITCODE -eq 255) { throw "SSH failed before a working session. Check laptop to PC LAN access with the VPN connected, host key and login." }
+    if ($LASTEXITCODE -ne 0) { throw "PC reachable. Check whether the executor is running and the reverse tunnel responds." }
+    Write-Output " A 401 or 403 is expected for this unauthenticated MCP check."
+    exit 0
+}
 $oldProfile = $env:DT_BUILD_PROFILE
 Push-Location $PSScriptRoot
 try {
@@ -53,6 +66,10 @@ try {
         if ($UseEnabledTools -or $UseStarterTools) {
             $policy = if ($UseEnabledTools) { "enabled" } else { "starter" }
             & node native/connect.cjs --webui-tools $PairedHome $policy
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+        if ($VpnInterface) {
+            & node native/connect.cjs --laptop-network $PairedHome $VpnInterface $VpnRanges $VpnEnv
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
         $oldHome, $oldConfig = $env:DT_HOME, $env:DT_SSH_CONFIG
