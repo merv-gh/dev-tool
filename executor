@@ -8,6 +8,11 @@ if [ "${1:-}" = test ] || [ "${1:-}" = sync ]; then
   if [ "$command" = test ]; then command=test-local; fi
   exec node "$(dirname "$0")/dist/dt.js" "$command" "$@"
 fi
+if [ "${1:-}" = up ] && [ -n "${2:-}" ]; then
+  test "$#" -eq 2 && test -f "$2/config.json" || { echo "Use ./executor up <folder containing config.json>" >&2; exit 2; }
+  DT_HOME=$(cd "$2" && pwd -P)
+  export DT_HOME
+fi
 cd "$(dirname "$0")"
 export PATH="$HOME/.cargo/bin:$PATH"
 mode=${1:-up}

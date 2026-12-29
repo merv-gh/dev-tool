@@ -1,7 +1,7 @@
 {
   "protocol": "dt.repo-source/v1",
   "repo": "dev-tool",
-  "sourceDigest": "60d8cd71f1d54193e172a47d175ddb147335b8b3111859555adbd6614d3a0841",
+  "sourceDigest": "f9d2befc3465211d9d92f273616f13a34c652766723b86ccb75cb217aea55441",
   "machines": [
     {
       "id": "IO.atomic-file",
@@ -2766,7 +2766,7 @@
       "consumers": [
         {
           "file": "lib/testrun.js",
-          "line": 596,
+          "line": 604,
           "snippet": "const lifecycle = require('./state-machine').create(require('./lifecycles').testInvocation);"
         }
       ],
@@ -2806,7 +2806,7 @@
       "consumers": [
         {
           "file": "lib/testrun.js",
-          "line": 557,
+          "line": 565,
           "snippet": "const evidence = require('./state-machine').create(require('./lifecycles').testProof);"
         }
       ],

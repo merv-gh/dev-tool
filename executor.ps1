@@ -6,6 +6,26 @@ param([ValidateSet("up","connect","init","token","smoke","bench","build","doctor
       [switch]$ExecutorNetwork, [string]$VpnInterface, [string]$VpnRanges, [string]$VpnEnv)
 $ErrorActionPreference = 'Stop'
 $PairedHome = [System.IO.Path]::GetFullPath($PairedHome)
+# A normal start reuses the established pairing. Never silently relink a
+# different private home or grant new PC, network or tool access.
+if (!$PSBoundParameters.ContainsKey('Mode')) {
+    if ($Pc) { $Mode = "connect" }
+    elseif (Test-Path -LiteralPath (Join-Path $PairedHome "ssh.config") -PathType Leaf) {
+        if ($SourceHome) {
+            $link = Join-Path $PairedHome "source-home"
+            $folder = (Resolve-Path -LiteralPath $SourceHome).Path
+            if (!(Test-Path -LiteralPath $link -PathType Leaf) -or (Get-Content -LiteralPath $link -Raw -Encoding UTF8).Trim() -ne $folder) {
+                throw "Another or older pairing exists. Use connect -SourceHome to link this folder explicitly, or up -SourceHome to run locally."
+            }
+            $SourceHome = $null
+        }
+        $Mode = "connect"
+    }
+}
+if ($Mode -eq "up" -and $SourceHome) {
+    $SourceHome = (Resolve-Path -LiteralPath $SourceHome).Path
+    if (!(Test-Path -LiteralPath (Join-Path $SourceHome "config.json") -PathType Leaf)) { throw "Choose a folder containing config.json." }
+}
 if (($UsePcSemantic -or $UseLaptopModels -or $ModelEnv -or $UseEnabledTools -or $UseStarterTools -or $WebUIEnvs -or $ExecutorNetwork -or $VpnInterface -or $VpnRanges -or $VpnEnv) -and $Mode -ne "connect") {
     throw "Use connect for WebUI model and tool options."
 }
@@ -144,6 +164,13 @@ try {
             $env:DT_HOME = $oldHome
             $env:DT_SSH_CONFIG = $oldConfig
         }
+    }
+    elseif ($Mode -eq "up" -and $SourceHome) {
+        $oldHome = $env:DT_HOME
+        try {
+            $env:DT_HOME = $SourceHome
+            & $bin up
+        } finally { $env:DT_HOME = $oldHome }
     }
     elseif ($Mode -eq "smoke") { & node native/smoke.cjs }
     elseif ($Mode -eq "bench") { & node native/smoke.cjs --bench }

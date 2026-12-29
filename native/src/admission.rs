@@ -59,6 +59,10 @@ impl Resources {
                 + relays * RELAY.cpu_millis,
         }
     }
+    pub fn routed(postgres: bool, routes: usize, network: bool) -> Self {
+        // A database on a laptop network uses a second relay for loopback.
+        Self::build(postgres, routes + usize::from(postgres && network))
+    }
     pub fn fits(self, limit: Self) -> bool {
         self.slots <= limit.slots
             && self.memory_mib <= limit.memory_mib

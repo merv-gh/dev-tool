@@ -118,6 +118,9 @@ jobs:
           curl --fail --retry 3 https://repo.maven.apache.org/maven2/org/hamcrest/hamcrest/2.2/hamcrest-2.2.jar -o "$DT_HAMCREST_JAR"
           echo "8e495b634469d64fb8acfa3495a065cbacc8a0fff55ce1e31007be4c16dc57d3  $DT_JUNIT_JAR" | sha256sum --check
           echo "5e62846a89f05cd78cd9c1a553f340d002458380c320455dd1f8fc5497a8a1c1  $DT_HAMCREST_JAR" | sha256sum --check
+          export DT_POSTGRES_JAR="$RUNNER_TEMP/postgresql.jar"
+          curl --fail --retry 3 https://repo.maven.apache.org/maven2/org/postgresql/postgresql/42.3.8/postgresql-42.3.8.jar -o "$DT_POSTGRES_JAR"
+          echo "b0eb10c469bb409447914fa6ec4076212779c7a7e93844bf3136b8884e2b6989  $DT_POSTGRES_JAR" | sha256sum --check
           # Only on this disposable runner. Give the fixture a dedicated /32.
           sudo ip link add dt-fixture type dummy
           sudo ip address add 192.0.2.18/32 dev dt-fixture

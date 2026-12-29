@@ -296,3 +296,40 @@ test('change worker must see checkout-specific impact before edits, including in
  assert.equal(A.run(scope,()=>W.read(workspace,notes.path,{lineNumbers:false})).text,notes.content);
  assert.equal(A.run(scope,()=>W.read(workspace,file,{lineNumbers:false})).text,edit.content);
 }));
+
+test('paired task runs project tests without injecting unsupported local proof options',async t=>{
+  const owner=identity('lab-ui','pc-task','user');
+  const P=require('../lib/continuation'),W=require('../lib/workspace');
+  const prev=[process.env.DT_NATIVE_URL,process.env.DT_NATIVE_TOKEN];
+  t.after(()=>{
+    ['DT_NATIVE_URL','DT_NATIVE_TOKEN'].forEach((key,i)=>{if(prev[i]===undefined)delete process.env[key];else process.env[key]=prev[i];});
+    config();
+  });
+  const worker=structuredClone(require('../native/config.example.json'));
+  config({tests:worker.tests,execution:worker.execution});
+  process.env.DT_NATIVE_URL='http://127.0.0.1:12345';
+  process.env.DT_NATIVE_TOKEN='fixture';
+  const builds=[];
+  t.mock.method(require('../lib/native-runner'),'run',async args=>{
+    builds.push(args);
+    return {runner:{placement:'remote'},code:0,ms:20,out:'ok',cases:[{class:'demo.PriceTest',name:'prices',status:'passed'}]};
+  });
+  await A.run(owner,async()=>{
+    requests=[];
+    const task=P.create({task_id:'PC-BUILD',title:'Check PC tests'});
+    const workspace=await A.run({...owner,storyId:'task:'+task.id},async()=>{
+      const {id}=await W.create({name:'pc-tests'});
+      W.write(id,'build.gradle',{content:"plugins { id 'java' }"});
+      return id;
+    });
+    P.checkpoint({id:task.id,expected_revision:task.revision,workspaces:[workspace]});
+    brain=payload=>payload.messages.some(m=>m.role==='assistant') ? response('Done.') : response([call('pc','test_run',{workspace})]);
+    const run=await H.start({task:task.id,mode:'change',title:'Check build',goal:'Run tests',repositories:['LOCAL/pc-tests'],allow_model:true});
+    const final=await until(run.id,r=>['completed','needs_attention'].includes(r.state));
+    const reply=requests.at(-1).messages.find(m=>m.tool_call_id==='pc');
+    assert.equal(builds.length,1,reply?.content || final.reason);
+    assert.equal(builds[0].target.metadata.id,'lab-offline');
+    assert.match(reply.content,/passed/);
+    assert.doesNotMatch(reply.content,/JaCoCo/);
+  });
+});

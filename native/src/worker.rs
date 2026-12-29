@@ -149,7 +149,11 @@ impl Worker {
                 .any(|p| p.scope.is_empty() || p.scope == b.scope),
             "workspace has pending cleanup"
         );
-        let requested = Resources::build(b.postgres, b.routes.len());
+        let requested = Resources::routed(
+            b.postgres,
+            b.routes.len(),
+            b.routes.iter().any(|r| r.network),
+        );
         let ticket =
             self.capacity
                 .submit(b.lane.clone().unwrap_or_default(), requested, encoded.len())?;
@@ -384,11 +388,23 @@ fn validate(b: &Build, host: bool) -> Result<()> {
             )
         }
     }
+    let network_db = b.postgres && !b.routes.is_empty();
+    if network_db {
+        ensure!(
+            b.routes.len() == 1
+                && b.routes[0].network
+                && b.database.is_some()
+                && b.database_context.as_ref().is_some_and(|s| id(s)),
+            "network PostgreSQL requires one laptop route and a database context"
+        );
+    } else {
+        ensure!(b.database_context.is_none(), "unexpected database context");
+    }
     let prepare = b.database.as_ref().is_some_and(|c| c.prepare_only);
     if let Some(c) = &b.database {
         c.validate()?;
         ensure!(
-            b.postgres && !host && b.lane.is_some() && b.routes.is_empty() && b.bindings.is_empty(),
+            b.postgres && !host && b.lane.is_some() && b.bindings.is_empty(),
             "database choice requires isolated PostgreSQL"
         );
         ensure!(
@@ -417,7 +433,6 @@ fn validate(b: &Build, host: bool) -> Result<()> {
         if r.network {
             ensure!(
                 b.routes.len() == 1
-                    && !b.postgres
                     && b.bindings.is_empty()
                     && r.port == 0
                     && r.host.is_empty()
@@ -585,7 +600,7 @@ async fn environments(
 async fn info(State(w): State<Worker>) -> Json<serde_json::Value> {
     let admission = w.capacity.snapshot();
     Json(serde_json::json!({
-        "protocol":"dt.worker/v1","serviceLeases":w.leases.is_some(),"gradleRepository":!w.host,"postgresSnapshots":!w.host,"laptopNetwork":cfg!(all(target_os="linux",target_env="musl")) && !w.host,"generationFence":true,"reportParts":true,"gradleBuildCache":true,
+        "protocol":"dt.worker/v1","serviceLeases":w.leases.is_some(),"gradleRepository":!w.host,"postgresSnapshots":!w.host,"networkPostgres":cfg!(all(target_os="linux",target_env="musl")) && !w.host,"laptopNetwork":cfg!(all(target_os="linux",target_env="musl")) && !w.host,"generationFence":true,"reportParts":true,"gradleBuildCache":true,
         "host":w.host,"slots":admission.total.slots,"admission":admission
     }))
 }
@@ -600,7 +615,7 @@ async fn probe(
     };
     let admission = w.capacity.snapshot();
     Ok(Json(
-        serde_json::json!({"protocol":"dt.worker/v1","serviceLeases":w.leases.is_some(),"gradleRepository":!w.host,"postgresSnapshots":!w.host,"laptopNetwork":cfg!(all(target_os="linux",target_env="musl")) && !w.host,"generationFence":true,"reportParts":true,"gradleBuildCache":true,"host":w.host,
+        serde_json::json!({"protocol":"dt.worker/v1","serviceLeases":w.leases.is_some(),"gradleRepository":!w.host,"postgresSnapshots":!w.host,"networkPostgres":cfg!(all(target_os="linux",target_env="musl")) && !w.host,"laptopNetwork":cfg!(all(target_os="linux",target_env="musl")) && !w.host,"generationFence":true,"reportParts":true,"gradleBuildCache":true,"host":w.host,
         "ready":missing.is_empty(),"slots":admission.free.slots,"missing":missing,"admission":admission}),
     ))
 }
@@ -704,6 +719,7 @@ mod tests {
             lease: None,
             repository: None,
             database: None,
+            database_context: None,
             lane: None,
             generation: 1,
             run: crate::nonce(),
@@ -726,6 +742,39 @@ mod tests {
             resolve_dependencies: false,
             bindings: Default::default(),
         }
+    }
+
+    #[test]
+    fn network_postgres_requires_context_and_both_resource_reservations() {
+        let mut b = build();
+        b.routes.push(crate::Grant {
+            network: true,
+            host: String::new(),
+            port: 0,
+            capability: crate::nonce(),
+        });
+        b.resolve_dependencies = true;
+        b.postgres = true;
+        b.lane = Some(crate::admission::Lane {
+            principal: crate::nonce(),
+            story: crate::nonce(),
+        });
+        assert!(validate(&b, false).is_err());
+        b.database = Some(serde_json::from_str(r#"{"mode":"fresh"}"#).unwrap());
+        assert!(validate(&b, false).is_err());
+        b.database_context = Some(crate::nonce());
+        validate(&b, false).unwrap();
+        assert!(validate(&b, true).is_err());
+        assert_eq!(Resources::routed(true, 1, true), Resources::build(true, 2));
+        b.routes[0].network = false;
+        b.routes[0].host = "test.invalid".into();
+        b.routes[0].port = 443;
+        assert!(validate(&b, false).is_err());
+        b.routes.clear();
+        b.resolve_dependencies = false;
+        assert!(validate(&b, false).is_err());
+        b.database_context = None;
+        validate(&b, false).unwrap();
     }
 
     #[tokio::test]

@@ -194,6 +194,43 @@ impl Coordinator {
         }
         Ok(out)
     }
+    // A caller may combine its existing paired network and scratch grants
+    // only on explicit request. No new destination or database is implicit.
+    fn database_context(
+        &self,
+        name: &str,
+        routes: &[(String, Route)],
+        requested: bool,
+    ) -> Result<Option<String>> {
+        if !requested || routes.is_empty() {
+            return Ok(None);
+        }
+        let network = &self.config["tests"]["targets"][name];
+        let pg = &self.config["tests"]["targets"]["lab-pg"];
+        let grants_ui = |target: &Value| {
+            target["principals"]
+                .as_array()
+                .is_some_and(|p| p.iter().any(|id| id == "lab-ui"))
+        };
+        ensure!(
+            matches!(name, "lab-executor" | "lab-vpn")
+                && self.worker == "lab"
+                && !self.local
+                && routes.len() == 1
+                && routes[0].1.network
+                && network["postgres"] != true
+                && grants_ui(network)
+                && grants_ui(pg)
+                && pg["postgres"] == true
+                && pg["resolveDependencies"] != true
+                && self.routes("lab-pg", "lab", &BTreeMap::new())?.is_empty(),
+            "network database requires reviewed lab-pg and laptop network targets"
+        );
+        Ok(Some(digest(serde_json::to_vec(&(
+            name,
+            &routes[0].1.environment,
+        ))?)))
+    }
     fn lease_targets(&self) -> Result<()> {
         ensure!(
             !self.local && self.worker == "lab" && self.unchanged(),
@@ -247,7 +284,9 @@ impl Coordinator {
             "dispatch cancelled"
         );
         let routes = self.routes(&q.target, &q.worker, &q.bindings)?;
-        let postgres = self.config["tests"]["targets"][&q.target]["postgres"] == true;
+        let database_context = self.database_context(&q.target, &routes, q.database.is_some())?;
+        let postgres = database_context.is_some()
+            || self.config["tests"]["targets"][&q.target]["postgres"] == true;
         let info: Value = self
             .request(Method::GET, "info")
             .send()
@@ -303,12 +342,21 @@ impl Coordinator {
             ensure!(
                 postgres
                     && !self.local
-                    && routes.is_empty()
+                    && (routes.is_empty() || database_context.is_some())
                     && q.lane.is_some()
                     && q.bindings.is_empty(),
                 "database choice requires isolated PostgreSQL"
             );
-            if let Some(modes) = self.config["tests"]["targets"][&q.target].get("postgresModes") {
+            let policy = if database_context.is_some() {
+                ensure!(
+                    info["networkPostgres"] == true,
+                    "update the Linux worker for PostgreSQL with laptop routing"
+                );
+                "lab-pg"
+            } else {
+                &q.target
+            };
+            if let Some(modes) = self.config["tests"]["targets"][policy].get("postgresModes") {
                 ensure!(
                     modes
                         .as_array()
@@ -325,7 +373,7 @@ impl Coordinator {
         }
         let lane = if let Some(admission) = info.get("admission") {
             let limits: Snapshot = serde_json::from_value(admission.clone())?;
-            let requested = Resources::build(postgres, routes.len());
+            let requested = Resources::routed(postgres, routes.len(), database_context.is_some());
             ensure!(
                 requested.fits(limits.total),
                 "worker capacity exceeded: need {} MiB and {} milli-CPUs, limit {} MiB and {} milli-CPUs",
@@ -386,6 +434,7 @@ impl Coordinator {
             lease: q.lease,
             repository: q.repository,
             database: q.database,
+            database_context,
             lane,
             generation,
             run: run.clone(),
@@ -635,11 +684,16 @@ async fn semantic(State(c): State<Coordinator>, req: Request) -> Response {
     .await
 }
 
+async fn configuration(State(c): State<Coordinator>) -> Json<Value> {
+    Json(json!({"current": c.unchanged()}))
+}
+
 async fn probe(State(c): State<Coordinator>, Json(q): Json<Probe>) -> Api<Value> {
     let result = async {
         ensure!(c.unchanged(), "changed configuration, restart dt");
         let routes = c.routes(&q.target, &q.worker, &q.bindings)?;
-        let pg = c.config["tests"]["targets"][&q.target]["postgres"] == true;
+        let context=c.database_context(&q.target,&routes,q.database_owner.is_some())?;
+        let pg = context.is_some() || c.config["tests"]["targets"][&q.target]["postgres"] == true;
         ensure!(!pg || !c.local, "host mode cannot run PostgreSQL");
         for (_, r) in &routes {
             r.preflight().await?;
@@ -674,16 +728,21 @@ async fn probe(State(c): State<Coordinator>, Json(q): Json<Probe>) -> Api<Value>
         if routes.iter().any(|(_,r)|r.network) && q.tool==Tool::Gradle{
             result["gradleRepositorySupported"]=json!(info["gradleRepository"]==true);
         }
+        if routes.iter().any(|(_,r)|r.network) {
+            result["networkPostgres"]=json!(info["networkPostgres"]==true
+                && c.database_context(&q.target,&routes,true).is_ok());
+        }
         if pg {
             result["postgresSnapshots"]=json!(info["postgresSnapshots"]==true);
         }
         if let Some(owner)=q.database_owner {
-            ensure!(pg && routes.is_empty() && id(&owner) && info["postgresSnapshots"]==true,"probe a PostgreSQL target with an updated worker");
+            ensure!(pg && (routes.is_empty() || context.is_some() && info["networkPostgres"]==true) && id(&owner) && info["postgresSnapshots"]==true,"probe a PostgreSQL target with an updated worker");
+            let owner=crate::database::contextual_owner(owner,context.as_deref())?;
             result["databases"]=c.request(Method::GET,&format!("databases/{owner}")).send().await?.error_for_status()?.json().await?;
         }
         if let Some(admission)=info.get("admission") {
             let limits:Snapshot=serde_json::from_value(admission.clone())?;
-            let requested=Resources::build(pg,routes.len());
+            let requested=Resources::routed(pg,routes.len(),context.is_some());
             let fits=requested.fits(limits.total);
             result["admission"]=json!({"requested":requested,"total":limits.total,"free":limits.free,"queued":limits.queued,"fits":fits});
             if !fits{result["ready"]=json!(false);}
@@ -1180,6 +1239,7 @@ pub async fn up() -> Result<()> {
             "/job/{owner}/{job}/{scope}",
             get(native_job).delete(native_job),
         )
+        .route("/configuration", get(configuration))
         .route("/probe", post(probe))
         .route("/run/{scope}/{run}", get(status).delete(status))
         .layer(middleware::from_fn_with_state(c.clone(), verify))
@@ -1282,6 +1342,35 @@ mod recovery {
             capacity: Scheduler::new(Resources::slots(2)),
             local: false,
             journal,
+        }
+    }
+
+    #[test]
+    fn database_context_requires_reviewed_offline_and_live_grants() {
+        let home = tempfile::tempdir().unwrap();
+        let config = json!({
+            "tests":{"targets":{
+                "lab-pg":{"worker":"lab","kind":"local","reviewed":true,"postgres":true,"principals":["lab-ui"]},
+                "lab-executor":{"worker":"lab","kind":"live-dev","reviewed":true,"allowLive":true,"effects":"read-only",
+                    "principals":["lab-ui"],"environment":"dev","routes":["vpn"],
+                    "dependencies":[{"id":"test","environment":"dev","access":"read-only","kind":"vpn-network"}]}
+            }},
+            "execution":{"routes":{"vpn":{"worker":"lab","environment":"dev","dependency":"test",
+                "network":true,"executorRouting":true,"allowedAddresses":[],"ttlSeconds":300}}}
+        });
+        let mut c = fixture(home.path(), String::new(), config);
+        let routes = c.routes("lab-executor", "lab", &BTreeMap::new()).unwrap();
+        let context =
+            |c: &Coordinator, requested| c.database_context("lab-executor", &routes, requested);
+        assert!(context(&c, true).unwrap().is_some());
+        assert_eq!(context(&c, false).unwrap(), None);
+        assert!(c.database_context("another", &routes, true).is_err());
+        let original = c.config.clone();
+        for change in ["reviewed", "postgres", "principals"] {
+            c.config = original.clone();
+            Arc::make_mut(&mut c.config)["tests"]["targets"]["lab-pg"][change] = json!(false);
+            assert!(context(&c, true).is_err());
+            assert_eq!(context(&c, false).unwrap(), None);
         }
     }
 

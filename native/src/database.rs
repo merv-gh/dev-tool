@@ -110,6 +110,17 @@ pub fn owner(scope: &str, principal: &str) -> Result<String> {
     ensure!(id(scope) && id(principal), "missing database owner");
     Ok(digest(format!("postgres-v1/{scope}/{principal}")))
 }
+// Never let an offline reference, or a reference from another VPN
+// environment, become readable by a build with a different network grant.
+pub fn contextual_owner(owner: String, context: Option<&str>) -> Result<String> {
+    ensure!(id(&owner), "invalid database owner");
+    if let Some(key) = context {
+        ensure!(id(key), "invalid database context");
+        Ok(digest(format!("postgres-network-v1/{owner}/{key}")))
+    } else {
+        Ok(owner)
+    }
+}
 pub fn list(db: &Connection, owner: &str) -> Result<Vec<serde_json::Value>> {
     ensure!(id(owner), "invalid database owner");
     let mut q=db.prepare("SELECT name,revision,expires,length(data) FROM pg_snapshots WHERE owner=? AND expires>? ORDER BY name")?;
@@ -126,7 +137,12 @@ impl Session {
             &b.scope,
             &b.lane.as_ref().context("missing database owner")?.principal,
         )?;
-        Self::load(db, owner, choice).map(Some)
+        Self::load(
+            db,
+            contextual_owner(owner, b.database_context.as_deref())?,
+            choice,
+        )
+        .map(Some)
     }
     fn load(db: &Connection, owner: String, c: &Choice) -> Result<Self> {
         purge(db)?;
@@ -358,6 +374,17 @@ mod tests {
                 expires_at: Some(now() + 60),
             },
         }
+    }
+    #[test]
+    fn network_databases_never_reuse_offline_or_other_environment_references() {
+        let original = owner(&nonce(), &nonce()).unwrap();
+        let dev = digest("lab-executor/dev");
+        let qa = digest("lab-executor/qa");
+        let key = contextual_owner(original.clone(), Some(&dev)).unwrap();
+        assert_eq!(original, contextual_owner(original.clone(), None).unwrap());
+        assert_ne!(key, original);
+        assert_ne!(key, contextual_owner(original.clone(), Some(&qa)).unwrap());
+        assert_eq!(key, contextual_owner(original, Some(&dev)).unwrap());
     }
     #[test]
     fn cancelled_and_unsuccessful_runs_never_publish() {

@@ -142,6 +142,8 @@ pub struct Build {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database: Option<database::Choice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database_context: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lane: Option<admission::Lane>,
     pub generation: u64,
     pub run: String,

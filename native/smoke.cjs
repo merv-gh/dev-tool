@@ -10,10 +10,10 @@ const bench = process.argv.includes('--bench');
 const token = randomBytes(32).toString('hex');
 const config = {
   envs:{dev:{}}, tools:{enable:['all']},
-  server:{securityProfile:'team',accessTokens:[{id:'smoke',role:'user',token}]},
+  server:{securityProfile:'team',accessTokens:[{id:'lab-ui',role:'user',token}]},
   execution:{workers:{lab:{transport:'trusted-local',maxBuilds:2}}},
-  tests:{compileCheck:false,waitMs:45000,timeoutMs:60000,targets:{
-    lab:{worker:'lab',kind:'local',principals:['smoke'],reviewed:true,gradleBuildCache:true,routes:[]},
+  tests:{webuiTarget:'lab',compileCheck:false,waitMs:45000,timeoutMs:60000,targets:{
+    lab:{worker:'lab',kind:'local',principals:['lab-ui'],reviewed:true,gradleBuildCache:true,routes:[]},
     denied:{worker:'lab',kind:'local',principals:['other'],reviewed:true,routes:[]}
   }}
 };
@@ -347,7 +347,8 @@ async function main(){
       report.text='<testsuite><testcase classname="smoke" name="fromGradle"/></testsuite>'
     } }`});
   }
-  const g=await call('test_run',{workspace:project.id,target:'lab',files});
+  await call('workspace_resume',{workspace:project.id});
+  const g=await call('test_run',{workspace:project.id,files});
   assert.equal(g.outcome,'passed',JSON.stringify(g));
   assert.equal(g.counts.passed,1);
   if(files.length===3){
@@ -362,6 +363,17 @@ async function main(){
    };
    const before=await observed(g.execution.host.run),after=await observed(second.execution.host.run);
    assert(before&&after&&before!==after,'expected two distinct JUnit executions');
+   const terminal={workspace:project.id,action:'run',command:'./gradlew test --tests smoke.SmokeTest',allow_build:true};
+   const job=await call('workspace_terminal',terminal);
+   const started=Date.now();
+   let done;
+   do {
+    await delay(300);
+    done=await call('workspace_terminal',{workspace:project.id,action:'read',job:job.job});
+   } while(['running','queued'].includes(done.state) && Date.now()-started<90000);
+   assert.equal(done.outcome,'passed',JSON.stringify(done));
+   assert.equal(done.counts.passed,1);
+   console.log('Resumed workspace and Gradle wrapper terminal tests passed through MCP');
    const checkout=path.join(path.dirname(dir),project.id);
    fs.writeFileSync(path.join(checkout,files[2].path),files[2].content.replace('System.out.println','org.junit.Assert.fail'));
    const changed=await call('test_run',same);
@@ -377,6 +389,13 @@ async function main(){
   console.log('Gradle passed with '+(files.length===3?'JUnit':'synthetic report'));
  }
  if(process.platform!=='win32'){
+  // A hot edit to the private pairing invalidates the running coordinator.
+  // Never show a stale worker as usable or silently run the checkout locally.
+  fs.writeFileSync(path.join(home,'config.json'),JSON.stringify({...config,tests:{...config.tests,waitMs:4000}}));
+  const stale=await call('test_targets',{});
+  assert.equal(stale.configuration.current,false);
+  assert.equal(stale.targets.find(t=>t.id==='lab').available,false);
+  await assert.rejects(call('test_targets',{probe:'lab'}),/restart it with executor.ps1/);
   // Keep the same identity and job projection, revoke only the target grant.
   await stop();
   config.tests.targets.probe={...config.tests.targets.lab};

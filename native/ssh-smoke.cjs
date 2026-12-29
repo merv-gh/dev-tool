@@ -357,6 +357,7 @@ async function main(){
        }
        configurations { fixture }
        dependencies { fixture 'lab:demo:1' }
+       ${process.env.DT_POSTGRES_JAR?"dependencies { testRuntimeOnly 'lab:jdbc:1' }":""}
        assert configurations.fixture.singleFile.length() == file('junit.jar').length()
        println "Checking worker masking: " + project.nexusPassword
        test { systemProperty 'fixtureResolved','yes' }

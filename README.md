@@ -1,6 +1,6 @@
 # dev-tool (`dt`)
 
-[Native executor preview](docs/native-executor.md) runs builds on a Linux PC from a Windows or macOS laptop. After pairing, start with `./executor up` or `.\executor.ps1 up`. The current Compose deployment still uses `./run.sh up -d`.
+[Native executor preview](docs/native-executor.md) runs builds on a Linux PC from a Windows or macOS laptop. After pairing, start Windows with `.\executor.ps1` or use `./executor up` with the paired home on macOS. [Run tests and check permissions](docs/native-executor.md#run-tests-from-open-webui). The current Compose deployment still uses `./run.sh up -d`.
 
 [Mapping debugger](docs/mapping-debugger.md): inspect service responses beside raw Postgres, Kafka and Elasticsearch results, compare mapped fields, and retain named reproducible notebooks and inline snapshots. Open it from Admin → API client.
 

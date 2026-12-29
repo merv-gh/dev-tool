@@ -104,3 +104,35 @@ test('native user workspace hooks cannot prepare or compile on the laptop, inclu
   delete process.env.DT_NATIVE_URL;
   as('lab-ui',()=>assert.equal(C.getTests().compileCheck,true));
 });
+
+test('network PostgreSQL needs both grants and inherits the reviewed snapshot limits',t=>{
+  const file=path.join(home,'config.json'), original=fs.readFileSync(file);
+  const c=require('../lib/config'),cfg=JSON.parse(original);
+  process.env.DT_NATIVE_URL='http://127.0.0.1:12345';
+  t.after(()=>{delete process.env.DT_NATIVE_URL;fs.writeFileSync(file,original);c.reload();});
+  const save=()=>{fs.writeFileSync(file,JSON.stringify(cfg));c.reload();};
+  cfg.execution.routes.private={network:true,environment:'dev',dependency:'private',worker:'lab'};
+  const network={...live,env:{},routes:['private'],dependencies:[{id:'private',kind:'vpn-network',access:'read-only',environment:'dev'}]};
+  const db=cfg.tests.targets['lab-pg'];
+  db.postgresModes=['fresh'];
+  cfg.tests.targets['lab-executor']=network;
+  cfg.tests.targets['lab-vpn']=network;
+  cfg.tests.targets.unpaired=network;
+  save();
+  const select=(name,postgres)=>T.resolve(name,{inspection:true,postgres}).metadata;
+  const fresh={mode:'fresh'};
+  as('lab-ui',()=>{
+    for(const name of ['lab-executor','lab-vpn']){
+      assert.equal(select(name).postgres.default,'none');
+      assert.deepEqual(select(name,fresh).postgres.modes,['fresh']);
+      assert.throws(()=>select(name,{mode:'persistent',name:'test'}),/allowed postgres mode/);
+    }
+    assert.throws(()=>select('unpaired',fresh),/allowed postgres mode/);
+    db.principals=['other'];
+    save();
+    assert.equal(select('lab-executor').postgres,undefined);
+    assert.throws(()=>select('lab-executor',fresh),/allowed postgres mode/);
+    db.principals=['lab-ui'];db.reviewed=false;save();
+    assert.throws(()=>select('lab-executor',fresh),/allowed postgres mode/);
+  });
+});

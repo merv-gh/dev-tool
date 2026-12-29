@@ -136,7 +136,8 @@ pub async fn missing_images(req: &crate::Requirements) -> Vec<&'static str> {
     }
     if req.network {
         images.push(("network", image("DT_NETWORK_IMAGE", "dt-network:1")));
-    } else if req.relay {
+    }
+    if req.relay && (!req.network || req.postgres) {
         images.push(("relay", image("DT_RELAY_IMAGE", "alpine/socat:latest")));
     }
     let mut missing = vec![];
@@ -255,6 +256,111 @@ nft add rule ip dt filter ip daddr != 127.0.0.0/8 drop"#;
     Ok(net)
 }
 
+// A networked build must never put PostgreSQL (including a restored SQL
+// script) in the VPN relay's network namespace. The only shared filesystem
+// is a job-local socket directory, mounted read-only by a separate client.
+// Neither the database nor the build receives the route socket.
+async fn start_postgres(
+    net: &str,
+    label: &str,
+    task: &Task,
+    socket: Option<&Path>,
+) -> Result<String> {
+    task.update(|s| s.message = "starting disposable PostgreSQL".into());
+    let [memory, cpu] = POSTGRES.docker_limits();
+    let pg_image = image("DT_PG_IMAGE", "postgres:16-alpine");
+    let mount;
+    let mut args = vec![
+        "run",
+        "-d",
+        "--pull=never",
+        "--label",
+        label,
+        &memory,
+        &cpu,
+        "--tmpfs",
+        "/var/lib/postgresql/data",
+        "-e",
+        "POSTGRES_USER=dt",
+        "-e",
+        "POSTGRES_PASSWORD=dt",
+        "-e",
+        "POSTGRES_DB=dt",
+    ];
+    if let Some(dir) = socket {
+        fs::create_dir(dir)?;
+        // The parent is private to the worker. The image's postgres UID must
+        // be able to publish a socket even when it differs from the operator.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o733))?;
+        }
+        mount = format!("{}:/dt-pg", dir.display());
+        args.extend([
+            "--network=none",
+            "-v",
+            &mount,
+            &pg_image,
+            "postgres",
+            "-c",
+            "unix_socket_directories=/var/run/postgresql,/dt-pg",
+        ]);
+    } else {
+        args.extend(["--network", net, "--network-alias", "postgres", &pg_image]);
+    }
+    let pg = docker(&args).await?;
+    ensure!(crate::id(&pg), "invalid database container");
+    for _ in 0..45 {
+        ensure!(!task.stop.is_cancelled(), "cancelled");
+        if docker(&["exec", &pg, "pg_isready", "-h", "127.0.0.1", "-U", "dt"])
+            .await
+            .is_ok()
+        {
+            if let Some(dir) = socket {
+                docker(&["exec", &pg, "pg_isready", "-h", "/dt-pg", "-U", "dt"]).await?;
+                let [memory, cpu] = crate::admission::RELAY.docker_limits();
+                let client = docker(&[
+                    "run",
+                    "-d",
+                    "--pull=never",
+                    "--network",
+                    net,
+                    "--label",
+                    label,
+                    "--user",
+                    &uid(),
+                    "--cap-drop=ALL",
+                    "--security-opt=no-new-privileges",
+                    "--read-only",
+                    &memory,
+                    &cpu,
+                    "--pids-limit=64",
+                    "-v",
+                    &format!("{}:/pg:ro", dir.display()),
+                    &image("DT_RELAY_IMAGE", "alpine/socat:latest"),
+                    "TCP4-LISTEN:5432,bind=127.0.0.1,fork,reuseaddr",
+                    "UNIX-CONNECT:/pg/.s.PGSQL.5432",
+                ])
+                .await?;
+                ensure!(crate::id(&client), "invalid database relay");
+                docker(&[
+                    "exec",
+                    &client,
+                    "socat",
+                    "-u",
+                    "OPEN:/dev/null",
+                    "TCP4:127.0.0.1:5432,retry=10,interval=0.1",
+                ])
+                .await?;
+            }
+            return Ok(pg);
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    bail!("PostgreSQL readiness timeout")
+}
+
 async fn dependencies(
     b: &Build,
     root: &Path,
@@ -263,49 +369,12 @@ async fn dependencies(
     task: &Task,
     stop: &CancellationToken,
 ) -> Result<Option<String>> {
-    let mut pg_id = None;
     docker(&["network", "create", "--internal", "--label", label, net]).await?;
-    if b.postgres {
-        task.update(|s| s.message = "starting disposable PostgreSQL".into());
-        let [memory, cpu] = POSTGRES.docker_limits();
-        let pg = docker(&[
-            "run",
-            "-d",
-            "--pull=never",
-            "--network",
-            net,
-            "--network-alias",
-            "postgres",
-            "--label",
-            label,
-            &memory,
-            &cpu,
-            "--tmpfs",
-            "/var/lib/postgresql/data",
-            "-e",
-            "POSTGRES_USER=dt",
-            "-e",
-            "POSTGRES_PASSWORD=dt",
-            "-e",
-            "POSTGRES_DB=dt",
-            &image("DT_PG_IMAGE", "postgres:16-alpine"),
-        ])
-        .await?;
-        let mut ready = false;
-        for _ in 0..45 {
-            ensure!(!task.stop.is_cancelled(), "cancelled");
-            if docker(&["exec", &pg, "pg_isready", "-h", "127.0.0.1", "-U", "dt"])
-                .await
-                .is_ok()
-            {
-                ready = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-        ensure!(ready, "PostgreSQL readiness timeout");
-        pg_id = Some(pg);
-    }
+    let pg_id = if b.postgres {
+        Some(start_postgres(net, label, task, None).await?)
+    } else {
+        None
+    };
     for (i, r) in b.routes.iter().enumerate() {
         ensure!(!task.stop.is_cancelled(), "cancelled");
         let dir = root.parent().unwrap().join(format!("relay-{i}"));
@@ -577,26 +646,33 @@ async fn execute(
         } else if private {
             let net = format!("dt-{}", b.run);
             pg_id = dependencies(b, root, &net, &label, task, stop).await?;
-            if let Some(session) = database.as_deref_mut() {
-                let pg = pg_id.as_ref().unwrap();
-                task.update(|s| s.message = "preparing PostgreSQL database".into());
-                tokio::select! {
-                    _=task.stop.cancelled()=>bail!("cancelled"),
-                    result=session.restore(pg,b,root)=>result?,
-                }
-                if prepare {
-                    checkpoint(session, pg, b, task).await?;
-                    task.update(|s| {
-                        s.code = Some(0);
-                        s.message = "database prepared without running tests".into()
-                    });
-                    return Ok(());
-                }
-            }
             net
         } else {
             "none".into()
         };
+        let network_db = b.postgres && b.routes.first().is_some_and(|r| r.network);
+        if network_db {
+            let socket = root.parent().unwrap().join("pg-socket");
+            pg_id = Some(start_postgres(&net, &label, task, Some(&socket)).await?);
+        }
+        if let Some(session) = database.as_deref_mut() {
+            let pg = pg_id
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("missing PostgreSQL container"))?;
+            task.update(|s| s.message = "preparing PostgreSQL database".into());
+            tokio::select! {
+                _=task.stop.cancelled()=>bail!("cancelled"),
+                result=session.restore(pg,b,root)=>result?,
+            }
+            if prepare {
+                checkpoint(session, pg, b, task).await?;
+                task.update(|s| {
+                    s.code = Some(0);
+                    s.message = "database prepared without running tests".into()
+                });
+                return Ok(());
+            }
+        }
         let [memory, cpu] = BUILD.docker_limits();
         let mut c = Command::new("docker");
         c.args([
@@ -641,15 +717,16 @@ async fn execute(
             ]);
         }
         if b.postgres || b.lease.as_ref().is_some_and(|l| l.binding == "postgres") {
+            let host = if network_db { "127.0.0.1" } else { "postgres" };
             c.args([
                 "-e",
-                "SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/dt",
+                &format!("SPRING_DATASOURCE_URL=jdbc:postgresql://{host}:5432/dt"),
                 "-e",
                 "SPRING_DATASOURCE_USERNAME=dt",
                 "-e",
                 "SPRING_DATASOURCE_PASSWORD=dt",
                 "-e",
-                "DATABASE_URL=postgres://dt:dt@postgres:5432/dt",
+                &format!("DATABASE_URL=postgres://dt:dt@{host}:5432/dt"),
             ]);
         }
         for (key, value) in &b.bindings {

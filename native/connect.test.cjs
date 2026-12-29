@@ -292,3 +292,49 @@ test('linked settings follow config and credential rotation while preserving pri
   assert.deepEqual(inspect(),['http://new',['workspace_write'],'https://new.invalid',['dev'],false]);
   assert.equal(fs.readFileSync(path.join(dest,'.env'),'utf8'),pair());
 });
+
+test('existing shared admin entry can reconnect and configure the PC without rewriting roles or credentials',t=>{
+  const {home,dest,config}=fixture(t);
+  config({dev:{},qa:{}});
+  connect(dest,home,'person@pc',pair);
+  const file=path.join(dest,'config.json');
+  const read=()=>JSON.parse(fs.readFileSync(file));
+  const cfg=read();
+  cfg.server.accessTokens[0].role='admin';
+  fs.writeFileSync(file,JSON.stringify(cfg));
+  const api=require('./connect.cjs');
+  api.webuiEnvironments(dest,'all');
+  api.pcSemantic(dest);
+  api.toolPolicy(dest,'enabled');
+  api.executorNetwork(dest,'qa');
+  const updated=read();
+  assert.equal(updated.server.accessTokens[0].role,'admin');
+  assert.equal(updated.tests.webuiTarget,'lab-executor');
+  assert.equal(fs.readFileSync(path.join(dest,'.env'),'utf8'),pair());
+  const summary=()=>require('node:child_process').spawnSync(process.execPath,['native/connect.cjs','--summary',dest],{encoding:'utf8'});
+  const valid=summary();
+  assert.equal(valid.status,0);
+  assert.match(valid.stderr,/runs as user/);
+  assert.match(valid.stderr,/lab-executor/);
+  assert.ok(!valid.stderr.includes('b'.repeat(64)));
+  const duplicate=structuredClone(updated);
+  duplicate.server.accessTokens.push({...duplicate.server.accessTokens[0]});
+  fs.writeFileSync(file,JSON.stringify(duplicate));
+  assert.match(summary().stderr,/Duplicate lab-ui/);
+  assert.throws(()=>api.executorNetwork(dest,'dev'),/Duplicate lab-ui/);
+  for(const [changes,expected] of [
+    [{role:'owner'},/Invalid role/],[{revoked:true},/revoked/],[{modelOnly:true},/modelOnly/],
+    [{token:'do-not-print-fixture'},/DT_UI_TOKEN/],[{principal:'unrelated'},/overrides its principal/],
+    [{id:'different'},/No lab-ui entry/]
+  ]){
+    const altered=structuredClone(updated);
+    Object.assign(altered.server.accessTokens[0],changes);
+    fs.writeFileSync(file,JSON.stringify(altered));
+    const failed=summary();
+    assert.notEqual(failed.status,0);
+    assert.match(failed.stderr,expected);
+    assert.doesNotMatch(failed.stderr,/do-not-print-fixture/);
+    assert.throws(()=>api.pcSemantic(dest),expected);
+    assert.deepEqual(read(),altered);
+  }
+});

@@ -34,8 +34,8 @@ fs.writeFileSync(path.join(out,'README.txt'),[
  'dt native executor preview',
  'Requires Node.js 22.5+ (24 recommended), Git and OpenSSH.',
  'Read docs/native-executor.md for pairing instructions.',
- windows?'Fresh install only: .\\executor.ps1 init YOUR_SSH_ALIAS':'Fresh install only: ./executor init YOUR_SSH_ALIAS',
- windows?'Run .\\dt.exe up from this folder.':'Run ./executor up from this folder.',
+ windows?'For an existing pairing run .\\executor.ps1 from this folder.':'Run ./executor up with the paired home.',
+ windows?'First pairing uses .\\executor.ps1 connect -SourceHome FOLDER -Pc USER@HOST.':'See the setup instructions for a first pairing.',
  'Run '+(windows?'node native/smoke.cjs':'./executor smoke')+' for a temporary local test.',
  'This is a preview package without trusted publisher signing.',
  ''

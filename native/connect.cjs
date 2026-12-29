@@ -91,13 +91,28 @@ function connect(destination, source, address, fetchPair = credentials) {
 // follow the active registry, still subject to the normal user policy.
 function pairedUI(home) {
   const file=path.join(home,'config.json');
-  if (!fs.lstatSync(file).isFile()) throw Error('Expected a regular paired config.json.');
-  const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
-  const ui=cfg.server?.accessTokens?.filter(t=>t.id==='lab-ui')||[];
+  if (!fs.existsSync(file) || !fs.lstatSync(file).isFile())
+    throw Error('Missing paired config.json. Choose the saved pairing folder with -PairedHome. Use -SourceHome for the original settings.');
+  let cfg;
+  try {cfg=JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''));}
+  catch {throw Error('Cannot read the paired config.json. Check the JSON in the pairing folder.');}
+  if (!cfg?.execution?.workers?.lab)
+    throw Error('Missing execution.workers.lab in the paired config.json. Use -PairedHome for the saved connection and -SourceHome for your original folder.');
+  const tokens=cfg.server?.accessTokens;
+  const ui=Array.isArray(tokens)?tokens.filter(t=>t?.id==='lab-ui'):[];
+  if (!ui.length) throw Error('No lab-ui entry in the paired config.json under server.accessTokens. Restore the original paired entry or select the correct -PairedHome.');
+  if (ui.length!==1) throw Error('Duplicate lab-ui entries in the paired config.json under server.accessTokens. Only one WebUI account is supported.');
   const [token]=ui;
-  if (!cfg.execution?.workers?.lab || ui.length!==1 || token.role!=='user' ||
-      token.token!=='${DT_UI_TOKEN}' || token.revoked || token.modelOnly || token.principal && token.principal!=='lab-ui')
-    throw Error('Expected the generated lab-ui user in a paired home.');
+  if (token.revoked) throw Error('The paired lab-ui account is revoked. Connection settings were left unchanged.');
+  if (token.modelOnly) throw Error('The paired lab-ui account is marked modelOnly. Use a separate lab-model account for model requests.');
+  if (token.principal!==undefined && token.principal!=='lab-ui')
+    throw Error('The paired lab-ui entry overrides its principal. Worker permissions belong to lab-ui. Restore that identity before connecting.');
+  if (token.token!=='${DT_UI_TOKEN}')
+    throw Error('The paired lab-ui entry needs the literal token reference ${DT_UI_TOKEN}. Keep the value in the private pairing .env file.');
+  if (!['user','admin'].includes(token.role??'user'))
+    throw Error('Invalid role in the paired lab-ui entry. Use user for the shared WebUI connection.');
+  // The runtime constrains the shared account to user access even if an older
+  // pairing names the admin role. Never rewrite a role or widen a grant here.
   return {cfg,token,file};
 }
 const starter=require('./config.example.json').server.accessTokens[0].tools;
@@ -203,9 +218,16 @@ if (require.main===module) {
   try {
     if(process.argv[2]==='--summary'){
       const {cfg,token}=pairedUI(process.argv[3]);
+      if (token.role==='admin') console.error('The shared lab-ui connection runs as user even if configured as admin. Use a separate operator account for administration.');
       const tools=token.tools ? token.tools.length+' named tools' : 'all enabled user tools, including writes';
-      console.error('WebUI grants '+tools+' in '+(token.envs||['all environments']).join(', ')+'. Registry restrictions still apply.');
-      console.error('Test target '+(cfg.tests?.webuiTarget||'lab-offline')+'. For local builds with Testcontainers use executor.ps1 test -Project <path>.');
+      const id=cfg.tests?.webuiTarget||'lab-offline';
+      const target=cfg.tests?.targets?.[id];
+      const route=cfg.execution.routes?.[target?.routes?.[0]];
+      const network=route?.executorRouting?'through laptop DNS and TCP':route?.network?'through selected laptop VPN ranges':route?'through selected service routes':'offline';
+      console.error('Open WebUI uses lab-ui (user), '+tools+' in '+(token.envs||['all environments']).join(', ')+'. Home restrictions still apply.');
+      console.error('Use test_run with workspace only. Default PC build '+id+' is '+network+'. Use test_targets to check permissions.');
+      if (!route) console.error('Offline builds cannot download dependencies. To allow laptop networking, restart with executor.ps1 connect -ExecutorNetwork.');
+      console.error('For trusted projects using Testcontainers, run executor.ps1 test -Project <path> in a terminal with Docker.');
       return;
     }
     if(process.argv[2]==='--gradle-home'){

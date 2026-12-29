@@ -10,11 +10,98 @@ JUnit reports. The [migration checklist](research/rust-executor-parity.csv)
 tracks the remaining port. The [design](rust-executor.md) describes the longer-term
 architecture. This preview supports one paired worker per coordinator.
 
+## Run tests from Open WebUI
+
+For an **existing Windows pairing**, stop the old laptop process with Ctrl+C.
+In the executor Git checkout, update and start the laptop again.
+
+```powershell
+git pull --ff-only
+.\executor.ps1
+```
+
+If Windows has neither Cargo nor Docker and you have never selected the
+paired PC as the trusted builder, use `.\executor.ps1 connect -Builder pc`
+once. That choice is remembered for this SSH configuration. The PC runs
+Docker for the Windows build. The launcher sends build sources, without
+your home folder. A first pairing needs the PC's SSH address once. See
+[the setup instructions below](#windows-from-git-with-an-existing-config).
+
+To start with a specific existing folder use
+`.\executor.ps1 -SourceHome 'C:\private\old-dt'`. With a matching
+pairing it reconnects. Without a pairing it starts that home's server.
+To use the original local installation explicitly, use
+`.\executor.ps1 up -SourceHome 'C:\private\old-dt'` or
+`./executor up /path/to/home`. For remote use on macOS, supply the
+paired home with its SSH configuration as described below.
+
+In a new WebUI chat, resume your checkout and use **one call**.
+
+```json
+{"name":"test_run","arguments":{"workspace":"YOUR_WORKSPACE_ID"}}
+```
+
+Omit `tests` for the whole suite, or add `"tests":["OrderTest#createsOrder"]`.
+Poll a running job with `{"job":"RETURNED_JOB_ID"}`. The worker runs the
+project's Gradle, Maven or Node tests. The PC does not collect changed-line
+coverage or replay JVM behavior. Task publication still requires its usual
+evidence. A cached client requesting fast compilation gets a project build.
+A cached client requesting coverage gets an explicit unavailable result.
+
+**A target is a saved choice of machine, network and optional services.**
+You can omit it. `test_targets({})` shows `defaultTarget`, your account, role,
+allowed environments, build tools and whether the laptop settings are current.
+The `env` argument selects catalog data. It never grants network access.
+
+| Target | What runs on the PC |
+| --- | --- |
+| `lab-executor` | Tests with DNS and IPv4 TCP through the laptop, including Nexus. Available after the operator enables laptop routing. |
+| `lab-vpn` | Tests limited to the configured private VPN ranges and interface. |
+| `lab-offline` | Tests without external downloads. A new pairing starts here until networking is authorized. |
+| `lab-pg` | Offline tests with an isolated PostgreSQL database. |
+
+If `configuration.current` is false, restart the laptop as above. Editing
+pairing settings while the coordinator is running invalidates its old routes.
+For a worker check, call `test_targets` with `{"probe":"lab-executor","profile":"gradle"}`,
+substituting your default. This checks setup and image readiness. A real build
+is needed to verify repository access.
+
+**Who has permission?** The account identifies the caller. The role limits
+what that account can do. These settings are independent of Open WebUI's own
+admin role. The connection name `lab-ui` belongs to the executor. Pairing
+creates it under `server.accessTokens` in
+`%LOCALAPPDATA%\dev-tool\paired\config.json`. You do not need a login
+named `lab-ui` or any extra entry in your original home. A custom
+`-PairedHome` changes the location of that connection file.
+
+| Caller | Permissions |
+| --- | --- |
+| Shared WebUI connection (`lab-ui`) | Runs as a user. A tool must be enabled in the original home and granted to the account. A fresh pairing has the starter list and first environment. The account can use only its approved worker targets. |
+| Operator with an admin credential | Can administer shared configuration, plugins, sync and other global operations. Explicit environment, tool and worker restrictions still apply. Keep this credential out of chat. |
+| Model connection (`lab-model`) | Lists models and forwards completions. No tools. |
+| PC worker | Accepts authenticated build requests from the laptop. Its credential is separate from the model and UI credentials. |
+
+Changing the shared WebUI role to admin is unnecessary and is ignored by
+the paired server. If a custom tools list blocks a command, `test_targets`
+distinguishes a missing account grant from a disabled home tool. The original
+`config.json`, `.env`, `envs/` and Gradle settings remain the source of
+application settings. Pairing stores the machine trust and grants separately.
+
+**The WebUI terminal accepts a small command set.** For example, use
+`workspace_terminal` with
+`{"workspace":"YOUR_WORKSPACE_ID","action":"run","command":"./gradlew test --tests OrderTest","allow_build":true}`.
+`./mvnw test` and Windows wrapper names work too. These use the same test
+job and require both tools. Arbitrary shell commands, extra tasks and a
+Docker daemon are unavailable there. For Testcontainers, run the trusted
+checkout in your own [terminal](#run-a-trusted-checkout-in-a-terminal).
+
+## Launcher commands
+
 | Where | Command | Result |
 | --- | --- | --- |
 | Fresh laptop installation, once | `./executor init dt-lab` or `.\executor.ps1 init dt-lab` | Generate separate laptop and PC credentials for an existing SSH alias |
 | macOS or Linux laptop | `./executor up` | Start the coordinator, compatibility server and configured SSH forwards |
-| Windows PowerShell | `.\executor.ps1 up` | Same coordinator and forwards |
+| Windows PowerShell | `.\executor.ps1` | Reuse the existing pairing, otherwise start the local server |
 | Linux PC, foreground | `./executor worker` | Start the worker and optional Open WebUI |
 | Linux PC, once per installation | `./executor install-worker` | Install, enable and start a per-user systemd unit calling the worker command |
 | Linux PC with bundled WebUI and paired test laptop | `./executor webui-smoke` | Run a disposable PostgreSQL connectivity test through the WebUI backend |
@@ -191,7 +278,7 @@ checkout when an older Compose installation already set a semantic endpoint.
 This selects the paired Joern service. With the unmodified starter grant
 it also adds semantic capabilities, indexing, search, trace, query and
 `tla_path`. Custom tool lists remain unchanged.
-Later starts need only `.\executor.ps1 connect -Builder pc`. On macOS use
+Later starts need only `.\executor.ps1`. On macOS use
 `node native/connect.cjs --pc-semantic "$DT_HOME"` before startup.
 With that setting absent, the generated `lab-ui` user automatically uses the
 PC when no semantic URL or token was configured. Set it to `false` to disable
@@ -654,6 +741,47 @@ with its length as a four-byte big-endian integer. It excludes status events.
   builds. Omit the option for incompatible wrappers. Live targets always
   run with the build cache disabled.
 
+## Use Nexus and PostgreSQL in the same build
+
+On a paired connection with laptop routing enabled, choose `lab-executor`
+(or the pinned `lab-vpn`) and supply the existing `postgres` argument.
+For example, after creating a workspace, call `test_run` with these arguments.
+
+```json
+{
+  "workspace": "WORKSPACE_ID",
+  "target": "lab-executor",
+  "tests": ["example.OrdersTest"],
+  "postgres": {"mode": "fresh", "seed_path": "fixtures/orders.sql"}
+}
+```
+
+Omit `seed_path` for an empty database. Omit `postgres` entirely for an
+ordinary network build with no extra containers. To check the combined
+capacity, images and saved references first, call `test_targets` with
+`{"probe":"lab-executor","profile":"gradle","workspace":"WORKSPACE_ID"}`.
+Check `probe.ready`, `probe.networkPostgres` and the Gradle setting names.
+The probe without a workspace checks a normal network job.
+
+The WebUI user needs access to the selected network target and the reviewed
+offline `lab-pg` target. Its `postgresModes` limit also applies here. The
+worker checks that both services fit before launching them. Each network
+build with PostgreSQL reserves 3,680 MiB and 2,750 milli-CPUs, including
+the two relays. No new configuration flag or host port is required.
+
+Gradle downloads and other external TCP connections still use the laptop.
+PostgreSQL runs with Docker networking disabled. A private relay maps
+`127.0.0.1:5432` inside the build to that job's PostgreSQL Unix socket.
+Use the injected `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`,
+`SPRING_DATASOURCE_PASSWORD` or `DATABASE_URL`. Existing projects that
+always start their own Testcontainers need the terminal path or the legacy
+runner. A managed database does not supply a Docker API.
+
+Use the same target, environment and workspace to create and reuse a named
+checkpoint. Network-enabled runs cannot open checkpoints saved offline or
+under another environment. Only use data that the trusted build may send
+over the selected routes. Reusable service leases stay offline.
+
 ## Prepare a PostgreSQL reference and choose how to run tests
 
 Use `test_run` with `target: "lab-pg"`. The model can write an SQL seed and
@@ -695,7 +823,7 @@ target to `test_run` with one of these `postgres` values.
 
 | Choice | Behavior |
 | --- | --- |
-| `{"mode":"fresh"}` or omit `postgres` | Start empty. Discard all edits after this run. |
+| `{"mode":"fresh"}` or omit `postgres` on `lab-pg` | Start empty. Discard all edits after this run. |
 | `{"mode":"template","name":"orders"}` | Restore a private copy. Discard test changes. Missing or expired references fail. |
 | `{"mode":"persistent","name":"orders"}` | Resume the saved state or start empty if absent. Replace the checkpoint after a successful process exit and cleanup. |
 

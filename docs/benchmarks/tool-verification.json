@@ -1,6 +1,6 @@
 {
   "protocol": "dt.release-inventory/v1",
-  "sourceDigest": "60d8cd71f1d54193e172a47d175ddb147335b8b3111859555adbd6614d3a0841",
+  "sourceDigest": "f9d2befc3465211d9d92f273616f13a34c652766723b86ccb75cb217aea55441",
   "tools": [
     {
       "name": "find",
@@ -105,6 +105,7 @@
       "resultContract": false,
       "referenceTests": [
         "test/catalog-sync.test.js",
+        "test/native-workspace.test.js",
         "test/server.test.js",
         "test/workbench.test.js"
       ],
@@ -1357,6 +1358,7 @@
       "resultContract": false,
       "referenceTests": [
         "test/developer-workflow.test.js",
+        "test/native-workspace.test.js",
         "test/server.test.js",
         "test/webui-context.test.js",
         "test/webui-handoff.test.js"
@@ -1548,6 +1550,7 @@
       "inputSchema": true,
       "resultContract": false,
       "referenceTests": [
+        "test/native-workspace.test.js",
         "test/node-targets.test.js"
       ],
       "integrationReferences": []
@@ -1600,6 +1603,7 @@
         "test/fixture-runtime-bridge.test.js",
         "test/flows.live.test.js",
         "test/gradle.live.test.js",
+        "test/native-workspace.test.js",
         "test/node-targets.test.js",
         "test/person-mutations.test.js",
         "test/reproduction.live.test.js",
@@ -2251,6 +2255,7 @@
       "resultContract": false,
       "referenceTests": [
         "test/editor-ui.test.js",
+        "test/native-workspace.test.js",
         "test/studio-tools.test.js",
         "test/task-harness.test.js"
       ],
@@ -2264,6 +2269,7 @@
       "resultContract": false,
       "referenceTests": [
         "test/editor-ui.test.js",
+        "test/native-workspace.test.js",
         "test/studio-tools.test.js"
       ],
       "integrationReferences": []

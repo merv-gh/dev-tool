@@ -21,6 +21,9 @@ async function check(tool,gradleWorkspace){
   assert.equal(targets.targets[0].id,'lab-executor');
   assert.equal(targets.targets[0].network,'executor DNS and TCP');
   assert(!targets.targets.some(t=>t.id==='local'));
+  assert.equal(targets.targets[0].postgres.default,'none');
+  assert.equal(targets.targets[0].postgres.optional,true);
+  assert(!targets.targets.find(t=>t.id==='private').postgres);
   const {probe}=await tool('test_targets',{probe:'private',profile:'node'});
   assert.equal(probe.ready,true,JSON.stringify(probe));
   const {id:workspace}=await tool('workspace_create',{name:'laptopnet'});
@@ -63,6 +66,7 @@ async function check(tool,gradleWorkspace){
         s.on('error',reject).on('data',chunk=>result+=chunk).on('end',()=>resolve(result));
       });
       a.equal(reply,'192.0.2.68:15441');
+      a.equal(process.env.DATABASE_URL,undefined);
       const socket=require('node:net').connect(15444,'dt-unrelated.test',()=>socket.write('artifact'));
       socket.setTimeout(15000,()=>socket.destroy(Error('timeout')));
       let bytes=0;
@@ -78,12 +82,31 @@ async function check(tool,gradleWorkspace){
     assert.deepEqual(check.probe.gradleRepository.properties.sort(),['nexusPassword','nexusUrl','nexusUser','nexusUsername']);
     assert.ok(check.probe.gradleRepository.variables.includes('NEXUS_USER'));
     assert(!JSON.stringify(check).includes('fixture-only-secret'));
-    let gradle=await tool('test_run',{workspace:gradleWorkspace,tests:['smoke.PrivateNetworkTest'],files:[{
+    const combined=await tool('test_targets',{probe:'lab-executor',profile:'gradle',workspace:gradleWorkspace});
+    assert.equal(combined.probe.networkPostgres,true);
+    assert.deepEqual(combined.probe.databases,[]);
+    assert.deepEqual(combined.probe.admission.requested,{slots:1,memoryMib:3680,cpuMillis:2750});
+    const postgres={mode:'persistent',name:'network-reference',revision:'new',seed_path:'network.sql'};
+    let gradle=await tool('test_run',{workspace:gradleWorkspace,postgres,tests:['smoke.PrivateNetworkTest'],files:[{
+      path:'network.sql',expected_revision:null,content:'create table observed(id int); insert into observed values (41);'
+    },{
       path:'src/test/java/smoke/PrivateNetworkTest.java',expected_revision:null,content:`package smoke;
         public class PrivateNetworkTest {
           @org.junit.Test public void throughLaptop() throws Exception {
             org.junit.Assert.assertEquals("fixture-reader",System.getenv("NEXUS_USER"));
             org.junit.Assert.assertEquals("yes",System.getProperty("fixtureResolved"));
+            String url=System.getenv("SPRING_DATASOURCE_URL");
+            org.junit.Assert.assertEquals("jdbc:postgresql://127.0.0.1:5432/dt",url);
+            org.junit.Assert.assertFalse(new java.io.File("/pg").exists());
+            ${process.env.DT_POSTGRES_JAR?`
+            try(var c=java.sql.DriverManager.getConnection(url,"dt","dt");var stmt=c.createStatement()){
+              stmt.executeUpdate("update observed set id=id+1");
+              try(var result=stmt.executeQuery("select id,inet_client_addr() is null from observed")){
+                org.junit.Assert.assertTrue(result.next());
+                org.junit.Assert.assertEquals(42,result.getInt(1));
+                org.junit.Assert.assertTrue(result.getBoolean(2));
+              }
+            }`:`try(var pg=new java.net.Socket("127.0.0.1",5432)){pg.setSoTimeout(2000);}`}
             try(var s=new java.net.Socket("dt-mirror.test",15442)){
               s.setSoTimeout(5000);
               s.getOutputStream().write(1);
@@ -98,7 +121,25 @@ async function check(tool,gradleWorkspace){
     assert(!JSON.stringify(gradle).includes('fixture-only-secret'));
     assert.equal(gradle.outcome,'passed',JSON.stringify(gradle));
     assert.equal(gradle.counts.passed,1);
-    console.log('Gradle authenticated to a private Maven repository and reached a private hostname via the laptop');
+    const revision=gradle.execution.host.postgres.savedRevision;
+    assert.match(revision,/^[a-f0-9]{64}$/);
+    const list=async target=>(await tool('test_targets',{workspace:gradleWorkspace,probe:target})).probe.databases;
+    assert.equal((await list('lab-executor'))[0].revision,revision);
+    assert.deepEqual(await list('lab-pg'),[]);
+    const checkSeed='do $$ begin if (select sum(id) from observed) is distinct from '+(process.env.DT_POSTGRES_JAR?42:41)+" then raise exception 'missing JDBC write'; end if; end $$; delete from observed;";
+    const copy=await tool('test_run',{workspace:gradleWorkspace,tests:['clone.test.cjs'],postgres:{
+      mode:'template',name:postgres.name,revision,seed_path:'clone.sql'},files:[
+        {path:'clone.sql',expected_revision:null,content:checkSeed},
+        {path:'clone.test.cjs',expected_revision:null,content:`require('node:test')('clone',async()=>{
+          const a=require('node:assert/strict');
+          a.equal(process.env.DATABASE_URL,'postgres://dt:dt@127.0.0.1:5432/dt');
+          a.deepEqual(Object.keys(require('node:os').networkInterfaces()),['lo']);
+          const s=require('node:net').connect(5432,'127.0.0.1');await require('node:events').once(s,'connect');s.end();
+        })`}
+      ]});
+    assert.equal(copy.outcome,'passed',JSON.stringify(copy));
+    assert.equal((await list('lab-executor'))[0].revision,revision);
+    console.log('Authenticated private Maven download, laptop TCP, isolated PostgreSQL and immutable template passed');
   }
 }
 module.exports={configure,check};

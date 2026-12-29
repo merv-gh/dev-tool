@@ -247,3 +247,20 @@ a model above 256 KiB, immutable batch append, foreign owners and size
 errors. A Chromium run loaded 2,048 effects, moved the scrubber to the end
 and checked the last exported action. No corporate source or credentials
 were used for these tests.
+
+## Paired builds and workspace recovery
+
+In an isolated Linux VM, the SSH fixture fetched a JDBC driver from an
+authenticated synthetic Maven repository reachable only through the laptop
+network namespace. The same Gradle run reached a private TCP service and
+updated an isolated PostgreSQL row from 41 to 42. A new clone saw 42. The
+database had no external network. The worker removed the temporary jobs
+and networks. This did not contact a production Nexus or corporate VPN.
+
+The WebUI regression tests use a temporary home, real Git workspaces and a
+fixture worker response. They cover default routing, permission checks,
+wrapper aliases, switching workspaces, task execution and stale settings.
+The separate Gradle smoke test uses a real Rust coordinator and a trusted
+local test worker through MCP, with a real JUnit class when the fixture
+jars are present. It checks that the terminal run completes before the next
+edit, and that changing the paired configuration requires a restart.
