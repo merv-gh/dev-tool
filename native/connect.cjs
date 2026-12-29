@@ -179,40 +179,50 @@ function privateRanges(list) {
   return ranges;
 }
 function laptopNetwork(home,vpnInterface,ranges,envName){
-  const file=path.join(home,'config.json');
-  if (!fs.lstatSync(file).isFile()) throw Error('Expected a regular paired config.json.');
-  const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
-  const environment=envName||Object.keys(cfg.envs||{})[0];
-  const ui=cfg.server?.accessTokens?.find(t=>t.id==='lab-ui');
-  if(!vpnInterface?.trim()||!ranges||cfg.execution?.workers?.lab?.transport!=='openssh'||
-     !Object.hasOwn(cfg.envs||{},environment)||ui?.role!=='user'||ui.revoked||
-     ui.token!=='${DT_UI_TOKEN}'||!ui.envs?.includes(environment))
-    throw Error('Use a paired home, a VPN adapter, private ranges and an environment granted to lab-ui.');
-  const name='lab-vpn';
-  const route={network:true,worker:'lab',environment,dependency:name,vpnInterface,
-    allowedAddresses:privateRanges(ranges),ttlSeconds:3600};
+  configureNetwork(home,envName,{vpnInterface,allowedAddresses:privateRanges(ranges)});
+}
+function executorNetwork(home,envName){
+  return configureNetwork(home,envName,{executorRouting:true,allowedAddresses:[]});
+}
+function configureNetwork(home,envName,policy){
+  const {file,cfg,token:ui}=pairedUI(home);
+  const name=policy.executorRouting?'lab-executor':'lab-vpn';
+  const environment=envName||cfg.execution?.routes?.[name]?.environment||ui?.envs?.[0];
+  if((!policy.executorRouting&&!policy.vpnInterface?.trim())||cfg.execution?.workers?.lab?.transport!=='openssh'||
+     !Object.hasOwn(cfg.envs||{},environment)||!ui.envs?.includes(environment))
+    throw Error('Use a paired home and an environment granted to lab-ui. Pinned routes also require an adapter and ranges.');
+  const route={network:true,worker:'lab',environment,dependency:name,...policy,ttlSeconds:3600};
   const revision=require('node:crypto').createHash('sha256').update(JSON.stringify(route)).digest('hex');
   const target={worker:'lab',principals:['lab-ui'],reviewed:true,kind:'live-dev',allowLive:true,
     environment,effects:'read-only',deployment:{revision},resolveDependencies:true,
+    ...(policy.executorRouting?{gradleRepository:true}:{}),
     dependencies:[{id:name,environment,kind:'vpn-network',access:'read-only'}],routes:[name]};
   cfg.execution.routes??={};
   for(const [entries,expected] of [[cfg.execution.routes,route],[cfg.tests.targets,target]]){
     if(Object.hasOwn(entries,name)&&!require('node:util').isDeepStrictEqual(entries[name],expected))
-      throw Error('Review the existing lab-vpn route and target in the paired config.json before changing them.');
+      throw Error('Review the existing '+name+' route and target in the paired config.json before changing them.');
     entries[name]=expected;
   }
+  cfg.tests.webuiTarget=name;
   publishConfig(file,cfg);
+  return {environment,linked:!!cfg.tests.gradleSourceHome};
 }
 if (require.main===module) {
   try {
     if(process.argv[2]==='--gradle-home'){
       gradleHome(process.argv[3],process.argv[4]);
-      console.error('Linked the original laptop folder for repository settings on trusted lab-vpn Gradle builds.');
+      console.error('Linked the original laptop folder for repository settings on trusted networked Gradle builds.');
+      return;
+    }
+    if(process.argv[2]==='--executor-network'){
+      const {environment,linked}=executorNetwork(process.argv[3],process.argv[4]);
+      console.error('WebUI tests now default to lab-executor ('+environment+'). Trusted builds can use laptop DNS and private and public TCP routes, including VPN destinations.');
+      if (!linked) console.error('No original Gradle folder linked. Use -SourceHome with the folder containing config.json and envs to load its gradle.properties.');
       return;
     }
     if(process.argv[2]==='--laptop-network'){
       laptopNetwork(...process.argv.slice(3));
-      console.error('Configured lab-vpn. Trusted test code on this target can reach every TCP port in the approved ranges. Offline targets are unchanged.');
+      console.error('WebUI tests now default to lab-vpn. Trusted test code on this target can reach every TCP port in the approved ranges. Offline targets are unchanged.');
       return;
     }
     if(process.argv[2]==='--webui-envs'){
@@ -231,4 +241,4 @@ if (require.main===module) {
     console.error('Created a separate paired home for '+count+' environment(s). WebUI access is limited to the first environment. VPN routes are off.');
   } catch(e) { console.error(e instanceof SyntaxError?'Invalid source configuration':e.message); process.exitCode=1; }
 }
-module.exports={connect,toolPolicy,laptopNetwork,gradleHome,webuiEnvironments};
+module.exports={connect,toolPolicy,laptopNetwork,executorNetwork,gradleHome,webuiEnvironments};

@@ -698,6 +698,52 @@ Review conflicting resources on the PC. The worker retries automatically.
 
 ## Use the laptop network for a build
 
+### Follow the executor's network automatically
+
+For a trusted paired WebUI, stop the Windows executor and run this in the
+Git checkout. Use the original folder containing `config.json`, `envs` and
+`gradle.properties`. Replace `dev` with the environment whose repository
+variables the build should use. It must already be granted to WebUI.
+
+```powershell
+git pull --ff-only
+.\executor.ps1 connect -Builder pc -ExecutorNetwork -VpnEnv dev -SourceHome 'C:\private\old-dt'
+```
+
+Omit `-SourceHome` if the original folder is already linked. The default
+environment on first setup is the first granted one. Later starts need
+only `.\executor.ps1 connect -Builder pc`. On macOS use
+`node native/connect.cjs --executor-network "$DT_HOME" dev` before startup.
+
+This creates a reviewed `lab-executor` target and saves it in
+`tests.webuiTarget`. The same SSH relay carries DNS lookups and outbound
+IPv4 TCP for the wrapper, Gradle or Maven, and the test process. The
+executor uses its OS routing table, including split-tunnel VPN and public
+routes. The build has no direct PC network interface. Access ends when
+the grant expires, SSH disconnects or the job stops.
+
+**Enable this only for trusted projects and WebUI users.** Submitted code
+can reach internal and public TCP services and read forwarded repository
+credentials. The OS may change routes when a VPN drops. If a given VPN
+adapter must stay connected, use the pinned option below. Loopback and
+laptop interface addresses, link-local, multicast, general UDP and IPv6
+are excluded from the relay. The setting does not change networking for
+Docker image pulls, unrelated containers, offline scratch databases or
+service leases. To revoke it, stop the launcher, remove `tests.webuiTarget`,
+`tests.targets.lab-executor` and `execution.routes.lab-executor` from the
+paired configuration and restart.
+
+In a fresh WebUI chat call `test_targets` with
+`{"probe":"lab-executor","profile":"gradle"}`. Expect
+`defaultTarget: "lab-executor"`, `probe.ready: true`, one checked route
+and the expected Gradle setting names. Omit `target` on new `test_run`
+calls to use that default. An explicit `lab-offline` or `lab-pg` stays
+offline. A paired WebUI without a configured default uses `lab-offline`.
+The local host runner is unavailable to that account and is omitted from
+its list. A failed networked build never retries on a local runner.
+
+### Pin a VPN adapter and private address ranges
+
 Use this profile for trusted code that needs several internal APIs,
 artifact mirrors or database endpoints. The laptop resolves DNS names and
 opens TCP sockets on the configured VPN adapter. The application uses
@@ -726,14 +772,14 @@ when the client should reach only one service.
    .\executor.ps1 connect -Builder pc -VpnInterface 'Office VPN' -VpnRanges '10.42.0.0/16,172.20.8.0/24'
    ```
 
-   This adds the `lab-vpn` route and target to the paired home. The
-   default is the first configured environment. Use `-VpnEnv dev` to
+   This adds the `lab-vpn` route and sets it as the WebUI default in the paired home. The
+   default is the first granted environment. Use `-VpnEnv dev` to
    select an environment already granted to the token. On macOS use
    `node native/connect.cjs --laptop-network "$DT_HOME" utun8 '10.42.0.0/16' dev`
    and restart the executor. A conflicting target or route requires
    manual review. For a multihomed adapter set the approved IPv4
    `vpnSource` on the route in the paired config. To disable access,
-   remove both `tests.targets.lab-vpn` and `execution.routes.lab-vpn`
+   remove `tests.webuiTarget`, `tests.targets.lab-vpn` and `execution.routes.lab-vpn`
    and restart.
 3. Call `test_targets` with `{"probe":"lab-vpn","profile":"gradle"}`.
    This checks permissions, image presence, worker capacity and the VPN
@@ -754,16 +800,16 @@ the application response to verify reachability. Revoking the grant,
 losing the VPN adapter or losing SSH cuts off access. No direct PC route
 is used as a fallback.
 
-This mode supports up to 32 simultaneous requests per run, a one-hour
-maximum grant, and 64 MiB per direction per TCP stream. It does not
-provide IPv6, general UDP, public Internet access or host-wide routing.
+Both network modes support 32 simultaneous requests per run, a one-hour
+maximum grant, 512 MiB downloaded and 64 MiB uploaded per TCP stream.
+The pinned mode excludes public Internet access.
 Use preloaded images and caches for large public dependencies. The
 generated policy accepts RFC 1918 IPv4 prefixes only. No listener is
 exposed to other containers.
 
 ## Nexus and Gradle repository access
 
-Use `lab-vpn` for trusted Gradle projects that need Nexus. The offline
+Use `lab-executor` or a pinned `lab-vpn` for trusted Gradle projects that need Nexus. The offline
 targets cannot resolve new dependencies. The repository and any redirects
 must be reachable through the configured laptop network. The build JVM must
 trust the server certificate. The laptop’s system CA store does not
@@ -787,17 +833,23 @@ laptop. To refresh changed environment file mappings run the link step again.
 
 * Gradle resolves the first matching key in `tests.gradleProperties` (paths
   relative to the source home), the paired and original homes’ `gradle.properties`
-  and finally the laptop’s Gradle user home. Values like
+  then the original home’s `.gradle/gradle.properties`, the configured Gradle
+  user home, `GRADLE_USER_HOME` and finally the laptop user’s `.gradle` folder. Values like
   `nexusPassword=${NEXUS_PASSWORD}` use the target environment’s files in
   order, the shared `.env` and laptop variables. Changes to values in the
   original files take effect on the next build.
 * The loader recognizes repository settings such as `nexusUrl`,
   `nexusUsername`, `nexusPassword`, `mavenUser`, `artifactory_password`,
   `ORG_GRADLE_PROJECT_nexusToken` and `NEXUS_USER`. The latter is a process
-  variable. Arbitrary project properties, JVM flags and unrelated environment
+  variable. On `lab-executor`, common Nexus user, username, password, URL
+  and token settings also populate their corresponding project properties
+  or uppercase environment variables. Explicit values take precedence.
+  Arbitrary project properties, JVM flags and unrelated environment
   variables stay on the laptop.
 * Call `test_targets` with `{"probe":"lab-vpn","profile":"gradle"}`.
-  Check `probe.gradleRepositorySupported` and the names in
+  Substitute `lab-executor` for automatic routing. Check
+  `probe.gradleRepository.files` for detected file locations,
+  `probe.gradleRepositorySupported` and the names in
   `probe.gradleRepository.properties` and `.variables`. This probe does
   not authenticate to Nexus. Use a project test to check downloads.
 * The worker receives selected values over SSH and passes them through
@@ -805,7 +857,7 @@ laptop. To refresh changed environment file mappings run the link step again.
   logs live on tmpfs. The worker withholds live output for these builds and
   masks literal values in returned logs and reports. The PC, project,
   wrapper, plugins and tests can read the credentials. Use a read-only
-  repository account and trusted code. Set `tests.targets.lab-vpn.gradleRepository`
+  repository account and trusted code. Set the selected target’s `gradleRepository`
   to `false` to disable forwarding. Other network targets require explicit
   `gradleRepository: true` and `resolveDependencies: true`.
 

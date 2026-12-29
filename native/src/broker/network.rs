@@ -1,5 +1,5 @@
 //! A network grant scopes one isolated workload to operator-approved private
-//! IPv4 prefixes. Even a direct-IP connection goes through the same checks.
+//! IPv4 prefixes or the explicitly enabled executor routing table. Even a direct-IP connection goes through the same checks.
 use super::{Entry, Route};
 use anyhow::{Context, Result, bail, ensure};
 use std::net::{Ipv4Addr, SocketAddr};
@@ -31,7 +31,13 @@ impl Route {
             self.host.is_empty()
                 && self.port == 0
                 && (1..=3600).contains(&self.ttl_seconds)
-                && (1..=32).contains(&self.allowed_addresses.len()),
+                && if self.executor_routing {
+                    self.vpn_interface.is_empty()
+                        && self.vpn_source.is_none()
+                        && self.allowed_addresses.is_empty()
+                } else {
+                    (1..=32).contains(&self.allowed_addresses.len())
+                },
             "invalid laptop network policy"
         );
         for s in &self.allowed_addresses {
@@ -40,6 +46,21 @@ impl Route {
         Ok(())
     }
     fn check_ip(&self, ip: Ipv4Addr) -> Result<()> {
+        if self.executor_routing {
+            // Keep host-only, special-use and infrastructure addresses outside
+            // the grant even when supplied as a DNS answer or a numeric IP.
+            let [a, b, c, d] = ip.octets();
+            ensure!(
+                a != 0
+                    && a != 127
+                    && a < 224
+                    && !ip.is_link_local()
+                    && [a, b, c, d] != [168, 63, 129, 16]
+                    && [a, b, c, d] != [100, 100, 100, 200],
+                "address outside executor network"
+            );
+            return Ok(());
+        }
         ensure!(
             self.allowed_addresses
                 .iter()
@@ -101,6 +122,35 @@ impl Entry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn executor_routing_is_explicit_and_never_weakens_a_pinned_route() {
+        let mut r:Route=serde_json::from_value(serde_json::json!({"network":true,"executorRouting":true,"allowedAddresses":[],"ttlSeconds":300,"worker":"lab","dependency":"test","environment":"dev"})).unwrap();
+        assert!(r.source().unwrap().is_none());
+        for addr in [
+            "127.1.1.1",
+            "0.0.0.0",
+            "169.254.169.254",
+            "224.0.0.1",
+            "255.255.255.255",
+            "100.100.100.200",
+            "168.63.129.16",
+        ] {
+            assert!(r.check_ip(addr.parse().unwrap()).is_err());
+        }
+        for addr in ["10.1.1.1", "192.0.2.17", "1.1.1.1"] {
+            assert!(r.check_ip(addr.parse().unwrap()).is_ok());
+        }
+        r.vpn_interface = "vpn0".into();
+        assert!(r.source().is_err());
+        r.vpn_interface.clear();
+        r.allowed_addresses.push("10.0.0.0/8".into());
+        assert!(r.source().is_err());
+        r.allowed_addresses.clear();
+        r.network = false;
+        assert!(r.source().is_err());
+        r.executor_routing = false;
+        assert!(r.source().is_err());
+    }
     #[test]
     fn only_aligned_private_networks_are_grantable() {
         for denied in [

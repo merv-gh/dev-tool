@@ -191,6 +191,23 @@ The pairing tests used a generated user token to check Kafka's MCP environment
 schema and route calls to a stub client with explicit and default environments.
 An ungranted environment was rejected before the client was called.
 
+## Executor routing for paired builds
+
+A generated WebUI pairing selected `lab-executor` from the saved configuration
+on a new `test_run` with no target. The target list omitted the unavailable
+host runner. The same isolated Docker client reached an additional service
+through laptop DNS and TCP that the pinned profile had refused. An
+authenticated Gradle artifact download and a JUnit TCP call both used the
+new default. The older pinned policy continued to reject out-of-range DNS
+and direct addresses. A 65 MiB download over Docker and SSH passed the old
+cutoff. A Rust transfer test also verified the unchanged upload cap.
+
+The Windows executables were built in Docker. PowerShell on macOS verified
+that the launcher linked a source path containing spaces, retained the target
+on restart and rejected mixed routing options. The launcher check used a
+stand-in executable. A Windows VPN and a corporate Nexus server still require
+a live test from the paired laptop.
+
 ## Worker dependency leases
 
 The Linux Docker fixture submitted v2 PostgreSQL and Redis definitions over

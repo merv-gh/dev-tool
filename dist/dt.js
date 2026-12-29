@@ -18335,7 +18335,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "5990cb6046213a6c419be3aa10745cd94812deebbba9fc25e098df203eceb4a7",
+      sourceDigest: "3fa82726c6f5534ac41d32390d9b2d132d08cb759fcc6b489fc43cda25141316",
       machines: [
         {
           id: "IO.atomic-file",
@@ -59902,7 +59902,10 @@ var require_buildenv = __commonJS({
     };
     module2.exports = { forBuild, gradleProperties, gradleFiles, mask };
     var repositoryName = (name) => /^[a-zA-Z][\w.-]{0,95}$/.test(name) && /^(?:nexus|artifactory|repo|repository|maven|mavenrepo|mavenrepository|nexusrepo|nexusrepository|mavenmirror|gradlerepo)(?:url|uri|host|port|baseurl|releasesurl|snapshotsurl|user|username|login|password|passwd|pass|token|apikey|accesstoken)$/i.test(name.replace(/[_.-]/g, ""));
-    function remoteGradle(id, tool) {
+    function propertyValue(value) {
+      return value.replace(/\\(u[0-9a-fA-F]{4}|.)/g, (_, code) => code.length === 5 ? String.fromCharCode(parseInt(code.slice(1), 16)) : { t: "	", r: "\r", n: "\n", f: "\f" }[code] ?? code);
+    }
+    function remoteGradle(id, tool, diagnostics) {
       if (tool !== "gradle") return;
       const { HOME, load, parseEnvFile, interpolate, getTests } = require_config();
       const state = load(), target = state.raw.tests?.targets?.[id];
@@ -59928,18 +59931,27 @@ var require_buildenv = __commonJS({
         return lookup(key);
       });
       const properties = {}, env = {};
-      const files = [
-        ...cfg.gradleProperties.map((f) => path3.resolve(source, f)),
-        path3.join(HOME, "gradle.properties"),
-        path3.join(source, "gradle.properties"),
-        path3.join(process.env.GRADLE_USER_HOME || path3.join(os.homedir(), ".gradle"), "gradle.properties")
-      ];
-      for (const file of new Set(files)) {
-        if (!fs3.existsSync(file)) continue;
+      const files = /* @__PURE__ */ new Map();
+      function add(file, label) {
+        if (!files.has(file)) files.set(file, label);
+      }
+      for (const f of cfg.gradleProperties) add(path3.resolve(source, f), "configured");
+      add(path3.join(HOME, "gradle.properties"), "paired");
+      add(path3.join(source, "gradle.properties"), "source");
+      add(path3.join(source, ".gradle", "gradle.properties"), "source/.gradle");
+      const custom = state.raw.tests.gradleUserHome || process.env.DT_GRADLE_USER_HOME;
+      const customHome = custom && resolve2(custom);
+      if (customHome) add(path3.resolve(source, customHome, "gradle.properties"), "configured Gradle home");
+      if (process.env.GRADLE_USER_HOME) add(path3.join(process.env.GRADLE_USER_HOME, "gradle.properties"), "GRADLE_USER_HOME");
+      add(path3.join(os.homedir(), ".gradle", "gradle.properties"), "user/.gradle");
+      if (diagnostics) Object.assign(diagnostics, { environment, sourceHomeLinked: source !== HOME, files: [] });
+      for (const [file, label] of files) {
+        if (!fs3.existsSync(file) || !fs3.statSync(file).isFile()) continue;
+        diagnostics?.files.push(label);
         const entries = require_extract().parseProperties(fs3.readFileSync(file, "utf8"));
         for (const [k, v] of Object.entries(entries)) {
           if (!repositoryName(k) || Object.hasOwn(properties, k)) continue;
-          const value = resolve2(v);
+          const value = resolve2(propertyValue(v));
           if (!value) throw Error("Missing Gradle repository value for " + k + " in the selected environment");
           properties[k] = value;
         }
@@ -59951,6 +59963,24 @@ var require_buildenv = __commonJS({
           if (repositoryName(name)) properties[name] ??= resolve2(value);
         } else if (/^[A-Za-z][A-Za-z0-9_]*$/.test(key) && repositoryName(key)) {
           env[key] = resolve2(value);
+        }
+      }
+      if (route.executorRouting) {
+        for (const [variable, property] of [
+          ["NEXUS_USER", "nexusUser"],
+          ["NEXUS_USERNAME", "nexusUsername"],
+          ["NEXUS_PASSWORD", "nexusPassword"],
+          ["NEXUS_URL", "nexusUrl"],
+          ["NEXUS_TOKEN", "nexusToken"]
+        ]) {
+          if (env[variable]) properties[property] ??= env[variable];
+          if (properties[property]) env[variable] ??= properties[property];
+        }
+        if (properties.nexusUsername || properties.nexusUser) {
+          properties.nexusUser ??= properties.nexusUsername;
+          properties.nexusUsername ??= properties.nexusUser;
+          env.NEXUS_USER ??= properties.nexusUser;
+          env.NEXUS_USERNAME ??= properties.nexusUsername;
         }
       }
       const values = [...Object.values(properties), ...Object.values(env)];
@@ -62714,8 +62744,9 @@ var require_native_runner = __commonJS({
       }
       const result = await request("/probe", "POST", { target: id, worker: target.worker, tool, bindings: target.env, database_owner }, 4e4);
       if (result.gradleRepositorySupported !== void 0) {
-        const repo = require_buildenv().remoteGradle(id, tool);
-        result.gradleRepository = { properties: Object.keys(repo?.properties || {}), variables: Object.keys(repo?.env || {}) };
+        const details = {};
+        const repo = require_buildenv().remoteGradle(id, tool, details);
+        result.gradleRepository = { ...details, properties: Object.keys(repo?.properties || {}), variables: Object.keys(repo?.env || {}) };
         if (repo && !result.gradleRepositorySupported) result.ready = false;
       }
       return result;
@@ -62800,6 +62831,10 @@ var require_test_targets = __commonJS({
       postgresChoice(postgres, policy);
       const metadata = {
         ...policy && { postgres: policy },
+        ...worker && {
+          network: !manifest.routes?.length ? "offline" : require_config().load().raw.execution.routes[manifest.routes[0]].executorRouting ? "executor DNS and TCP" : "pinned VPN",
+          dependencyDownloads: manifest.resolveDependencies === true
+        },
         id,
         kind: manifest.kind,
         manifestSha256: digest(manifest),
@@ -62815,9 +62850,27 @@ var require_test_targets = __commonJS({
       };
       return { metadata, ...worker ? { worker } : {}, env: { ...manifest.env || {} }, runnerUrl, runnerToken: manifest.runnerToken || cfg.runnerToken, requireRunner: !!(runnerUrl || worker), forceLocal: !runnerUrl && !worker };
     }
+    function webui() {
+      const who = require_access().current();
+      return !!process.env.DT_NATIVE_URL && who.principalId === "lab-ui" && who.role === "user";
+    }
+    function defaultTarget() {
+      if (!webui()) return "local";
+      const cfg = require_config().load().raw.tests;
+      return cfg?.webuiTarget ?? "lab-offline";
+    }
+    function selection() {
+      if (!webui()) return {};
+      const id = defaultTarget();
+      const target = require_config().load().raw.tests?.targets?.[id];
+      return { defaultTarget: id, ...!target?.routes?.length && {
+        networkSetup: "Offline. For Nexus restart the laptop with executor.ps1 connect -Builder pc -ExecutorNetwork."
+      } };
+    }
     function list() {
       const cfg = require_config().getTests();
-      return ["local", ...Object.keys(cfg.targets || {}).filter((id) => id !== "local")].map((id) => {
+      const ids = webui() ? [.../* @__PURE__ */ new Set([defaultTarget(), ...Object.keys(cfg.targets || {}).filter((id) => cfg.targets[id]?.worker)])] : ["local", ...Object.keys(cfg.targets || {}).filter((id) => id !== "local")];
+      return ids.map((id) => {
         try {
           const metadata = resolve2(id, { inspection: true }).metadata;
           return { ...metadata, available: true, availability: "manifest-valid; runner/dependency reachability checked on execution", ...metadata.kind === "captured-dev" ? { requiredOneOf: ["fixture_path", "fixture_runtime"] } : {} };
@@ -62839,7 +62892,7 @@ var require_test_targets = __commonJS({
       }
       return `tests:${args.workspace}:${digest({ args: clean, cfg, workspace })}`;
     }
-    module2.exports = { postgresPolicy, postgresChoice, resolve: resolve2, list, stable, digest, jobKey };
+    module2.exports = { defaultTarget, selection, postgresPolicy, postgresChoice, resolve: resolve2, list, stable, digest, jobKey };
   }
 });
 
@@ -86853,6 +86906,7 @@ var require_tools_code = __commonJS({
             profile: { type: "string", enum: ["gradle", "maven", "node"], description: "Build image to check, defaults to gradle" }
           },
           run: async (a) => ({
+            ...require_test_targets().selection(),
             targets: require_test_targets().list(),
             ...a.probe !== void 0 ? { probe: await require_native_runner().probe(a.probe, a.profile, a.workspace) } : {}
           })
@@ -86890,7 +86944,7 @@ var require_tools_code = __commonJS({
             mode: { type: "string", enum: ["auto", "fast", "build", "all", "diff", "-diff", "--diff", "changed"], default: "auto", description: "fast: compile only what changed and run in one JVM (Maven projects; a few seconds); build: the project's Maven/Gradle (the final check before the patch); auto: fast where it fits" },
             coverage: bool("Collect fresh JaCoCo coverage of changed JVM production lines only; no project-wide coverage baseline required"),
             coverage_base: str("Optional Git comparison base for coverage; defaults to the workspace base commit"),
-            target: str("Reviewed execution target id from test_targets; default local. env alone never selects a live deployment"),
+            target: str("Omit for configured default. Use test_targets to check networking. Offline targets cannot reach Nexus"),
             env: str("Source catalog environment for db DDL; runtime is selected separately by target"),
             db: str("Database to snapshot into the throwaway test database"),
             ddl_path: str("Or: a DDL file in the workspace to load (e.g. src/test/resources/dt-schema/pay.sql)"),
@@ -86934,6 +86988,9 @@ var require_tools_code = __commonJS({
           run: async (a) => {
             const J = require_jobs();
             const cfg = require_config().getTests();
+            if (!a.job && !a.remote_run && !a.remote_history && a.target === void 0) {
+              a.target = require_test_targets().defaultTarget();
+            }
             if (a.service_lease !== void 0) await require_native_runner().checkLease(a);
             if (a.postgres !== void 0 && (a.remote_run || a.remote_history || a.job || a.fixture_bindings || a.fixture_template))
               throw Error("Use postgres only on a new run without laptop fixtures");
@@ -86965,9 +87022,9 @@ var require_tools_code = __commonJS({
             if (job && !job.key.startsWith(`tests:${a.workspace}:`)) throw new Error("test job belongs to a different workspace");
             if (!job) {
               const db = a.ddl_path || a.db ? { env: a.env || require_config().envNames()[0], db: a.db, ddlPath: a.ddl_path } : null;
-              require_test_targets().resolve(a.target || "local", { env: a.env, fixturePath: a.fixture_path, fixtureRuntime: a.fixture_runtime, db, postgres: a.postgres });
+              require_test_targets().resolve(a.target, { env: a.env, fixturePath: a.fixture_path, fixtureRuntime: a.fixture_runtime, db, postgres: a.postgres });
               job = J.start(require_test_targets().jobKey(a), `tests ${a.tests?.length ? a.tests.join(", ") : a.scope || "all"} in ${a.workspace}`, async (log) => {
-                const r = await require_testrun().run(a.workspace, { nativeJob: job.id, serviceLease: a.service_lease, postgres: a.postgres, tests: a.tests, scope: a.scope, base: a.base, target: a.target || "local", sourceEnv: a.env, db, fixturePath: a.fixture_path, fixtureRuntime: a.fixture_runtime, fixtureBindings: a.fixture_bindings, fixtureTemplate: a.fixture_template, allowIncomplete: a.allow_incomplete, log, mode: a.mode || "auto", files: a.files || [], check: a.check, fix: a.fix, coverage: a.coverage, coverageBase: a.coverage_base, behavior: a.behavior || a.joern ? { joern: a.joern } : null });
+                const r = await require_testrun().run(a.workspace, { nativeJob: job.id, serviceLease: a.service_lease, postgres: a.postgres, tests: a.tests, scope: a.scope, base: a.base, target: a.target, sourceEnv: a.env, db, fixturePath: a.fixture_path, fixtureRuntime: a.fixture_runtime, fixtureBindings: a.fixture_bindings, fixtureTemplate: a.fixture_template, allowIncomplete: a.allow_incomplete, log, mode: a.mode || "auto", files: a.files || [], check: a.check, fix: a.fix, coverage: a.coverage, coverageBase: a.coverage_base, behavior: a.behavior || a.joern ? { joern: a.joern } : null });
                 if (r.outcome === "database-prepared") return r;
                 const view = R().saveView("tests", r, { title: `${r.outcome}: ${a.tests?.length ? a.tests.join(", ") : a.scope || "all"}` });
                 const failing = r.cases.filter((c) => c.status === "failed" || c.status === "error");
@@ -94563,7 +94620,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "5990cb6046213a6c419be3aa10745cd94812deebbba9fc25e098df203eceb4a7";
+      if (true) return "3fa82726c6f5534ac41d32390d9b2d132d08cb759fcc6b489fc43cda25141316";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");

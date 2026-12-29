@@ -29,6 +29,16 @@ sudo ip netns exec dt-test sudo -u "$(id -un)" "$(command -v node)" -e '
       res.writeHead(200,{"content-length":jar.length}).end(jar);
     }).listen(15443,"0.0.0.0");
   }
+  require("node:net").createServer(s=>{
+    s.on("error",()=>{});
+    s.once("data",()=>{
+      if(s.remoteAddress!=="192.0.2.65") return s.destroy();
+      const chunk=Buffer.alloc(1024*1024,65);
+      let left=65;
+      const next=()=>left-- > 0?s.write(chunk,next):s.end();
+      next();
+    });
+  }).listen(15444,"192.0.2.68");
   for (const p of [15441,15442]) {
     require("node:net").createServer(s=>{
       s.on("error",()=>{});

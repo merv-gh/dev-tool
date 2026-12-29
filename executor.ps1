@@ -3,14 +3,15 @@ param([ValidateSet("up","connect","init","token","smoke","bench","build","doctor
       [ValidateSet("auto","cargo","docker","pc")][string]$Builder = "auto",
       [switch]$UseLaptopModels, [string]$ModelEnv,
       [switch]$UseEnabledTools, [switch]$UseStarterTools, [string]$WebUIEnvs,
-      [string]$VpnInterface, [string]$VpnRanges, [string]$VpnEnv)
+      [switch]$ExecutorNetwork, [string]$VpnInterface, [string]$VpnRanges, [string]$VpnEnv)
 $ErrorActionPreference = 'Stop'
 $PairedHome = [System.IO.Path]::GetFullPath($PairedHome)
-if (($UseLaptopModels -or $ModelEnv -or $UseEnabledTools -or $UseStarterTools -or $WebUIEnvs -or $VpnInterface -or $VpnRanges -or $VpnEnv) -and $Mode -ne "connect") {
+if (($UseLaptopModels -or $ModelEnv -or $UseEnabledTools -or $UseStarterTools -or $WebUIEnvs -or $ExecutorNetwork -or $VpnInterface -or $VpnRanges -or $VpnEnv) -and $Mode -ne "connect") {
     throw "Use connect for WebUI model and tool options."
 }
 if ($UseEnabledTools -and $UseStarterTools) { throw "Choose one WebUI tool policy." }
-if (($VpnInterface -or $VpnRanges -or $VpnEnv) -and !($VpnInterface -and $VpnRanges)) {
+if ($ExecutorNetwork -and ($VpnInterface -or $VpnRanges)) { throw "Choose executor routing or an interface and ranges." }
+if (!$ExecutorNetwork -and ($VpnInterface -or $VpnRanges -or $VpnEnv) -and !($VpnInterface -and $VpnRanges)) {
     throw "Provide both -VpnInterface and -VpnRanges."
 }
 if ($Mode -eq "connect") {
@@ -75,7 +76,10 @@ try {
             & node native/connect.cjs --webui-tools $PairedHome $policy
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
-        if ($VpnInterface) {
+        if ($ExecutorNetwork) {
+            & node native/connect.cjs --executor-network $PairedHome $VpnEnv
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        } elseif ($VpnInterface) {
             & node native/connect.cjs --laptop-network $PairedHome $VpnInterface $VpnRanges $VpnEnv
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }

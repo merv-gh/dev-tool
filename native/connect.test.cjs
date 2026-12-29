@@ -214,3 +214,39 @@ test('WebUI environment grants follow configuration order and Kafka routes each 
     }).catch(e=>{console.error(e);process.exitCode=1;});
   `],{env:{...process.env,DT_HOME:dest,DT_NO_DOCTOR:'1',DT_LOG:'quiet',DT_TOOLS:'all'}});
 });
+
+test('executor routing is opt-in, persists the selected environment and detects Gradle inputs without exposing values',t=>{
+  const {home,dest,put,config}=fixture(t);
+  const {executorNetwork,webuiEnvironments}=require('./connect.cjs');
+  config({local:{},dev:{}});
+  put('envs/dev.env','NEXUS_USERNAME=dev-reader\nNEXUS_PASSWORD=from-selected-env');
+  fs.mkdirSync(path.join(home,'.gradle'));
+  put('.gradle/gradle.properties','nexusUrl=https\\://example.invalid\nsecretKey=ignore');
+  connect(dest,home,'person@pc',pair);
+  const read=()=>JSON.parse(fs.readFileSync(path.join(dest,'config.json')));
+  const before=read();
+  assert.throws(()=>executorNetwork(dest,'dev'),/granted/);
+  assert.deepEqual(read(),before);
+  webuiEnvironments(dest,'all');
+  executorNetwork(dest,'dev');
+  const current=read();
+  executorNetwork(dest);
+  assert.deepEqual(read(),current);
+  assert.equal(current.tests.webuiTarget,'lab-executor');
+  assert.equal(current.execution.routes['lab-executor'].executorRouting,true);
+  assert.equal(current.execution.routes['lab-executor'].environment,'dev');
+  assert.deepEqual(current.tests.targets['lab-offline'],before.tests.targets['lab-offline']);
+  assert.deepEqual(current.tests.targets['lab-pg'],before.tests.targets['lab-pg']);
+  const script=`
+    const details={},assert=require('node:assert/strict');
+    const data=require('./lib/buildenv').remoteGradle('lab-executor','gradle',details);
+    assert.deepEqual(details,{environment:'dev',files:['source/.gradle'],sourceHomeLinked:true});
+    assert.equal(data.properties.nexusUrl,'https://example.invalid');
+    assert.equal(data.properties.nexusUser,'dev-reader');
+    assert.equal(data.properties.nexusPassword,'from-selected-env');
+    assert.equal(data.env.NEXUS_USER,'dev-reader');
+    assert.equal(data.env.NEXUS_URL,'https://example.invalid');
+    assert(!JSON.stringify(data).includes('ignore'));
+  `;
+  execFileSync(process.execPath,['-e',script],{cwd:path.join(__dirname,'..'),env:{DT_HOME:dest,HOME:dest,USERPROFILE:dest,PATH:process.env.PATH,SystemRoot:process.env.SystemRoot}});
+});

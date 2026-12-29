@@ -1,6 +1,5 @@
-//! One capability selects one operator route, run and pinned interface.
-//! Fixed routes accept no destination from the client. A separate network
-//! profile validates each DNS answer and TCP destination against its CIDRs.
+//! A grant binds one run to the configured endpoint or network policy.
+//! Pinned VPN and executor routing use the same per-connection checks.
 pub(crate) mod audit;
 mod interface;
 mod network;
@@ -29,11 +28,14 @@ pub struct Route {
     #[serde(default)]
     pub network: bool,
     #[serde(default)]
+    pub executor_routing: bool,
+    #[serde(default)]
     pub host: String,
     #[serde(default)]
     pub port: u16,
     pub allowed_addresses: Vec<String>,
     pub ttl_seconds: u64,
+    #[serde(default)]
     pub vpn_interface: String,
     pub vpn_source: Option<std::net::Ipv4Addr>,
     pub worker: String,
@@ -54,12 +56,17 @@ pub fn hostname(name: &str) -> bool {
 }
 impl Route {
     pub async fn preflight(&self) -> Result<()> {
-        self.source()?.socket()?;
+        socket(&self.source()?)?;
         timeout(Duration::from_secs(3), self.address()).await??;
         Ok(())
     }
-    fn source(&self) -> Result<Source> {
-        Source::find(&self.vpn_interface, self.vpn_source)
+    fn source(&self) -> Result<Option<Source>> {
+        if self.executor_routing {
+            ensure!(self.network, "executor routing requires a network grant");
+            self.validate_network()?;
+            return Ok(None);
+        }
+        Source::find(&self.vpn_interface, self.vpn_source).map(Some)
     }
     async fn address(&self) -> Result<Option<SocketAddr>> {
         if self.network {
@@ -98,10 +105,18 @@ impl Route {
         Ok(addr)
     }
 }
+// Only an explicit executor-routing grant can select the OS routing table.
+// Never retry a failed interface binding on the default route.
+fn socket(source: &Option<Source>) -> Result<tokio::net::TcpSocket> {
+    match source {
+        Some(pin) => pin.socket(),
+        None => Ok(tokio::net::TcpSocket::new_v4()?),
+    }
+}
 struct Entry {
     audit: Audit,
     run: String,
-    source: Source,
+    source: Option<Source>,
     dest: Option<SocketAddr>,
     route: Route,
     deadline: Instant,
@@ -153,7 +168,7 @@ impl Entry {
         // Recheck after DNS, before opening anything on the network.
         self.check_source()
             .inspect_err(|_| self.audit.deny("interface_changed"))?;
-        let socket = self.source.socket().inspect_err(|_| {
+        let socket = socket(&self.source).inspect_err(|_| {
             self.audit.deny("interface_binding");
             self.close("interface_changed");
         })?;
@@ -170,7 +185,7 @@ impl Entry {
         );
         self.audit.connections.fetch_add(1, Relaxed);
         client.write_all(&[1]).await?;
-        relay(&mut client, &mut peer, &self.audit).await
+        relay(&mut client, &mut peer, &self.audit, self.route.network).await
     }
 
     async fn monitor(&self) {
@@ -209,7 +224,7 @@ impl Broker {
         let source = r
             .source()
             .and_then(|s| {
-                s.socket()?;
+                socket(&s)?;
                 Ok(s)
             })
             .inspect_err(|_| {
@@ -294,13 +309,40 @@ impl Broker {
         Ok(())
     }
 }
-async fn relay(client: &mut TcpStream, peer: &mut TcpStream, audit: &Audit) -> Result<()> {
+const NORMAL_LIMIT: usize = 64 << 20;
+const DOWNLOAD_LIMIT: usize = 512 << 20;
+async fn relay(
+    client: &mut TcpStream,
+    peer: &mut TcpStream,
+    audit: &Audit,
+    network: bool,
+) -> Result<()> {
     let (a, b) = client.split();
     let (c, d) = peer.split();
-    tokio::try_join!(
-        pump(a, d, &audit.sent, audit),
-        pump(c, b, &audit.received, audit)
-    )?;
+    // A wrapper distribution can be hundreds of MiB. A long download is
+    // still active while the client is silent, so track idle time per socket.
+    let activity = tokio::sync::Notify::new();
+    let inbound = if network {
+        DOWNLOAD_LIMIT
+    } else {
+        NORMAL_LIMIT
+    };
+    let transfer = async {
+        tokio::try_join!(
+            pump(a, d, &audit.sent, audit, NORMAL_LIMIT, &activity),
+            pump(c, b, &audit.received, audit, inbound, &activity)
+        )
+    };
+    let idle = async {
+        while timeout(Duration::from_secs(60), activity.notified())
+            .await
+            .is_ok()
+        {}
+    };
+    tokio::select! {
+        result=transfer=>{result?;},
+        _=idle=>bail!("idle connection"),
+    }
     Ok(())
 }
 
@@ -309,18 +351,20 @@ async fn pump(
     mut output: impl tokio::io::AsyncWrite + Unpin,
     traffic: &AtomicU64,
     audit: &Audit,
+    limit: usize,
+    activity: &tokio::sync::Notify,
 ) -> Result<()> {
     let mut buf = [0; 16384];
     let mut bytes = 0;
     let idle = Duration::from_secs(60);
     loop {
-        let n = timeout(idle, input.read(&mut buf)).await??;
+        let n = input.read(&mut buf).await?;
         if n == 0 {
             output.shutdown().await?;
             break;
         }
         bytes += n;
-        if bytes > 64 << 20 {
+        if bytes > limit {
             audit.deny("stream_quota");
             bail!("stream quota")
         }
@@ -330,6 +374,7 @@ async fn pump(
             ensure!(count > 0, "stream closed");
             written += count;
             traffic.fetch_add(count as u64, Relaxed);
+            activity.notify_one();
         }
     }
     Ok(())
@@ -356,6 +401,7 @@ mod tests {
     fn fixture() -> Route {
         Route {
             network: false,
+            executor_routing: false,
             host: "orders.dev.example".into(),
             port: 443,
             allowed_addresses: vec!["192.0.2.18/32".into()],
@@ -409,7 +455,7 @@ mod tests {
             Arc::new(Entry {
                 run: "first".into(),
                 audit: audit(&home),
-                source: Source::loopback(),
+                source: Some(Source::loopback()),
                 dest: Some("127.0.0.1:1234".parse().unwrap()),
                 route: fixture(),
                 deadline: Instant::now() + Duration::from_secs(60),
@@ -421,6 +467,38 @@ mod tests {
         assert!(!stop.is_cancelled());
         broker.revoke(Some("first"), "test");
         assert!(stop.is_cancelled());
+    }
+    #[tokio::test]
+    async fn large_artifact_download_keeps_upload_limit() {
+        let home = tempfile::tempdir().unwrap();
+        let log = audit(&home);
+        let activity = tokio::sync::Notify::new();
+        let size = (NORMAL_LIMIT + 1024) as u64;
+        let body = || tokio::io::repeat(0).take(size);
+        pump(
+            body(),
+            tokio::io::sink(),
+            &log.received,
+            &log,
+            DOWNLOAD_LIMIT,
+            &activity,
+        )
+        .await
+        .unwrap();
+        assert_eq!(log.received.load(Relaxed), size);
+        assert!(
+            pump(
+                body(),
+                tokio::io::sink(),
+                &log.sent,
+                &log,
+                NORMAL_LIMIT,
+                &activity
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(log.sent.load(Relaxed), NORMAL_LIMIT as u64);
     }
     #[tokio::test]
     async fn byte_stream_preserves_half_close() {
@@ -437,7 +515,7 @@ mod tests {
             let mut peer = Source::loopback().socket()?.connect(dest).await?;
             client.write_all(&[1]).await?;
             let audit = audit(&home);
-            relay(&mut client, &mut peer, &audit).await?;
+            relay(&mut client, &mut peer, &audit, false).await?;
             assert_eq!(audit.sent.load(Relaxed), 7);
             assert_eq!(audit.received.load(Relaxed), 6);
             Ok::<_, anyhow::Error>(())

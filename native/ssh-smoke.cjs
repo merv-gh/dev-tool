@@ -257,6 +257,7 @@ async function main(){
  const network=process.env.DT_TEST_NATIVE_NETWORK==='1'?require('./network-smoke.cjs'):null;
  if(network)network.configure(config,home);
  fs.writeFileSync(path.join(home,'config.json'),JSON.stringify(config));
+ if(network)require('./connect.cjs').executorNetwork(home,'dev');
  model=await require('./model-smoke.cjs').provider(home);
  for(const name of ['dt-worker','dt']){
   if(name==='dt' && process.env.DT_TEST_NATIVE_DOCKER==='1'){
