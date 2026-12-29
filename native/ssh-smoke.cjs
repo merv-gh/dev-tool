@@ -1,0 +1,232 @@
+// Disposable local OpenSSH client + ssh2 server. No user keys, agent or corporate network.
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path'),net=require('node:net');
+const {generateKeyPairSync}=require('node:crypto');
+const {spawn,execFileSync}=require('node:child_process');
+const {setTimeout:delay}=require('node:timers/promises');
+const {Server,utils}=require('ssh2');
+const {once}=require('node:events');
+const home=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'dt-ssh-'));
+const key=generateKeyPairSync('rsa',{modulusLength:2048}).privateKey.export({format:'pem',type:'pkcs1'});
+const host=utils.parseKey(key).getPublicSSH().toString('base64');
+let token;
+const children=[],forwards=[],sessions=new Set();
+let privateService;
+const useHttps=process.env.DT_TEST_NATIVE_HTTPS==='1';
+const synthetic='dt-private.test',address='192.0.2.18';
+async function privateFixture(config){
+ const cert=path.join(home,'cert.crt'),key=path.join(home,'cert.key');
+ execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
+  '-subj','/CN='+synthetic,'-addext','subjectAltName=DNS:'+synthetic,
+  '-keyout',key,'-out',cert],{stdio:'ignore'});
+ const ca=fs.readFileSync(cert,'utf8');
+ let requests=0;
+ privateService=require('node:https').createServer({key:fs.readFileSync(key),cert:ca},(req,res)=>{
+  if(req.socket.remoteAddress!==address||req.socket.servername!==synthetic||req.url!='/probe'){
+   res.writeHead(403).end();return;
+  }
+  requests++;
+  res.end('private-ok');
+ });
+ privateService.listen(0,address);await once(privateService,'listening');
+ const port=privateService.address().port;
+ config.execution.routes={approved:{worker:'lab',environment:'dev',dependency:'fixture',host:synthetic,port,
+  vpnInterface:'dt-fixture',allowedAddresses:[address+'/32'],ttlSeconds:180}};
+ config.execution.routes.denied={...config.execution.routes.approved,allowedAddresses:['192.0.2.19/32']};
+ for(const name of ['approved','denied'])config.tests.targets[name]={
+  worker:'lab',principals:['lab-ui'],reviewed:true,kind:'live-dev',allowLive:true,environment:'dev',effects:'read-only',
+  deployment:{revision:'fixture-1'},dependencies:[{id:'fixture',environment:'dev',kind:'https',access:'read-only'}],
+  routes:[name],env:{SERVICE_URL:'https://'+synthetic+':'+port}
+ };
+ return async(gradleWorkspace)=>{
+  const {id:workspace}=await tool('workspace_create',{name:'httpscheck'});
+  const data=await tool('test_run',{workspace,target:'approved',files:[{path:'secure.test.cjs',expected_revision:null,content:`
+   const https=require('node:https'),a=require('node:assert/strict');
+   require('node:test')('through private tunnel',async()=>{
+    const body=await new Promise((resolve,reject)=>{
+     https.get(process.env.SERVICE_URL+'/probe',{ca:${JSON.stringify(ca)},timeout:8000},res=>{
+      let out='';res.on('data',c=>out+=c).on('end',()=>resolve(out));
+     }).on('error',reject).on('timeout',function(){this.destroy(Error('timeout'))});
+    });
+    a.equal(body,'private-ok');
+   })`}]});
+  assert.equal(data.outcome,'passed',JSON.stringify(data));
+  assert.equal(requests,1);
+  const failure=await tool('test_run',{workspace,target:'denied'}).catch(e=>({error:e.message}));
+  assert.match(failure.error,/address outside route/);
+  assert.equal(requests,1);
+  console.log('Verified TLS hostname, VPN source address and wrong address denial');
+  if(gradleWorkspace){
+   // Only the public certificate enters the build. Use normal hostname
+   // verification and trust only the generated certificate for this client.
+   let gradle=await tool('test_run',{workspace:gradleWorkspace,target:'approved',tests:['smoke.TunnelTest'],files:[
+    {path:'testca.crt',expected_revision:null,content:ca},
+    {path:'src/test/java/smoke/TunnelTest.java',expected_revision:null,content:`package smoke;
+      public class TunnelTest {
+        @org.junit.Test public void approvedService() throws Exception {
+          java.security.KeyStore store=java.security.KeyStore.getInstance("PKCS12");
+          store.load(null,null);
+          try (java.io.InputStream in=new java.io.FileInputStream("testca.crt")) {
+            store.setCertificateEntry("fixture",java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(in));
+          }
+          var managers=javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+          managers.init(store);
+          var tls=javax.net.ssl.SSLContext.getInstance("TLS");
+          tls.init(null,managers.getTrustManagers(),null);
+          var url=java.net.URI.create(System.getenv("SERVICE_URL")+"/probe");
+          var request=java.net.http.HttpRequest.newBuilder(url).timeout(java.time.Duration.ofSeconds(10)).build();
+          var client=java.net.http.HttpClient.newBuilder().sslContext(tls).build();
+          var response=client.send(request,java.net.http.HttpResponse.BodyHandlers.ofString());
+          org.junit.Assert.assertEquals(200,response.statusCode());
+          org.junit.Assert.assertEquals("private-ok",response.body());
+        }
+      }`}
+   ]});
+   for(let i=0;i<5 && gradle.state==='running';i++)
+     gradle=await tool('test_run',{workspace:gradleWorkspace,job:gradle.job});
+   assert.equal(gradle.outcome,'passed',JSON.stringify(gradle));
+   assert.equal(gradle.counts.passed,1);
+   assert.equal(requests,2);
+   console.log('Docker Gradle and JUnit private HTTPS request passed');
+  }
+ };
+}
+const server=new Server({hostKeys:[key]},client=>{
+ sessions.add(client);
+ client.on('close',()=>sessions.delete(client));
+ client.on('error',()=>{});
+ client.on('authentication',ctx=>ctx.method==='publickey'?ctx.accept():ctx.reject());
+ client.on('request',(accept,reject,name,{bindAddr,bindPort})=>{
+   if(name!=='tcpip-forward'||bindAddr!=='127.0.0.1'||![14000,14200].includes(bindPort))return reject?.();
+   const listener=net.createServer(socket=>{
+     socket.on('error',()=>socket.destroy());
+     client.forwardOut(bindAddr,bindPort,'127.0.0.1',socket.remotePort,(err,stream)=>{
+       if(err)return socket.destroy();
+       stream.on('error',()=>socket.destroy());
+       socket.pipe(stream).pipe(socket);
+     });
+   });
+   forwards.push(listener);
+   listener.listen(bindPort,bindAddr,()=>accept());
+ });
+ client.on('tcpip',(accept,reject,info)=>{
+   if(info.destIP!=='127.0.0.1'||info.destPort!==4101)return reject();
+   const s=net.connect(4101,'127.0.0.1');
+   const ch=accept();
+   s.on('error',()=>ch.destroy());ch.on('error',()=>s.destroy());s.pipe(ch).pipe(s);
+ });
+});
+let n=0;
+async function tool(name,args){
+ const resp=await fetch('http://127.0.0.1:14000/mcp',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json','x-dt-story':'ssh-test'},body:JSON.stringify({id:++n,jsonrpc:'2.0',method:'tools/call',params:{name,arguments:args}}),signal:AbortSignal.timeout(125000)});
+ const body=await resp.json();
+ if(body.result.isError)throw Error(body.result.content[0].text);
+ return JSON.parse(body.result.content[0].text);
+}
+async function main(){
+ server.listen(0,'127.0.0.1');await once(server,'listening');
+ const port=server.address().port;
+ execFileSync('ssh-keygen',['-q','-t','ed25519','-N','','-f',path.join(home,'identity')]);
+ fs.writeFileSync(path.join(home,'known'),`[127.0.0.1]:${port} ssh-rsa ${host}\n`);
+ const cfg=path.join(home,'config');
+ fs.writeFileSync(cfg,`Host synthetic
+  HostName 127.0.0.1
+  Port ${port}
+  IdentitiesOnly yes
+  IdentityAgent none
+  GlobalKnownHostsFile /dev/null
+  UserKnownHostsFile "${home}/known"
+  IdentityFile "${home}/identity"
+`);
+ const exe=name=>{
+  const packaged=path.join(__dirname,'..',name);
+  return fs.existsSync(packaged)?packaged:path.join(__dirname,'target',process.env.DT_BUILD_PROFILE||'debug',name);
+ };
+ const env={...process.env,DT_HOME:home,DT_WORKER_HOME:path.join(home,'worker'),DT_SSH_CONFIG:cfg,DT_PORT:'14888',DT_LOG:'quiet',DT_NO_DOCTOR:'1'};
+ delete env.DT_WORKER_TOKEN;
+ delete env.DT_UI_TOKEN;
+ execFileSync(exe('dt'),['init','synthetic'],{env,stdio:'pipe'});
+ const pc=path.join(home,'pc-setup');
+ const get=(file,key)=>fs.readFileSync(path.join(pc,file),'utf8').split(/\r?\n/).find(s=>s.startsWith(key+'=')).split('=')[1];
+ const workerKey=get('.env.worker','DT_WORKER_TOKEN');
+ token=get('.env.webui','DT_UI_TOKEN');
+ assert(workerKey.length===64&&token.length===64&&token!==workerKey);
+ const config=JSON.parse(fs.readFileSync(path.join(home,'config.json')));
+ assert(!config.execution.routes);
+ config.tests.waitMs=110000;
+ config.tests.timeoutMs=120000;
+ const verifyHttps=useHttps?await privateFixture(config):null;
+ fs.writeFileSync(path.join(home,'config.json'),JSON.stringify(config));
+ for(const name of ['dt-worker','dt']){
+  const proc=spawn(exe(name),[],{stdio:'inherit',env,cwd:name==='dt-worker'?pc:process.cwd()});
+  children.push(proc);
+ }
+ for(let i=0;i<80;i++){
+  try{const t=await tool('test_targets',{});assert(t.targets.some(t=>t.id==='lab-pg'&&t.available));break}
+  catch(e){if(i===79)throw e;await delay(200)}
+ }
+ const info='http://127.0.0.1:14100/v1/info';
+ assert.equal((await fetch(info)).status,401);
+ const r=await fetch(info,{headers:{authorization:'Bearer '+workerKey}});
+ assert.equal((await r.json()).protocol,'dt.worker/v1');
+ const bad=net.connect(14200,'127.0.0.1');
+ bad.write('0'.repeat(64));
+ const close=once(bad,'close',{signal:AbortSignal.timeout(4000)});
+ bad.resume();await close;
+ let gradleWorkspace;
+ if(process.env.DT_TEST_NATIVE_DOCKER==='1'){
+  const {probe}=await tool('test_targets',{probe:'lab-pg',profile:'node'});
+  assert.equal(probe.ready,true,JSON.stringify(probe));
+  const {id:workspace}=await tool('workspace_create',{name:'dockercheck'});
+  const data=await tool('test_run',{workspace,target:'lab-pg',files:[{path:'app.test.cjs',expected_revision:null,content:`
+   const t=require('node:test'),a=require('node:assert/strict');
+   t('pg',async()=>{a.equal(process.env.DT_WORKER_TOKEN,undefined);a.equal(require('node:fs').existsSync('/var/run/docker.sock'),false);
+    const s=require('node:net').connect(5432,'postgres');await require('node:events').once(s,'connect');s.end()})`}]});
+  assert.equal(data.outcome,'passed',JSON.stringify(data));
+  if(process.env.DT_JUNIT_JAR && process.env.DT_HAMCREST_JAR){
+   const {id}=await tool('workspace_create',{name:'gradlecheck'});
+   const stories=path.join(home,'work','_stories');
+   const cwd=path.join(stories,fs.readdirSync(stories)[0],id);
+   fs.copyFileSync(process.env.DT_JUNIT_JAR,path.join(cwd,'junit.jar'));
+   fs.copyFileSync(process.env.DT_HAMCREST_JAR,path.join(cwd,'hamcrest.jar'));
+   execFileSync('git',['add','-f','junit.jar','hamcrest.jar'],{cwd});
+   let gradle=await tool('test_run',{workspace:id,target:'lab-pg',files:[
+    {path:'settings.gradle',expected_revision:null,content:"rootProject.name='dt-pg'"},
+    {path:'build.gradle',expected_revision:null,content:`plugins { id 'java' }
+     dependencies { testImplementation files("junit.jar", "hamcrest.jar") }
+     test { useJUnit() }`},
+    {path:'src/test/java/smoke/DependencyTest.java',expected_revision:null,content:`package smoke;
+     public class DependencyTest {
+       @org.junit.Test public void postgres() throws Exception {
+         org.junit.Assert.assertNull(System.getenv("DT_WORKER_TOKEN"));
+         try (java.net.Socket s=new java.net.Socket("postgres",5432)) {
+           s.setSoTimeout(5000);
+           // PostgreSQL SSLRequest. A real PostgreSQL server answers S or N.
+           java.io.DataOutputStream out=new java.io.DataOutputStream(s.getOutputStream());
+           out.writeInt(8); out.writeInt(80877103); out.flush();
+           int response=s.getInputStream().read();
+           org.junit.Assert.assertTrue(response=='S'||response=='N');
+         }
+       }
+     }`}
+   ]});
+   for(let i=0;i<5 && gradle.state==='running';i++)
+     gradle=await tool('test_run',{workspace:id,job:gradle.job});
+   assert.equal(gradle.outcome,'passed',JSON.stringify(gradle));
+   assert.equal(gradle.counts.passed,1);
+   gradleWorkspace=id;
+   console.log('Docker Gradle and PostgreSQL protocol check passed');
+  }
+ }
+ if(verifyHttps)await verifyHttps(gradleWorkspace);
+ console.log('Three OpenSSH forwards passed');
+}
+main().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{
+ for(const proc of children)proc.kill('SIGINT');
+ for(const s of sessions)s.end();
+ for(const l of forwards)l.close();
+ server.close();
+ privateService?.close();
+ await delay(500);
+ fs.rmSync(home,{recursive:true,force:true});
+});

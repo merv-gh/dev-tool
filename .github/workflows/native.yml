@@ -1,0 +1,118 @@
+name: Native executor preview
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'native/**'
+      - 'executor*'
+      - 'lib/native-runner.js'
+      - 'lib/native-catalog.js'
+      - 'lib/catalog*.js'
+      - 'lib/isolate.js'
+      - 'lib/tools.js'
+      - 'lib/test-targets.js'
+      - 'lib/testrun.js'
+      - 'lib/tools-code.js'
+      - '.github/workflows/native.yml'
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  preview:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      DT_BUILD_PROFILE: release
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: 24
+          cache: npm
+      - run: |
+          rustup default stable
+          rustup component add clippy rustfmt
+          rustc -vV | grep "host: $TARGET"
+          cargo fmt --manifest-path native/Cargo.toml --check
+          cargo clippy --locked --manifest-path native/Cargo.toml --all-targets -- -D warnings
+          cargo test --locked --manifest-path native/Cargo.toml
+          cargo build --locked --release --manifest-path native/Cargo.toml --bins
+      - run: |
+          npm ci --ignore-scripts
+          node --test native/connect.test.cjs
+          node native/smoke.cjs
+          node native/smoke.cjs --bench
+          node native/catalog-parity.cjs
+          node native/catalog-parity.cjs --local
+      - if: runner.os == 'Linux'
+        run: |
+          docker pull postgres:16-alpine
+          docker pull node:22-bookworm
+          docker pull alpine/socat:latest
+          docker pull gradle:8.14-jdk21
+          export DT_JUNIT_JAR="$RUNNER_TEMP/junit.jar" DT_HAMCREST_JAR="$RUNNER_TEMP/hamcrest.jar"
+          curl --fail --retry 3 https://repo.maven.apache.org/maven2/junit/junit/4.13.2/junit-4.13.2.jar -o "$DT_JUNIT_JAR"
+          curl --fail --retry 3 https://repo.maven.apache.org/maven2/org/hamcrest/hamcrest/2.2/hamcrest-2.2.jar -o "$DT_HAMCREST_JAR"
+          echo "8e495b634469d64fb8acfa3495a065cbacc8a0fff55ce1e31007be4c16dc57d3  $DT_JUNIT_JAR" | sha256sum --check
+          echo "5e62846a89f05cd78cd9c1a553f340d002458380c320455dd1f8fc5497a8a1c1  $DT_HAMCREST_JAR" | sha256sum --check
+          # Only on this disposable runner. Give the fixture a dedicated /32.
+          sudo ip link add dt-fixture type dummy
+          sudo ip address add 192.0.2.18/32 dev dt-fixture
+          sudo ip link set dt-fixture up
+          echo '192.0.2.18 dt-private.test' | sudo tee -a /etc/hosts
+          DT_TEST_NATIVE_DOCKER=1 DT_TEST_NATIVE_HTTPS=1 node native/ssh-smoke.cjs
+          DT_WORKER_USER=1000:1000 DT_WORKER_HOME=/tmp/worker DT_UI_TOKEN=fixture WEBUI_SECRET_KEY=fixture docker compose -f native/compose.pc.yml config --quiet
+      - run: |
+          set -eu
+          node native/package.cjs native/target/release preview
+          mkdir extracted
+          case "$RUNNER_OS" in
+            Windows)
+              archive="dt-preview-$TARGET.zip"
+              pwsh -NoProfile -Command '$ErrorActionPreference="Stop"; Compress-Archive -Path preview -DestinationPath "dt-preview-$env:TARGET.zip"; Expand-Archive -Path "dt-preview-$env:TARGET.zip" -DestinationPath extracted'
+              ;;
+            macOS)
+              archive="dt-preview-$TARGET.zip"
+              zip -qr "$archive" preview
+              unzip -q "$archive" -d extracted
+              ;;
+            Linux)
+              archive="dt-preview-$TARGET.tar.gz"
+              tar -czf "$archive" preview
+              tar -xzf "$archive" -C extracted
+              ;;
+            *) exit 1 ;;
+          esac
+          node -e 'const f=process.argv[1]; console.log(require("crypto").createHash("sha256").update(require("fs").readFileSync(f)).digest("hex")+"  "+f)' "$archive" > "dt-preview-$TARGET.sha256"
+          diff -qr preview extracted/preview
+          cd extracted/preview
+          if [ "$RUNNER_OS" = Windows ]; then
+            pwsh -NoProfile -File ./executor.ps1 smoke
+          else
+            ./executor smoke
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dt-preview-${{ matrix.target }}
+          path: |
+            dt-preview-*.zip
+            dt-preview-*.tar.gz
+            dt-preview-*.sha256
+          if-no-files-found: error

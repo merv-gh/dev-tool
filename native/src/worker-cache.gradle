@@ -1,0 +1,21 @@
+// The per-workspace worker cache must not exchange outputs with project
+// build-cache servers. Only use the private Gradle home for this profile.
+gradle.settingsEvaluated { settings ->
+    def cache = settings.buildCache
+    if (cache.remote != null) {
+        cache.remote.enabled = false
+        cache.remote.push = false
+    }
+    cache.local.enabled = true
+    cache.local.directory = new File(gradle.gradleUserHomeDir,
+        "dt-compile/" + System.getProperty("dt.localCacheKey"))
+}
+gradle.beforeProject { project ->
+    project.tasks.configureEach { t ->
+        // Cache compiled classes. A test verdict has to belong to this run.
+        if (t instanceof org.gradle.api.tasks.testing.AbstractTestTask || t.name == "test") {
+            t.outputs.upToDateWhen { false }
+            t.outputs.doNotCacheIf("dt always needs fresh test evidence") { true }
+        }
+    }
+}

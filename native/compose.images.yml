@@ -1,0 +1,13 @@
+# Pull-only compose file. No engine access from inside a job.
+name: dt-job-images
+services:
+  gradle:
+    image: ${DT_GRADLE_IMAGE:-gradle:8.14-jdk21}
+  maven:
+    image: ${DT_MAVEN_IMAGE:-maven:3.9-eclipse-temurin-21}
+  node:
+    image: ${DT_NODE_IMAGE:-node:22-bookworm}
+  postgres:
+    image: ${DT_PG_IMAGE:-postgres:16-alpine}
+  relay:
+    image: ${DT_RELAY_IMAGE:-alpine/socat:latest}

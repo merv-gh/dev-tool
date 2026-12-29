@@ -1,0 +1,41 @@
+name: dt-pc
+services:
+  dt-gateway:
+    image: ${DT_RELAY_IMAGE:-alpine/socat:latest}
+    user: "${DT_WORKER_USER:?run executor worker}"
+    command: ["TCP-LISTEN:8443,fork,reuseaddr", "UNIX-CONNECT:/relay/mcp.sock"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    volumes:
+      - ${DT_WORKER_HOME:?run executor worker}/ui:/relay:ro
+    networks: [tools]
+    restart: unless-stopped
+  webui:
+    image: ghcr.io/open-webui/open-webui:${OPEN_WEBUI_VERSION:-v0.12.4}
+    ports:
+      - "127.0.0.1:${WEBUI_PORT:-3000}:8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      ENABLE_OPENAI_API: ${ENABLE_OPENAI_API:-true}
+      ENABLE_OLLAMA_API: ${ENABLE_OLLAMA_API:-true}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      WEBUI_AUTH: "true"
+      WEBUI_SECRET_KEY: ${WEBUI_SECRET_KEY:?set WEBUI_SECRET_KEY}
+      ENABLE_PERSISTENT_CONFIG: "false"
+      ENABLE_TOOL_SERVERS: "true"
+      ENABLE_FORWARD_USER_INFO_HEADERS: "true"
+      OPENAI_API_BASE_URL: ${LLM_BASE_URL:-}
+      OPENAI_API_KEY: ${LLM_API_KEY:-none}
+      TOOL_SERVER_CONNECTIONS: >-
+        [{"type":"mcp","url":"http://dt-gateway:8443/mcp","path":"","auth_type":"bearer","key":"${DT_UI_TOKEN:?set DT_UI_TOKEN}","config":{"enable":true},"info":{"id":"dt","name":"dt"}}]
+    volumes: [webui:/app/backend/data]
+    networks: [tools,default]
+    depends_on: [dt-gateway]
+    restart: unless-stopped
+networks:
+  tools:
+    internal: true
+volumes:
+  webui: {}

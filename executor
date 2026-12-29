@@ -1,0 +1,64 @@
+#!/bin/sh
+# Native preview. run.sh remains the legacy Compose entrypoint.
+set -eu
+cd "$(dirname "$0")"
+export PATH="$HOME/.cargo/bin:$PATH"
+mode=${1:-up}
+if [ -x ./dt ] && [ -x ./dt-worker ]; then
+  bin=.
+else
+  cargo build --locked --manifest-path native/Cargo.toml --bins
+  bin=native/target/debug
+fi
+if [ "${2:-}" = --pull ] && { [ "$mode" = worker ] || [ "$mode" = install-worker ]; }; then
+  test "$(uname -s)" = Linux || { echo "Use a Linux Docker host for the worker" >&2; exit 1; }
+  docker compose --env-file .env.worker -f native/compose.images.yml pull
+fi
+case "$mode" in
+  init) exec "$bin/dt" "$@" ;;
+  up|token) exec "$bin/dt" "$mode" ;;
+  smoke) exec node native/smoke.cjs ;;
+  bench) exec node native/smoke.cjs --bench ;;
+  webui-smoke)
+    export DT_WORKER_HOME="$PWD/.dt-worker"
+    export DT_WORKER_USER="$(id -u):$(id -g)"
+    exec docker compose --env-file .env.webui -f native/compose.pc.yml exec -T webui python - "${2:-node}" < native/webui-smoke.py
+    ;;
+  worker)
+    test "$(uname -s)" = Linux || { echo "Use a Linux Docker host for the worker" >&2; exit 1; }
+    test -f .env.worker || { echo "Configure .env.worker first" >&2; exit 1; }
+    export DT_WORKER_HOME="$PWD/.dt-worker"
+    export DT_WORKER_USER="$(id -u):$(id -g)"
+    mkdir -p "$DT_WORKER_HOME/ui"
+    chmod 700 "$DT_WORKER_HOME"
+    if [ -f .env.webui ]; then
+      docker compose --env-file .env.webui -f native/compose.pc.yml up -d
+    fi
+    exec "$bin/dt-worker"
+    ;;
+  install-worker)
+    test "$(uname -s)" = Linux || exit 1
+    test -f .env.worker || { echo "Configure .env.worker first" >&2; exit 1; }
+    config="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+    mkdir -p "$config"
+    case "$PWD" in *[!a-zA-Z0-9_./-]*) echo "Install under a simple Linux path" >&2; exit 1;; esac
+    cat > "$config/dt-worker.service" <<UNIT
+[Unit]
+Description=dt remote build worker
+After=network.target
+
+[Service]
+WorkingDirectory=$PWD
+ExecStart=$PWD/executor worker
+Restart=on-failure
+RestartSec=10
+UMask=0077
+
+[Install]
+WantedBy=default.target
+UNIT
+    systemctl --user daemon-reload
+    exec systemctl --user enable --now dt-worker.service
+    ;;
+  *) echo "usage: ./executor [up|init SSH_ALIAS|worker|install-worker|token|smoke|bench|webui-smoke] [--pull]" >&2; exit 2 ;;
+esac

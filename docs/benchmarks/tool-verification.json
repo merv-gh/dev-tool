@@ -1,6 +1,6 @@
 {
   "protocol": "dt.release-inventory/v1",
-  "sourceDigest": "2452b4e2ef872f723785339325fc54f8afc06e9cd24dfb699150e2192c760b43",
+  "sourceDigest": "bb7dad144150658714f90bdee8598ff527cdd3054d4d27515aaf53acbbf2cac4",
   "tools": [
     {
       "name": "find",
@@ -182,6 +182,7 @@
         "test/context-ui.test.js",
         "test/context.test.js",
         "test/experiments.test.js",
+        "test/feature-model.test.js",
         "test/investigations.live.test.js",
         "test/investigations.test.js",
         "test/offline-js.test.js",
@@ -207,6 +208,47 @@
       "integrationReferences": [
         "test/investigations.live.test.js",
         "test/pg-notebooks.live.test.js"
+      ]
+    },
+    {
+      "name": "clickhouse_databases",
+      "group": "clickhouse",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/clickhouse.test.js"
+      ],
+      "integrationReferences": [
+        "test/clickhouse.live.test.js"
+      ]
+    },
+    {
+      "name": "clickhouse_schema",
+      "group": "clickhouse",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/clickhouse.live.test.js",
+        "test/clickhouse.test.js"
+      ],
+      "integrationReferences": [
+        "test/clickhouse.live.test.js"
+      ]
+    },
+    {
+      "name": "clickhouse_query",
+      "group": "clickhouse",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/clickhouse.live.test.js",
+        "test/clickhouse.test.js"
+      ],
+      "integrationReferences": [
+        "test/clickhouse.live.test.js"
       ]
     },
     {
@@ -397,10 +439,12 @@
       "resultContract": false,
       "referenceTests": [
         "test/admin-semantic.test.js",
+        "test/feature-coverage.live.test.js",
         "test/workbench-explorer-ui.test.js"
       ],
       "integrationReferences": [
         "test/diagrams.live.test.js",
+        "test/feature-coverage.live.test.js",
         "test/semantic-branches.live.test.js",
         "test/semantic-flow-map.live.test.js",
         "test/semantic-path-trace.live.test.js",
@@ -421,7 +465,8 @@
         "test/views.test.js"
       ],
       "integrationReferences": [
-        "test/diagrams.live.test.js"
+        "test/diagrams.live.test.js",
+        "test/entry-exits.live.test.js"
       ]
     },
     {
@@ -1180,6 +1225,7 @@
         "test/code-revisions.test.js",
         "test/code-search-fallback.test.js",
         "test/code.index.test.js",
+        "test/feature-model.test.js",
         "test/flows.test.js",
         "test/person-mutations.test.js",
         "test/semantic-ui.test.js",
@@ -1547,6 +1593,7 @@
         "test/developer-workflow.test.js",
         "test/evaluation-evidence.test.js",
         "test/fastrun.live.test.js",
+        "test/feature-coverage.live.test.js",
         "test/fixture-runtime-bridge.test.js",
         "test/flows.live.test.js",
         "test/gradle.live.test.js",
@@ -1575,6 +1622,7 @@
         "test/automatic-behavior.live.test.js",
         "test/automatic-reactor.live.test.js",
         "test/fastrun.live.test.js",
+        "test/feature-coverage.live.test.js",
         "test/flows.live.test.js",
         "test/gradle.live.test.js",
         "test/reproduction.live.test.js",
@@ -1883,6 +1931,17 @@
       "integrationReferences": []
     },
     {
+      "name": "workbench_map",
+      "group": "views",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/feature-model.test.js"
+      ],
+      "integrationReferences": []
+    },
+    {
       "name": "workbench_search",
       "group": "context",
       "origin": "built-in",
@@ -2121,6 +2180,7 @@
       "inputSchema": true,
       "resultContract": false,
       "referenceTests": [
+        "test/clickhouse.test.js",
         "test/investigations.live.test.js",
         "test/investigations.test.js"
       ],
@@ -2135,6 +2195,7 @@
       "inputSchema": true,
       "resultContract": false,
       "referenceTests": [
+        "test/clickhouse.test.js",
         "test/investigations.live.test.js",
         "test/investigations.test.js"
       ],
@@ -2158,6 +2219,7 @@
       "inputSchema": true,
       "resultContract": false,
       "referenceTests": [
+        "test/clickhouse.test.js",
         "test/investigations.live.test.js",
         "test/investigations.test.js"
       ],
@@ -2687,6 +2749,7 @@
       "referenceTests": [
         "test/admin-map.test.js",
         "test/editor-gradle.test.js",
+        "test/feature-model.test.js",
         "test/semantic-path-context.test.js",
         "test/service-map.test.js"
       ],
@@ -2802,6 +2865,61 @@
       "integrationReferences": []
     },
     {
+      "name": "feature_list",
+      "group": "architecture",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/feature-model.test.js"
+      ],
+      "integrationReferences": []
+    },
+    {
+      "name": "feature_get",
+      "group": "architecture",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/feature-model.test.js"
+      ],
+      "integrationReferences": []
+    },
+    {
+      "name": "feature_save",
+      "group": "architecture",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/feature-model.test.js"
+      ],
+      "integrationReferences": []
+    },
+    {
+      "name": "feature_view",
+      "group": "architecture",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/feature-model.test.js"
+      ],
+      "integrationReferences": []
+    },
+    {
+      "name": "feature_prepare",
+      "group": "architecture",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/feature-model.test.js"
+      ],
+      "integrationReferences": []
+    },
+    {
       "name": "architecture_service",
       "group": "architecture",
       "origin": "built-in",
@@ -2842,6 +2960,7 @@
       "referenceTests": [
         "test/architecture.test.js",
         "test/capability-map.test.js",
+        "test/feature-model.test.js",
         "test/handbook-http.test.js",
         "test/handbook.test.js"
       ],
@@ -3126,6 +3245,7 @@
       "resultContract": false,
       "referenceTests": [
         "test/entry-exits.live.test.js",
+        "test/feature-coverage.live.test.js",
         "test/semantic-branches.live.test.js",
         "test/semantic-flow-map.live.test.js",
         "test/semantic-path-trace.live.test.js",
@@ -3136,6 +3256,7 @@
       ],
       "integrationReferences": [
         "test/entry-exits.live.test.js",
+        "test/feature-coverage.live.test.js",
         "test/semantic-branches.live.test.js",
         "test/semantic-flow-map.live.test.js",
         "test/semantic-path-trace.live.test.js",
@@ -3215,6 +3336,24 @@
       ],
       "integrationReferences": [
         "test/semantic.live.test.js"
+      ]
+    },
+    {
+      "name": "tla_path",
+      "group": "semantic",
+      "origin": "built-in",
+      "inputSchema": true,
+      "resultContract": false,
+      "referenceTests": [
+        "test/entry-exits.live.test.js",
+        "test/feature-coverage.live.test.js",
+        "test/semantic-navigation.test.js",
+        "test/server.test.js",
+        "test/tla-path.test.js"
+      ],
+      "integrationReferences": [
+        "test/entry-exits.live.test.js",
+        "test/feature-coverage.live.test.js"
       ]
     },
     {
@@ -4404,6 +4543,7 @@
       "resultContract": false,
       "referenceTests": [
         "test/api-workflows.test.js",
+        "test/clickhouse.test.js",
         "test/tool-socket.test.js"
       ],
       "integrationReferences": []
@@ -4655,6 +4795,7 @@
     "diagram",
     "differential",
     "entry-exits",
+    "feature-model",
     "impact",
     "json",
     "knowledge-map",
@@ -4679,6 +4820,7 @@
     "test-coverage",
     "tests",
     "text-diff",
+    "tla-path",
     "ui-page",
     "ui-trace",
     "work-record",

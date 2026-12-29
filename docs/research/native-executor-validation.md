@@ -1,0 +1,64 @@
+# Native executor preview verification
+
+Local run on 29 December 2026 against the working tree based on `525b331`.
+Use the [pairing guide](../native-executor.md) for prerequisites and the
+[delivery gates](../rust-executor.md#delivery-gates) for remaining work.
+These observations cover the preview with the Node compatibility server.
+
+## Two hosts
+
+The coordinator ran on Intel macOS with Node 24.22.0 and Rust 1.100.1.
+The worker ran on a disposable x86-64 Alpine 3.23.8 VM with 3 vCPUs,
+5 GiB RAM, Docker Engine 29.5.2, a private SSH key and no shared folders.
+The VM ran Open WebUI v0.12.4-slim, Gradle 8.14 with JDK 21, Node 22,
+PostgreSQL 16 and a socat relay. The inputs were synthetic.
+
+| Check | Observation |
+| --- | --- |
+| `node native/paired-smoke.cjs` | Restarted the Mac coordinator during a Linux container test. Recovered one dispatch with queued, running and finished events, plus a verified report. Cancelled a second build and checked the first digest again. |
+| Connected cancellation | Two observations took 1,582 ms and 556 ms from cancellation request to confirmed cleanup. No job containers or job networks remained. These are individual observations, not a latency guarantee. |
+| `./executor webui-smoke` | The WebUI backend discovered 12 scoped tools, created a workspace and passed one Node test against disposable PostgreSQL. |
+| `./executor webui-smoke gradle` | Two successful JUnit runs each exchanged a PostgreSQL SSLRequest and returned a different execution ID. The second uploaded zero files and reported one cached compilation task. The client retrieved both receipts from the laptop. |
+
+## Job recovery and configuration
+
+* The Mac coordinator restarted while a Node test ran on a separate Linux
+  VM. The original MCP job ID returned the recovered passing verdict and
+  the same run ID. A second job stopped via `job_cancel` with confirmed cleanup.
+* The local smoke test removed the disposable worker and Node job stores.
+  The original job ID still returned a verified test summary. A different
+  story and a revoked target grant were denied.
+* `node --test native/connect.test.cjs` checked independent dev, UAT and QA
+  values, conflicting files, rejected credentials and preservation of the
+  source configuration. The PowerShell launcher still needs a Windows run.
+
+## Separate checks
+
+* The Linux-only fixture in [the native workflow](../../.github/workflows/native.yml)
+  runs both ends of a test SSH connection on the disposable Linux host. The Node
+  and Gradle clients reached the synthetic HTTPS endpoint through the relay.
+  The service checked TLS hostname, source IP and request path. A mismatched
+  address pin failed before another request reached the service. No real VPN
+  or private dependency was contacted.
+* The recovery test in [coordinator.rs](../../native/src/coordinator.rs)
+  corrupted the second of two parts. The request indices were 0, 1, 1 across
+  restart. After the worker stopped, the coordinator served the original bytes
+  with the requested event cursor. A wrong scope and corrupted local part
+  were rejected.
+* The packaged Mac test with Gradle 9.2.0 and JUnit 4.13.2 verified compilation
+  reuse and distinct executions. An intentional one-file edit uploaded one
+  blob and produced one failing test.
+* `./executor bench` used 20,000 synthetic text lines and 30 measured MCP
+  lookups per condition. In one Mac package run the p95 was 13.35 ms
+  at idle and 11.86 ms during two local Node builds. The small difference is
+  within the scope of one sample. This does not measure workstation memory
+  savings, paired throughput or a speedup over Compose.
+* `cargo test --locked --manifest-path native/Cargo.toml` passed 31 tests.
+  The Node suite passed 1,685 tests with 80 skipped. Both catalog startup
+  modes passed 52 comparisons and four rejection checks each.
+* Inspected 320 files per archive and verified checksums. Ran the extracted
+  Mac and Linux smoke tests. Windows x64 was cross-compiled using GNU tools.
+  Windows runtime, MSVC CI, Apple silicon runtime, signing and notarization
+  remain unverified. Only the WebUI backend client was exercised. Interactive
+  browser chat, real model responses and corporate VPN behavior need their
+  own tests.

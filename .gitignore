@@ -5,6 +5,7 @@
 config.json
 config.json.bak
 envs.json
+/envs/
 envs.json.bak
 notes.json
 /cache/
@@ -58,3 +59,5 @@ node_modules/
 # Principal-owned cross-chat project execution and memory.
 /global-contexts/
 /features/
+/native/target/
+/.dt-worker/

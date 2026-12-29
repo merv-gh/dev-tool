@@ -1,0 +1,30 @@
+{
+  "envs": {"dev": {}},
+  "server": {
+    "securityProfile": "team",
+    "accessTokens": [
+      {"id":"lab-ui","role":"user","token":"${DT_UI_TOKEN}","envs":["dev"],
+       "tools":["find","test_targets","test_run","workspace_create","workspace_list","workspace_read","job_get","job_cancel","result_read","tool_search","tool_describe","tool_execute"]}
+    ]
+  },
+  "execution": {
+    "workers": {"lab":{"transport":"openssh","hostAlias":"dt-lab","maxBuilds":2}},
+    "routes": {
+      "orders-read":{"worker":"lab","environment":"dev","dependency":"orders","host":"orders.dev.example","port":443,
+        "vpnInterface":"utun8","allowedAddresses":["192.0.2.18/32"],"ttlSeconds":300}
+    }
+  },
+  "tests": {
+    "compileCheck": false,
+    "targets": {
+      "lab-offline":{"worker":"lab","principals":["lab-ui"],"reviewed":true,"kind":"local","gradleBuildCache":true,"routes":[]},
+      "lab-pg":{"worker":"lab","principals":["lab-ui"],"reviewed":true,"kind":"local","gradleBuildCache":true,"postgres":true,"routes":[]},
+      "lab-orders":{
+        "worker":"lab","principals":["lab-ui"],"reviewed":false,"kind":"live-dev","allowLive":false,
+        "environment":"dev","effects":"read-only","deployment":{"service":"orders","revision":"replace-before-enabling"},
+        "dependencies":[{"id":"orders","kind":"https","environment":"dev","access":"read-only"}],
+        "routes":["orders-read"],"env":{"ORDERS_URL":"https://orders.dev.example"}
+      }
+    }
+  }
+}

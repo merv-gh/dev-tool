@@ -7,6 +7,15 @@ conformance and reproducible automated evidence. Consult
 [the operator guide](operator-guide.md) and
 [known limitations](known-limitations.md) for exact behavior.
 
+The [native preview](native-executor.md) implements the initial worker and tunnel.
+The [verification record](research/native-executor-validation.md) covers Gradle,
+Open WebUI, scoped HTTPS and interrupted report transfers.
+The [Rust executor plan](rust-executor.md) proposes native Windows and
+macOS releases, a remote Linux worker for builds and disposable environments,
+and scoped access to approved VPN services from a second PC. Its
+[migration checklist](research/rust-executor-parity.csv) tracks built-in tools
+and views separately from current release evidence.
+
 ## Next milestones
 
 | Milestone | Required work before claiming support |

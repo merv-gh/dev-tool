@@ -1,0 +1,570 @@
+use crate::{Build, Tool, artifacts, worker::Task};
+use anyhow::{Result, bail, ensure};
+use std::{env, fs, path::Path, process::Stdio, time::Duration};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt},
+    process::Command,
+    time::timeout,
+};
+use tokio_util::sync::CancellationToken;
+
+#[cfg(unix)]
+async fn forward(
+    socket: &Path,
+    port: u16,
+    key: Option<String>,
+    stop: CancellationToken,
+) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::{TcpStream, UnixListener};
+    // Linux limits sun_path to 108 bytes. Resolve the parent by file descriptor
+    // so long install paths and run IDs do not change the path seen by Docker.
+    #[cfg(target_os = "linux")]
+    let listener = {
+        use std::os::fd::AsRawFd;
+        let parent = fs::File::open(socket.parent().unwrap())?;
+        let alias = std::path::PathBuf::from(format!("/proc/self/fd/{}", parent.as_raw_fd()));
+        UnixListener::bind(alias.join(socket.file_name().unwrap()))?
+    };
+    #[cfg(not(target_os = "linux"))]
+    let listener = UnixListener::bind(socket)?;
+    tokio::spawn(async move {
+        let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(32));
+        loop {
+            let Ok((mut client, _)) =
+                (tokio::select! {_=stop.cancelled()=>return,c=listener.accept()=>c})
+            else {
+                return;
+            };
+            let Ok(slot) = slots.clone().try_acquire_owned() else {
+                continue;
+            };
+            let key = key.clone();
+            let stop = stop.clone();
+            tokio::spawn(async move {
+                let _slot = slot;
+                let relay = async {
+                    let mut server = TcpStream::connect(("127.0.0.1", port)).await?;
+                    if let Some(key) = key {
+                        server.write_all(key.as_bytes()).await?;
+                        ensure!(server.read_u8().await? == 1, "denied");
+                    }
+                    tokio::io::copy_bidirectional(&mut client, &mut server).await?;
+                    Ok::<_, anyhow::Error>(())
+                };
+                tokio::select! {_=stop.cancelled()=>(),_=relay=>()}
+            });
+        }
+    });
+    Ok(())
+}
+#[cfg(unix)]
+pub async fn web_gateway(home: &Path) -> Result<()> {
+    let path = home.join("ui");
+    fs::create_dir_all(&path)?;
+    let s = path.join("mcp.sock");
+    if s.exists() {
+        fs::remove_file(&s)?
+    }
+    forward(&s, 14000, None, CancellationToken::new()).await
+}
+
+async fn docker(args: &[&str]) -> Result<String> {
+    let output = timeout(
+        Duration::from_secs(30),
+        Command::new("docker")
+            .args(args)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await??;
+    ensure!(
+        output.status.success(),
+        "docker {} failed: {}",
+        args[0],
+        String::from_utf8_lossy(&output.stderr[..output.stderr.len().min(512)])
+    );
+    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+pub async fn cleanup(run: &str) -> Result<()> {
+    let filter = format!("label=dt.remote={run}");
+    for id in docker(&["ps", "-aq", "--filter", &filter]).await?.lines() {
+        docker(&["rm", "-fv", id]).await?;
+    }
+    for id in docker(&["network", "ls", "-q", "--filter", &filter])
+        .await?
+        .lines()
+    {
+        docker(&["network", "rm", id]).await?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn uid() -> String {
+    // SAFETY: these POSIX functions have no preconditions or failure cases.
+    unsafe { format!("{}:{}", libc::geteuid(), libc::getegid()) }
+}
+#[cfg(not(unix))]
+fn uid() -> String {
+    "1000:1000".into()
+}
+
+fn image(var: &str, default: &str) -> String {
+    env::var(var).unwrap_or_else(|_| default.into())
+}
+
+fn tool_image(tool: &Tool) -> String {
+    match tool {
+        Tool::Gradle => image("DT_GRADLE_IMAGE", "gradle:8.14-jdk21"),
+        Tool::Maven => image("DT_MAVEN_IMAGE", "maven:3.9-eclipse-temurin-21"),
+        Tool::Node => image("DT_NODE_IMAGE", "node:22-bookworm"),
+    }
+}
+pub async fn missing_images(req: &crate::Requirements) -> Vec<&'static str> {
+    let mut images = vec![("build", tool_image(&req.tool))];
+    if req.postgres {
+        images.push(("postgres", image("DT_PG_IMAGE", "postgres:16-alpine")));
+    }
+    if req.relay {
+        images.push(("relay", image("DT_RELAY_IMAGE", "alpine/socat:latest")));
+    }
+    let mut missing = vec![];
+    for (name, tag) in images {
+        if !matches!(
+            timeout(
+                Duration::from_secs(3),
+                docker(&["image", "inspect", "--format", "{{.Id}}", &tag])
+            )
+            .await,
+            Ok(Ok(_))
+        ) {
+            missing.push(name);
+        }
+    }
+    missing
+}
+
+async fn dependencies(
+    b: &Build,
+    root: &Path,
+    net: &str,
+    label: &str,
+    task: &Task,
+    stop: &CancellationToken,
+) -> Result<()> {
+    docker(&["network", "create", "--internal", "--label", label, net]).await?;
+    if b.postgres {
+        task.update(|s| s.message = "starting disposable PostgreSQL".into());
+        let pg = docker(&[
+            "run",
+            "-d",
+            "--pull=never",
+            "--network",
+            net,
+            "--network-alias",
+            "postgres",
+            "--label",
+            label,
+            "--memory=512m",
+            "--tmpfs",
+            "/var/lib/postgresql/data",
+            "-e",
+            "POSTGRES_USER=dt",
+            "-e",
+            "POSTGRES_PASSWORD=dt",
+            "-e",
+            "POSTGRES_DB=dt",
+            &image("DT_PG_IMAGE", "postgres:16-alpine"),
+        ])
+        .await?;
+        let mut ready = false;
+        for _ in 0..45 {
+            ensure!(!task.stop.is_cancelled(), "cancelled");
+            if docker(&["exec", &pg, "pg_isready", "-h", "127.0.0.1", "-U", "dt"])
+                .await
+                .is_ok()
+            {
+                ready = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        ensure!(ready, "PostgreSQL readiness timeout");
+    }
+    for (i, r) in b.routes.iter().enumerate() {
+        ensure!(!task.stop.is_cancelled(), "cancelled");
+        let dir = root.parent().unwrap().join(format!("relay-{i}"));
+        fs::create_dir(&dir)?;
+        #[cfg(unix)]
+        forward(
+            &dir.join("route.sock"),
+            14200,
+            Some(r.capability.clone()),
+            stop.clone(),
+        )
+        .await?;
+        #[cfg(not(unix))]
+        {
+            let _ = (r, stop);
+            bail!("requires a Linux worker")
+        }
+        #[cfg(unix)]
+        docker(&[
+            "run",
+            "-d",
+            "--pull=never",
+            "--network",
+            net,
+            "--network-alias",
+            &r.host,
+            "--label",
+            label,
+            "--user",
+            &uid(),
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--read-only",
+            "--memory=48m",
+            "--pids-limit=32",
+            "--sysctl",
+            "net.ipv4.ip_unprivileged_port_start=0",
+            "-v",
+            &format!("{}:/relay:ro", dir.display()),
+            &image("DT_RELAY_IMAGE", "alpine/socat:latest"),
+            &format!("TCP-LISTEN:{},fork,reuseaddr", r.port),
+            "UNIX-CONNECT:/relay/route.sock",
+        ])
+        .await?;
+    }
+    Ok(())
+}
+
+// Gradle fingerprints task inputs and classpaths itself. Also isolate its
+// local output cache across toolchains, wrappers and dependency definitions.
+fn gradle_cache_key(b: &Build, platform: &str) -> Result<String> {
+    let inputs: Vec<_> = b
+        .files
+        .iter()
+        .filter(|f| {
+            let name = f.path.rsplit('/').next().unwrap();
+            name.starts_with("gradlew")
+                || name.ends_with(".gradle")
+                || name.ends_with(".gradle.kts")
+                || name.ends_with(".lockfile")
+                || name.ends_with(".toml")
+                || name.starts_with("gradle-wrapper.")
+                || f.path.starts_with("buildSrc/")
+                || f.path.starts_with("build-logic/")
+        })
+        .collect();
+    Ok(crate::digest(serde_json::to_vec(&(
+        platform,
+        std::env::consts::ARCH,
+        std::env::consts::OS,
+        b.use_image_tool,
+        inputs,
+    ))?))
+}
+fn gradle_hits(output: &str) -> Result<usize> {
+    let mut hits = 0;
+    for line in output
+        .lines()
+        .filter_map(|line| line.strip_prefix("> Task "))
+    {
+        let Some((task, state)) = line.split_once(' ') else {
+            continue;
+        };
+        let name = task.rsplit(':').next().unwrap_or_default();
+        ensure!(
+            !(name == "test" && matches!(state, "FROM-CACHE" | "UP-TO-DATE")),
+            "Gradle reused test results instead of executing tests"
+        );
+        if state == "FROM-CACHE" && name.starts_with("compile") {
+            hits += 1;
+        }
+    }
+    Ok(hits)
+}
+fn profile(b: &Build, root: &Path) -> Result<Vec<String>> {
+    let mut args = vec![];
+    match b.tool {
+        Tool::Node => {
+            fs::write(
+                root.join(".dt-reporter.cjs"),
+                include_bytes!("reporter.cjs"),
+            )?;
+            args.extend(
+                [
+                    "node",
+                    "--test",
+                    "--test-reporter=./.dt-reporter.cjs",
+                    "--test-reporter-destination=.dt-report.jsonl",
+                ]
+                .map(String::from),
+            );
+            args.extend(b.selectors.clone());
+        }
+        Tool::Gradle => {
+            if !b.use_image_tool && root.join("gradlew").is_file() {
+                args.extend(["sh", "gradlew"].map(String::from))
+            } else {
+                args.push("gradle".into())
+            }
+            if !b.resolve_dependencies {
+                args.push("--offline".into());
+            }
+            if b.gradle_build_cache {
+                let script = ".dt-worker-cache.gradle";
+                let path = root.join(script);
+                ensure!(!path.try_exists()?, "reserved worker cache script name");
+                fs::write(path, include_bytes!("worker-cache.gradle"))?;
+                args.extend([
+                    "--build-cache".into(),
+                    "--init-script".into(),
+                    script.into(),
+                ]);
+            } else {
+                args.push("--no-build-cache".into());
+            }
+            args.extend(
+                [
+                    "--no-daemon",
+                    "--max-workers=2",
+                    "--console=plain",
+                    "--no-watch-fs",
+                ]
+                .map(String::from),
+            );
+            args.push(if b.module == "." {
+                "test".into()
+            } else {
+                format!(":{}:test", b.module.replace('/', ":"))
+            });
+            for s in &b.selectors {
+                args.extend(["--tests".into(), s.replace('#', ".")])
+            }
+        }
+        Tool::Maven => {
+            if !b.use_image_tool && root.join("mvnw").is_file() {
+                args.extend(["sh", "mvnw"].map(String::from))
+            } else {
+                args.push("mvn".into())
+            }
+            if !b.resolve_dependencies {
+                args.push("-o".into());
+            }
+            args.extend(["-B", "-ntp", "test"].map(String::from));
+            if !b.selectors.is_empty() {
+                args.push(format!("-Dtest={}", b.selectors.join(",")))
+            }
+            if b.module != "." {
+                args.extend(["-pl".into(), b.module.clone(), "-am".into()])
+            }
+        }
+    }
+    Ok(args)
+}
+
+async fn output(mut reader: impl AsyncRead + Unpin, task: Task) {
+    let mut buf = [0; 4096];
+    while let Ok(n) = reader.read(&mut buf).await {
+        if n == 0 {
+            break;
+        }
+        task.update(|s| {
+            s.output.push_str(&String::from_utf8_lossy(&buf[..n]));
+            if s.output.len() > 131072 {
+                let mut start = s.output.len() - 98304;
+                while !s.output.is_char_boundary(start) {
+                    start += 1
+                }
+                s.output.drain(..start);
+            }
+        })
+    }
+}
+
+async fn execute(
+    b: &Build,
+    root: &Path,
+    home: &Path,
+    task: &Task,
+    host: bool,
+    stop: &CancellationToken,
+) -> Result<()> {
+    let mut args = profile(b, root)?;
+    let cache = home.join("cache").join(&b.scope);
+    fs::create_dir_all(&cache)?;
+    let mut image = tool_image(&b.tool);
+    if b.gradle_build_cache {
+        let platform = if host {
+            format!(
+                "trusted-local:{:?}:{:?}",
+                env::var_os("JAVA_HOME"),
+                env::var_os("PATH")
+            )
+        } else {
+            // Run the exact local image used for the cache identity.
+            image = docker(&["image", "inspect", "--format", "{{.Id}}", &image]).await?;
+            ensure!(
+                image.strip_prefix("sha256:").is_some_and(crate::id),
+                "unknown image identity"
+            );
+            image.clone()
+        };
+        args.push(format!(
+            "-Ddt.localCacheKey={}",
+            gradle_cache_key(b, &platform)?
+        ));
+    }
+    if b.tool == Tool::Maven {
+        let repo = if host {
+            cache.join("m2")
+        } else {
+            std::path::PathBuf::from("/cache/m2")
+        };
+        args.push(format!("-Dmaven.repo.local={}", repo.display()));
+    }
+    let mut cmd = if host {
+        let mut c = Command::new(args.remove(0));
+        c.current_dir(root)
+            .env_clear()
+            .env("PATH", env::var_os("PATH").unwrap_or_default())
+            .env("HOME", &cache)
+            .env("GRADLE_USER_HOME", cache.join("gradle"));
+        if let Some(java) = env::var_os("JAVA_HOME") {
+            c.env("JAVA_HOME", java);
+        }
+        task.update(|s| s.root = root.to_string_lossy().to_string());
+        c
+    } else {
+        let label = format!("dt.remote={}", b.run);
+        let private = b.postgres || !b.routes.is_empty();
+        let net = if private {
+            format!("dt-{}", b.run)
+        } else {
+            "none".into()
+        };
+        if private {
+            dependencies(b, root, &net, &label, task, stop).await?
+        }
+        let mut c = Command::new("docker");
+        c.args([
+            "run",
+            "--pull=never",
+            "--label",
+            &label,
+            "--network",
+            &net,
+            "--memory=3g",
+            "--cpus=2",
+            "--pids-limit=512",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--user",
+            &uid(),
+            "-v",
+            &format!("{}:/src", root.display()),
+            "-v",
+            &format!("{}:/cache", cache.display()),
+            "-w",
+            "/src",
+            "-e",
+            "HOME=/cache",
+            "-e",
+            "GRADLE_USER_HOME=/cache/gradle",
+            "-e",
+            "CI=true",
+        ]);
+        if b.postgres {
+            c.args([
+                "-e",
+                "SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/dt",
+                "-e",
+                "SPRING_DATASOURCE_USERNAME=dt",
+                "-e",
+                "SPRING_DATASOURCE_PASSWORD=dt",
+                "-e",
+                "DATABASE_URL=postgres://dt:dt@postgres:5432/dt",
+            ]);
+        }
+        for (key, value) in &b.bindings {
+            c.args(["-e", &format!("{key}={value}")]);
+        }
+        if let Ok(seed) = env::var("DT_GRADLE_SEED") {
+            c.args([
+                "-v",
+                &format!("{}:/seed:ro", fs::canonicalize(seed)?.display()),
+                "-e",
+                "GRADLE_RO_DEP_CACHE=/seed",
+            ]);
+        }
+        c.arg(image);
+        task.update(|s| s.root = "/src".into());
+        c
+    };
+    ensure!(!task.stop.is_cancelled(), "cancelled");
+    task.update(|s| s.message = "executing tests".into());
+    #[cfg(unix)]
+    cmd.process_group(0);
+    let mut child = cmd
+        .args(args)
+        .kill_on_drop(true)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(Stdio::null())
+        .spawn()?;
+    let a = tokio::spawn(output(child.stdout.take().unwrap(), task.clone()));
+    let d = tokio::spawn(output(child.stderr.take().unwrap(), task.clone()));
+    let code = tokio::select! {
+     r=child.wait()=>r?.code().unwrap_or(-1),
+     _=task.stop.cancelled()=>{
+      #[cfg(unix)] if let Some(pid)=child.id(){
+       // SAFETY: child is unreaped and owns the process group created above.
+       unsafe{libc::kill(-(pid as i32),libc::SIGKILL);}
+      }
+      let _=child.kill().await;
+      bail!("build cancelled");
+     }
+    };
+    timeout(Duration::from_secs(5), async {
+        let _ = tokio::join!(a, d);
+    })
+    .await?;
+    if b.gradle_build_cache {
+        let hits = gradle_hits(&task.status().output)?;
+        task.update(|s| s.gradle_compile_hits = Some(hits));
+    }
+    let reports = artifacts::reports(root, b.tool == Tool::Node)?;
+    task.update(|s| {
+        s.code = Some(code);
+        s.reports = reports;
+        s.message = "reports collected".into()
+    });
+    Ok(())
+}
+pub async fn run(b: &Build, root: &Path, home: &Path, task: &Task, host: bool) -> Result<()> {
+    let stop = CancellationToken::new();
+    let result = execute(b, root, home, task, host, &stop).await;
+    stop.cancel();
+    if !host && let Err(e) = cleanup(&b.run).await {
+        task.update(|s| s.cleanup_pending = true);
+        bail!("cleanup pending: {e}")
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn cached_test_is_never_a_fresh_verdict() {
+        let read = super::gradle_hits;
+        assert_eq!(
+            read("> Task :m:compileTestJava FROM-CACHE\n> Task :m:test").unwrap(),
+            1
+        );
+        assert!(read("> Task :test FROM-CACHE").is_err());
+        assert!(read("> Task :a:test UP-TO-DATE").is_err());
+    }
+}

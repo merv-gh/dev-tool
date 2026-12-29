@@ -1,0 +1,100 @@
+// Create a separate laptop home from a private installation. Never modify the
+// source home, transmit it, or copy a build cache, plugin or checkout.
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const {execFileSync} = require('node:child_process');
+
+function credentials(host, user) {
+  const cmd = "cd ~/dt-executor && sed -n '/^DT_WORKER_TOKEN=/p' .env.worker && sed -n '/^DT_UI_TOKEN=/p' .env.webui";
+  try {
+    return execFileSync('ssh',['-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes',
+      '-o','ClearAllForwardings=yes','-o','ForwardAgent=no','-o','ForwardX11=no',
+      '-o','ConnectTimeout=10',user+'@'+host,cmd],{encoding:'utf8',timeout:20000,maxBuffer:2048,stdio:['ignore','pipe','ignore']});
+  } catch {
+    throw Error('Cannot read the two pairing values. Verify the SSH host key, key-based login and ~/dt-executor on the PC.');
+  }
+}
+function connect(destination, source, address, fetchPair = credentials) {
+  const parts = /^([a-zA-Z0-9_][\w.-]{0,62})@([a-zA-Z0-9][\w.-]{0,252})$/.exec(address || '');
+  if (!parts || !source || !destination) throw Error('Specify a private source home and user@host.');
+  const [,user,host] = parts;
+  const root = fs.realpathSync(source);
+  const target = path.resolve(destination);
+  if (fs.existsSync(target)) throw Error('Paired home exists. Use connect without import arguments to start it.');
+  if (target.startsWith(root+path.sep)) throw Error('Use a paired home outside the original directory.');
+  const read = name => {
+    const rel = String(name).replaceAll('\\','/');
+    if (!/^[\w. /-]+$/.test(rel) || rel.split('/').some(s=>!s || s==='.' || s==='..'))
+      throw Error('Use relative environment file names in the source home.');
+    const file = path.join(root,rel);
+    const within = path.relative(root,fs.realpathSync(file));
+    if (path.isAbsolute(within) || within.startsWith('..'+path.sep) || !fs.lstatSync(file).isFile())
+      throw Error('Environment files must be regular files inside the source home.');
+    return fs.readFileSync(file,'utf8').replace(/^\uFEFF/,'');
+  };
+  let cfg;
+  try { cfg = JSON.parse(read('config.json')); }
+  catch { throw Error('Expected valid config.json in the source home.'); }
+  const names = Object.keys(cfg?.envs || {});
+  if (!names.length || Array.isArray(cfg.envs) || !names.every(name=>/^[\w-]+$/.test(name)))
+    throw Error('Expected named environments under config.json envs.');
+  if (cfg.execution || cfg.tests?.targets?.['lab-offline'] || cfg.tests?.targets?.['lab-pg'] ||
+      cfg.server?.accessTokens?.some(t=>t.id==='lab-ui' || t.principal==='lab-ui'))
+    throw Error('Pairing would overlap existing targets, execution settings or identities. Merge manually.');
+  const files = new Map();
+  for (const name of ['.env','.env.browser','.env.personal']) {
+    if (fs.existsSync(path.join(root,name))) files.set(name,read(name));
+  }
+  for (const [name,def] of Object.entries(cfg.envs)) {
+    if (!def || typeof def!=='object' || Array.isArray(def)) throw Error('Invalid environment entry.');
+    const candidates = ['envs/.env.'+name,'envs/'+name+'.env','envs/'+name+'/.env','.env.'+name];
+    const matches = candidates.filter(f=>fs.existsSync(path.join(root,f)));
+    if (!def.envFile && !def.envFiles && matches.length>1) throw Error('Set envFile explicitly for '+name+' because multiple files match.');
+    if (def.envFiles && def.envFile) throw Error('Choose envFile or envFiles for '+name);
+    const selected = def.envFiles ?? (def.envFile ? [def.envFile] : matches);
+    if (!Array.isArray(selected) || selected.some(f=>typeof f!=='string')) throw Error('Invalid envFiles for '+name);
+    if (!selected.length) continue;
+    const dest = 'envs/.env.'+name;
+    if ([...files.keys()].some(f=>f.toLowerCase()===dest.toLowerCase())) throw Error('Conflicting environment names.');
+    files.set(dest,selected.map(read).join('\n'));
+    def.envFile=dest;
+    delete def.envFiles;
+  }
+  if ([...files.values()].some(s=>/^\s*(?:export\s+)?DT_(?:WORKER|UI)_TOKEN\s*=/m.test(s)))
+    throw Error('Pairing tokens already exist in the source. Merge manually.');
+  const example = structuredClone(require('./config.example.json'));
+  const principal = example.server.accessTokens[0];
+  principal.envs=[names[0]];
+  cfg.server ??= {};
+  cfg.server.securityProfile='team';
+  (cfg.server.accessTokens ??= []).push(principal);
+  cfg.execution={workers:example.execution.workers};
+  cfg.tests ??= {};
+  cfg.tests.targets ??= {};
+  for (const id of ['lab-offline','lab-pg']) cfg.tests.targets[id]=example.tests.targets[id];
+  const pair=fetchPair(host,user).trim();
+  const keys=/^DT_WORKER_TOKEN=([a-f0-9]{64})\r?\nDT_UI_TOKEN=([a-f0-9]{64})$/.exec(pair);
+  if (!keys || keys[1]===keys[2]) throw Error('Invalid or overlapping pairing credentials.');
+  files.set('.env',(files.get('.env') || '')+'\n'+pair+'\n');
+  files.set('config.json',JSON.stringify(cfg,null,2)+'\n');
+  files.set('ssh.config',[
+    'Host dt-lab','  HostName '+host,'  User '+user,'  StrictHostKeyChecking yes',
+    '  LocalForward 127.0.0.1:3000 127.0.0.1:3000',''
+  ].join('\n'));
+  fs.mkdirSync(path.dirname(target),{recursive:true,mode:0o700});
+  const tmp=fs.mkdtempSync(target+'.tmp-');
+  try {
+    fs.mkdirSync(path.join(tmp,'envs'),{mode:0o700});
+    for (const [name,body] of files) fs.writeFileSync(path.join(tmp,name),body,{mode:0o600,flag:'wx'});
+    fs.renameSync(tmp,target);
+  } catch(e) { fs.rmSync(tmp,{recursive:true,force:true}); throw e; }
+  return names.length;
+}
+if (require.main===module) {
+  try {
+    const count=connect(...process.argv.slice(2,5));
+    console.error('Created a separate paired home for '+count+' environment(s). WebUI access is limited to the first environment. VPN routes are off.');
+  } catch(e) { console.error(e instanceof SyntaxError?'Invalid source configuration':e.message); process.exitCode=1; }
+}
+module.exports={connect};

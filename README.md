@@ -1,5 +1,7 @@
 # dev-tool (`dt`)
 
+[Native executor preview](docs/native-executor.md) runs builds on a Linux PC from a Windows or macOS laptop. After pairing, start with `./executor up` or `.\executor.ps1 up`. The current Compose deployment still uses `./run.sh up -d`.
+
 [Mapping debugger](docs/mapping-debugger.md): inspect service responses beside raw Postgres, Kafka and Elasticsearch results, compare mapped fields, and retain named reproducible notebooks and inline snapshots. Open it from Admin → API client.
 
 Read-only tools that let an AI agent (or you) investigate a microservice environment without guessing:

@@ -1,0 +1,632 @@
+use crate::{
+    Api, Build, Status, Tool, artifacts, auth, digest, id, journal::Journal, now, runtime, token,
+};
+use anyhow::{Result, bail, ensure};
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, Path, Request, State},
+    http::StatusCode,
+    middleware::{self, Next},
+    response::Response,
+    routing::{get, post, put},
+};
+use std::{
+    collections::{HashMap, HashSet},
+    env, fs,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::{net::TcpListener, sync::Semaphore};
+use tokio_util::sync::CancellationToken;
+
+#[derive(Clone)]
+struct Worker {
+    home: PathBuf,
+    journal: Journal,
+    key: String,
+    slots: Arc<Semaphore>,
+    host: bool,
+    active: Arc<Mutex<HashMap<String, Task>>>,
+    pending: Arc<Mutex<HashMap<String, String>>>,
+}
+#[derive(Clone)]
+pub(crate) struct Task {
+    pub stop: CancellationToken,
+    pub status: Arc<Mutex<Status>>,
+}
+impl Task {
+    pub fn update(&self, f: impl FnOnce(&mut Status)) {
+        f(&mut self.status.lock().unwrap())
+    }
+    pub fn status(&self) -> Status {
+        self.status.lock().unwrap().clone()
+    }
+}
+impl Worker {
+    async fn reconcile(&self, run: &str, mut s: Status) -> Result<()> {
+        ensure!(id(run), "invalid receipt");
+        if !s.terminal() {
+            s.state = "interrupted".into();
+            s.message = "worker restarted, effects unknown".into();
+        }
+        let work = self.home.join("work").join(run);
+        s.cleanup_pending = !self.host && runtime::cleanup(run).await.is_err();
+        if !s.cleanup_pending && work.try_exists()? {
+            s.cleanup_pending = fs::remove_dir_all(work).is_err();
+        }
+        self.journal.finish(run, &s)?;
+        let mut pending = self.pending.lock().unwrap();
+        if s.cleanup_pending {
+            pending.insert(run.to_owned(), s.scope);
+        } else {
+            pending.remove(run);
+        }
+        Ok(())
+    }
+
+    async fn sweep(self) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            let runs: Vec<_> = self.pending.lock().unwrap().keys().cloned().collect();
+            for run in runs {
+                if let Ok(s) = self.get(&run)
+                    && let Err(e) = self.reconcile(&run, s).await
+                {
+                    eprintln!("cleanup retry for {run}: {e}");
+                }
+            }
+        }
+    }
+
+    fn cas(&self, scope: &str) -> PathBuf {
+        self.home.join("cas").join(scope)
+    }
+    fn get(&self, run: &str) -> Result<Status> {
+        ensure!(id(run), "invalid run");
+        if let Some(task) = self.active.lock().unwrap().get(run) {
+            let mut status = task.status();
+            status.reports.clear();
+            return Ok(status);
+        }
+        self.journal
+            .get(run)?
+            .ok_or_else(|| crate::MissingRun.into())
+    }
+    fn start(&self, b: Build) -> Result<Status> {
+        ensure!(
+            self.host || cfg!(target_os = "linux"),
+            "Docker worker needs Linux"
+        );
+        validate(&b, self.host)?;
+        let manifest = digest(serde_json::to_vec(&b)?);
+        let mut map = self.active.lock().unwrap();
+        if let Some(s) = self.journal.get(&b.run)? {
+            ensure!(s.manifest == manifest, "conflicting dispatch");
+            return Ok(map.get(&b.run).map(Task::status).unwrap_or(s));
+        }
+        ensure!(map.len() < 32, "worker queue full");
+        ensure!(
+            !map.values()
+                .any(|task| task.status.lock().unwrap().scope == b.scope),
+            "workspace cache busy, inspect the previous run"
+        );
+        ensure!(
+            !self
+                .pending
+                .lock()
+                .unwrap()
+                .values()
+                .any(|scope| scope.is_empty() || *scope == b.scope),
+            "workspace has pending cleanup"
+        );
+        let s = Status {
+            scope: b.scope.clone(),
+            state: "queued".into(),
+            manifest,
+            ..Default::default()
+        };
+        self.journal.accept(&b.run, &s, b.expires, b.generation)?;
+        let task = Task {
+            stop: CancellationToken::new(),
+            status: Arc::new(Mutex::new(s.clone())),
+        };
+        map.insert(b.run.clone(), task.clone());
+        let worker = self.clone();
+        tokio::spawn(async move {
+            worker.run(b, task).await;
+        });
+        Ok(s)
+    }
+    async fn run(self, b: Build, task: Task) {
+        let start = Instant::now();
+        let run = &b.run;
+        let left = Duration::from_secs(b.expires.saturating_sub(now()));
+        let stop = task.stop.clone();
+        let timer = tokio::spawn(async move {
+            tokio::time::sleep(left).await;
+            stop.cancel()
+        });
+        let permit = tokio::select! {
+         _=task.stop.cancelled()=>None,
+         p=self.slots.acquire()=>p.ok(),
+        };
+        let result = if permit.is_some() {
+            let cas = self.cas(&b.scope);
+            let work = self.home.join("work").join(run);
+            let state = self.home.clone();
+            let source = work.join("src");
+            let res = async {
+                self.journal.running(run)?;
+                ensure!(!task.stop.is_cancelled(), "cancelled");
+                task.update(|s| s.state = "running".into());
+                fs::create_dir(&work)?;
+                let files = b.files.clone();
+                let root = source.clone();
+                tokio::task::spawn_blocking(move || artifacts::materialize(&files, &cas, &root))
+                    .await??;
+                ensure!(!task.stop.is_cancelled(), "cancelled");
+                runtime::run(&b, &source, &state, &task, self.host).await
+            }
+            .await;
+            if !task.status.lock().unwrap().cleanup_pending
+                && let Err(e) = fs::remove_dir_all(&work)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                task.update(|s| s.cleanup_pending = true)
+            }
+            res
+        } else {
+            Err(anyhow::anyhow!("cancelled before admission"))
+        };
+        timer.abort();
+        let mut receipt = task.status();
+        {
+            let s = &mut receipt;
+            s.elapsed_ms = start.elapsed().as_millis() as u64;
+            s.state = if task.stop.is_cancelled() {
+                if now() >= b.expires {
+                    "timeout"
+                } else {
+                    "cancelled"
+                }
+            } else if result.is_err() || s.cleanup_pending {
+                "failed"
+            } else {
+                "finished"
+            }
+            .into();
+            if let Err(e) = result {
+                s.message = e.to_string()
+            }
+        }
+        // Mask private URL bindings before writing the immutable report.
+        // The build receives neither the worker token nor route capabilities.
+        for value in b.bindings.values().filter(|v| !v.is_empty()) {
+            let xml = value
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;")
+                .replace(char::from(39), "&apos;");
+            for text in receipt
+                .reports
+                .iter_mut()
+                .chain([&mut receipt.output, &mut receipt.message])
+            {
+                *text = text.replace(value, "***").replace(&xml, "***");
+            }
+        }
+        // Keep the reservation until the terminal receipt and its event have
+        // committed. Never announce success during an I/O failure.
+        loop {
+            let journal = self.journal.clone();
+            let id = run.clone();
+            let status = receipt.clone();
+            match tokio::task::spawn_blocking(move || journal.finish(&id, &status)).await {
+                Ok(Ok(())) => break,
+                Ok(Err(e)) => eprintln!("cannot commit result {run}: {e}"),
+                Err(e) => eprintln!("result writer failed for {run}: {e}"),
+            }
+            task.update(|s| s.message = "waiting for worker journal storage".into());
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+        let mut active = self.active.lock().unwrap();
+        active.remove(run);
+        if task.status.lock().unwrap().cleanup_pending {
+            self.pending.lock().unwrap().insert(run.clone(), b.scope);
+        }
+    }
+}
+
+fn validate(b: &Build, host: bool) -> Result<()> {
+    ensure!(
+        b.revision
+            .as_ref()
+            .is_none_or(|v| matches!(v.len(), 40 | 64) && v.bytes().all(|c| c.is_ascii_hexdigit())),
+        "invalid source revision"
+    );
+    ensure!(id(&b.run) && id(&b.scope), "invalid run or scope");
+    ensure!(
+        b.expires > now() && b.expires <= now() + 3610,
+        "expired or excessive deadline"
+    );
+    ensure!(
+        b.module == "."
+            || artifacts::relative(&b.module) && b.module.split('/').all(|c| !c.starts_with('-')),
+        "invalid module"
+    );
+    ensure!(b.selectors.len() <= 500, "too many test selectors");
+    for s in &b.selectors {
+        ensure!(
+            !s.is_empty() && !s.starts_with('-') && s.len() < 512,
+            "invalid selector"
+        );
+        if b.tool == Tool::Node {
+            ensure!(
+                artifacts::relative(s)
+                    && [".js", ".cjs", ".mjs"].iter().any(|e| s.ends_with(e))
+                    && b.files.iter().any(|f| f.path == *s),
+                "invalid Node selector"
+            );
+        } else {
+            ensure!(
+                s.chars().all(|c| c.is_alphanumeric() || "._$#".contains(c)),
+                "invalid JVM selector"
+            )
+        }
+    }
+    ensure!(
+        b.tool != Tool::Node || !b.selectors.is_empty(),
+        "Node test files required"
+    );
+    ensure!(
+        !b.gradle_build_cache
+            || (b.tool == Tool::Gradle && b.routes.is_empty() && !b.resolve_dependencies),
+        "Gradle build cache is restricted to offline Gradle jobs"
+    );
+    ensure!(b.routes.len() <= 8, "route limit exceeded");
+    ensure!(
+        !b.resolve_dependencies || !b.routes.is_empty(),
+        "online resolution requires a reviewed route"
+    );
+    if host && (!b.routes.is_empty() || b.postgres) {
+        bail!("host test mode forbids live routes and services")
+    }
+    for r in &b.routes {
+        ensure!(
+            crate::broker::hostname(&r.host) && r.port > 0 && id(&r.capability),
+            "invalid route"
+        )
+    }
+    for (k, v) in &b.bindings {
+        ensure!(
+            k.ends_with("_URL")
+                && k.bytes().all(|c| c.is_ascii_uppercase() || c == b'_')
+                && v.starts_with("https://")
+                && v.len() < 1024
+                && !v.contains(['\n', '\r', '@']),
+            "only HTTPS URL bindings are accepted"
+        );
+    }
+    artifacts::validate(&b.files)
+}
+
+async fn missing(
+    State(w): State<Worker>,
+    Path(scope): Path<String>,
+    Json(hashes): Json<Vec<String>>,
+) -> Api<HashSet<String>> {
+    Ok(Json((|| -> Result<_> {
+        ensure!(
+            id(&scope) && hashes.len() <= 20000 && hashes.iter().all(|s| id(s)),
+            "invalid blob list"
+        );
+        let cas = w.cas(&scope);
+        Ok(hashes
+            .into_iter()
+            .filter(|s| !cas.join(s).is_file())
+            .collect())
+    })()?))
+}
+async fn upload(
+    State(w): State<Worker>,
+    Path((scope, sha)): Path<(String, String)>,
+    body: Bytes,
+) -> Api<bool> {
+    let result = tokio::task::spawn_blocking(move || -> Result<bool> {
+        ensure!(
+            id(&scope) && id(&sha) && digest(&body) == sha && body.len() <= crate::MAX_FILE,
+            "invalid blob"
+        );
+        let cas = w.cas(&scope);
+        fs::create_dir_all(&cas)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(&cas)?;
+        std::io::Write::write_all(&mut tmp, &body)?;
+        tmp.persist(cas.join(sha))?;
+        Ok(true)
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
+    Ok(Json(result))
+}
+async fn start(State(w): State<Worker>, Json(b): Json<Build>) -> Api<Status> {
+    Ok(Json(
+        tokio::task::spawn_blocking(move || w.start(b))
+            .await
+            .map_err(anyhow::Error::from)??,
+    ))
+}
+#[derive(serde::Deserialize)]
+struct Inspect {
+    chunks: Option<bool>,
+    after: Option<u64>,
+}
+async fn inspect(
+    State(w): State<Worker>,
+    Path(run): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<Inspect>,
+) -> Api<Status> {
+    let mut status = tokio::task::spawn_blocking(move || -> Result<Status> {
+        let mut s = w.get(&run)?;
+        if query.chunks != Some(true) {
+            w.journal.inline(&run, &mut s)?;
+        }
+        if let Some(after) = query.after {
+            s.events = w.journal.events(&run, after)?;
+        }
+        Ok(s)
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
+    if !status.terminal() && status.output.len() > 1024 {
+        let mut start = status.output.len() - 1024;
+        while !status.output.is_char_boundary(start) {
+            start += 1
+        }
+        status.output.drain(..start);
+    }
+    Ok(Json(status))
+}
+async fn report_part(
+    State(w): State<Worker>,
+    Path((run, sha, n)): Path<(String, String, usize)>,
+    headers: axum::http::HeaderMap,
+) -> Result<Bytes, crate::Error> {
+    let tag = headers
+        .get("if-match")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let manifest = tag
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .unwrap_or_default()
+        .to_owned();
+    Ok(Bytes::from(
+        tokio::task::spawn_blocking(move || w.journal.part(&run, &manifest, &sha, n))
+            .await
+            .map_err(anyhow::Error::from)??,
+    ))
+}
+async fn cancel(
+    State(w): State<Worker>,
+    Path(run): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Api<Status> {
+    Ok(Json(
+        tokio::task::spawn_blocking(move || -> Result<Status> {
+            ensure!(id(&run), "invalid run");
+            let before = w.get(&run)?;
+            ensure!(
+                headers
+                    .get("if-match")
+                    .is_some_and(|h| h.as_bytes() == format!("\"{}\"", before.manifest).as_bytes()),
+                "dispatch manifest required"
+            );
+            w.journal.cancel(&run)?;
+            if let Some(t) = w.active.lock().unwrap().get(&run) {
+                t.stop.cancel()
+            }
+            let mut s = w.get(&run)?;
+            if s.terminal() {
+                s.events = w.journal.events(&run, 0)?;
+            }
+            Ok(s)
+        })
+        .await
+        .map_err(anyhow::Error::from)??,
+    ))
+}
+async fn probe(
+    State(w): State<Worker>,
+    Json(req): Json<crate::Requirements>,
+) -> Api<serde_json::Value> {
+    let missing = if w.host {
+        vec![]
+    } else {
+        runtime::missing_images(&req).await
+    };
+    Ok(Json(
+        serde_json::json!({"protocol":"dt.worker/v1","generationFence":true,"reportParts":true,"gradleBuildCache":true,"host":w.host,
+        "ready":missing.is_empty(),"slots":w.slots.available_permits(),"missing":missing}),
+    ))
+}
+async fn check(State(w): State<Worker>, req: Request, next: Next) -> Result<Response, StatusCode> {
+    if !auth(req.headers(), &w.key) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(next.run(req).await)
+}
+pub async fn serve(host: bool) -> Result<()> {
+    let key = token()?;
+    let home = PathBuf::from(env::var("DT_WORKER_HOME").unwrap_or_else(|_| ".dt-worker".into()));
+    if !home.exists() {
+        fs::create_dir_all(&home)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    let home = home.canonicalize()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        ensure!(
+            home.metadata()?.permissions().mode() & 0o077 == 0,
+            "worker home must be private (mode 0700)"
+        );
+    }
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(home.join("lock"))?;
+    fs2::FileExt::try_lock_exclusive(&lock)?;
+    let n: usize = env::var("DT_WORKER_BUILDS")
+        .unwrap_or_else(|_| "2".into())
+        .parse()?;
+    ensure!((1..=16).contains(&n), "invalid build capacity");
+    let worker = Worker {
+        journal: Journal::open(&home)?,
+        key,
+        slots: Arc::new(Semaphore::new(n)),
+        active: Default::default(),
+        pending: Default::default(),
+        home: home.clone(),
+        host,
+    };
+    for dir in ["runs", "work", "cas", "cache"] {
+        fs::create_dir_all(home.join(dir))?
+    }
+    for run in worker.journal.recover()? {
+        let s = worker.get(&run)?;
+        worker.reconcile(&run, s).await?;
+    }
+    tokio::spawn(worker.clone().sweep());
+    let app = Router::new()
+        .route(
+            "/v1/info",
+            get(move || async move {
+                Json(serde_json::json!({"protocol":"dt.worker/v1","generationFence":true,"reportParts":true,"gradleBuildCache":true,"host":host,"slots":n}))
+            }),
+        )
+        .route("/v1/probe", post(probe))
+        .route("/v1/missing/{scope}", post(missing))
+        .route("/v1/blob/{scope}/{sha}", put(upload))
+        .route("/v1/run", post(start))
+        .route("/v1/run/{run}", get(inspect).delete(cancel))
+        .route("/v1/run/{run}/report/{sha}/{n}", get(report_part))
+        .layer(DefaultBodyLimit::max(crate::MAX_FILE))
+        .layer(middleware::from_fn_with_state(worker.clone(), check))
+        .with_state(worker);
+    let listener = TcpListener::bind("127.0.0.1:4101").await?;
+    eprintln!("dt-worker listening on 127.0.0.1:4101");
+    #[cfg(unix)]
+    if !host {
+        runtime::web_gateway(&home).await?;
+    }
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn build() -> Build {
+        Build {
+            generation: 1,
+            run: crate::nonce(),
+            scope: crate::nonce(),
+            revision: None,
+            files: vec![crate::File {
+                path: "build.gradle".into(),
+                sha: digest("test"),
+                size: 4,
+                executable: false,
+            }],
+            tool: Tool::Gradle,
+            module: ".".into(),
+            selectors: vec!["com.example.OrderTest".into()],
+            expires: now() + 60,
+            routes: vec![],
+            postgres: false,
+            use_image_tool: false,
+            gradle_build_cache: false,
+            resolve_dependencies: false,
+            bindings: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_and_duplicate_admission_are_durable() {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir(home.path().join("runs")).unwrap();
+        let w = Worker {
+            journal: Journal::open(home.path()).unwrap(),
+            home: home.path().to_owned(),
+            slots: Arc::new(Semaphore::new(0)),
+            key: crate::nonce(),
+            host: true,
+            active: Default::default(),
+            pending: Default::default(),
+        };
+        let request = build();
+        let run = request.run.clone();
+        let accepted = w.start(request.clone()).unwrap();
+        assert_eq!(accepted.state, "queued");
+        let duplicate = w.start(request.clone()).unwrap();
+        assert_eq!(accepted.manifest, duplicate.manifest);
+        let mut other = request.clone();
+        other.module = "another".into();
+        assert!(w.start(other.clone()).is_err());
+        other.run = crate::nonce();
+        assert!(w.start(other.clone()).is_err());
+        assert_eq!(w.active.lock().unwrap().len(), 1);
+        w.active.lock().unwrap().get(&run).unwrap().stop.cancel();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !w.active.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(w.get(&run).unwrap().state, "cancelled");
+        assert_eq!(w.start(request).unwrap().state, "cancelled");
+        assert!(!w.home.join("work").exists());
+        let run = crate::nonce();
+        w.journal.accept(&run, &accepted, now() + 60, 2).unwrap();
+        w.journal.running(&run).unwrap();
+        let interrupted = w.get(&run).unwrap();
+        let dir = w.home.join("work").join(&run);
+        fs::create_dir_all(&dir).unwrap();
+        w.pending
+            .lock()
+            .unwrap()
+            .insert(run.clone(), interrupted.scope.clone());
+        assert!(w.start(other).is_err());
+        w.reconcile(&run, interrupted).await.unwrap();
+        assert!(!dir.exists());
+        assert_eq!(w.get(&run).unwrap().state, "interrupted");
+        assert!(w.pending.lock().unwrap().is_empty());
+    }
+    #[test]
+    fn host_profiles_cannot_open_routes_or_accept_flags() {
+        let mut b = build();
+        assert!(validate(&b, true).is_ok());
+        b.routes.push(crate::Grant {
+            host: "orders.dev.example".into(),
+            port: 443,
+            capability: crate::nonce(),
+        });
+        assert!(validate(&b, true).is_err());
+        assert!(validate(&b, false).is_ok());
+        b.selectors = vec!["--init-script".into()];
+        assert!(validate(&b, false).is_err());
+        b.selectors.clear();
+        b.routes.clear();
+        b.resolve_dependencies = true;
+        assert!(validate(&b, false).is_err());
+    }
+}

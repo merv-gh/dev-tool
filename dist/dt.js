@@ -18330,7 +18330,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "da000e1931b40f6083336d84adac58298b0af0e06837a77dc744ddd1edf4ef83",
+      sourceDigest: "bb7dad144150658714f90bdee8598ff527cdd3054d4d27515aaf53acbbf2cac4",
       machines: [
         {
           id: "IO.atomic-file",
@@ -19804,7 +19804,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/tools.js",
-              line: 1113,
+              line: 1116,
               snippet: "const activation=require('./state-machine').create(require('./lifecycles').registry,prior?'active':'missing');"
             }
           ],
@@ -21095,7 +21095,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/testrun.js",
-              line: 572,
+              line: 584,
               snippet: "const lifecycle = require('./state-machine').create(require('./lifecycles').testInvocation);"
             }
           ],
@@ -21135,7 +21135,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/testrun.js",
-              line: 533,
+              line: 545,
               snippet: "const evidence = require('./state-machine').create(require('./lifecycles').testProof);"
             }
           ],
@@ -62224,6 +62224,274 @@ ${done.error}` : ""), runner: { placement: "remote", origin: new URL(endpoint).o
   }
 });
 
+// lib/execution-privacy.js
+var require_execution_privacy = __commonJS({
+  "lib/execution-privacy.js"(exports2, module2) {
+    var fs3 = require("fs");
+    var path3 = require("path");
+    function secrets(cfg, execution) {
+      return [...new Set([...Object.values(cfg.env || {}), ...Object.values(execution.env || {})].flatMap((v) => {
+        const s = String(v);
+        return [s, ...s.split(/\r?\n/).filter((line) => line.length >= 3)];
+      }).filter(Boolean))];
+    }
+    var structural = /* @__PURE__ */ new Set(["passed", "failed", "error", "skipped", "returned", "threw", "timeout", "compile-error", "no-tests-ran", "all-tests-skipped", "cleanup-failed", "different", "equivalent"]);
+    var tags = /* @__PURE__ */ new Set(["undefined", "bigint", "number", "regexp", "date", "bytes", "array-buffer", "array-buffer-view", "map", "set", "array", "object"]);
+    function mask(text, known) {
+      let out2 = require_buildenv().mask(text, known);
+      for (const secret of known) {
+        if (secret.length < 48) continue;
+        const prefix = secret.slice(0, 32);
+        let at = out2.indexOf(prefix);
+        while (at >= 0) {
+          let n = 32;
+          while (n < secret.length && out2[at + n] === secret[n]) n++;
+          out2 = out2.slice(0, at) + "***" + out2.slice(at + n);
+          at = out2.indexOf(prefix, at + 3);
+        }
+      }
+      return out2;
+    }
+    function clean(value, mask2) {
+      if (typeof value === "string") return mask2(value);
+      if (Array.isArray(value)) return value.map((v) => clean(v, mask2));
+      if (!value || typeof value !== "object") return value;
+      return Object.fromEntries(Object.entries(value).map(([k, v]) => [mask2(k), (k === "status" || k === "outcome") && structural.has(v) || k === "failureKind" && ["assertion", "test-error"].includes(v) || k === "$dtType" && tags.has(v) ? v : clean(v, mask2)]));
+    }
+    function reports(files, known) {
+      const xml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+      const variants = [...new Set(known.flatMap((s) => [s, JSON.stringify(s).slice(1, -1), xml(s), xml(s).replace(/\n/g, "&#10;").replace(/\r/g, "&#13;").replace(/\t/g, "&#9;")]))].filter(Boolean);
+      for (const file of files) {
+        let st;
+        try {
+          st = fs3.lstatSync(file);
+        } catch (e) {
+          if (e.code === "ENOENT") continue;
+          throw e;
+        }
+        if (!st.isFile()) throw new Error("test report must be a regular file");
+        if (st.size > 8 * 1048576) {
+          fs3.writeFileSync(file, "Oversized test report removed during credential redaction. Inspect the retained structured failure.\n");
+          continue;
+        }
+        let text = fs3.readFileSync(file, "utf8"), clean2 = text;
+        clean2 = mask(clean2, variants);
+        if (clean2 !== text) fs3.writeFileSync(file, clean2, { mode: st.mode });
+      }
+    }
+    function filesIn(dirs) {
+      return dirs.flatMap((dir) => {
+        try {
+          return fs3.readdirSync(dir).filter((f) => /^TEST-.*\.(xml|json|jsonl)$/.test(f)).map((f) => path3.join(dir, f));
+        } catch (e) {
+          if (e.code === "ENOENT") return [];
+          throw e;
+        }
+      });
+    }
+    module2.exports = { secrets, mask, clean, reports, filesIn };
+  }
+});
+
+// lib/native-runner.js
+var require_native_runner = __commonJS({
+  "lib/native-runner.js"(exports2, module2) {
+    var crypto = require("node:crypto");
+    var A = require_access();
+    var E = require_execution();
+    function validate(target) {
+      const { worker, routes = [], environment, kind, principals } = target;
+      if (!/^[\w-]{1,64}$/.test(worker) || typeof worker !== "string" || target.runnerUrl || target.runnerToken)
+        throw Error("A native target needs exactly one worker and no legacy runner credentials");
+      const config = require_config().load().raw.execution;
+      if (!Object.hasOwn(config?.workers || {}, worker)) throw Error("Unknown native worker");
+      if (environment) A.checkEnv(environment);
+      if (!Array.isArray(principals) || !principals.includes(A.current().principalId))
+        throw A.deny("Native target requires an explicit principal grant");
+      if (!Array.isArray(routes) || routes.length > 8 || new Set(routes).size !== routes.length)
+        throw Error("Invalid native route list");
+      if (target.gradleBuildCache !== void 0 && (typeof target.gradleBuildCache !== "boolean" || target.gradleBuildCache && kind !== "local"))
+        throw Error("Gradle build cache requires a local target");
+      if (target.resolveDependencies && !routes.length) throw Error("Dependency downloads require reviewed routes");
+      if (kind === "local" && !routes.length && !Object.keys(target.env || {}).length) return;
+      if (kind !== "live-dev" || !routes.length || target.effects !== "read-only" || target.postgres || config.workers[worker].transport !== "openssh") throw Error("Only reviewed live-dev HTTPS routes are supported");
+      for (const id of routes) {
+        const route = config.routes?.[id];
+        if (typeof id !== "string" || !route || route.worker !== worker || route.environment !== environment || !target.dependencies?.some((d) => d.id === route.dependency && d.environment === environment && d.kind === "https" && d.access === "read-only"))
+          throw Error("Route must match a reviewed HTTPS dependency on this worker");
+      }
+      for (const [k, v] of Object.entries(target.env || {})) {
+        if (!/^[A-Z_]+_URL$/.test(k) || typeof v !== "string" || !v.startsWith("https://"))
+          throw Error("Native targets accept only HTTPS URL bindings");
+      }
+    }
+    function configured() {
+      if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.DT_NATIVE_URL || "") || !process.env.DT_NATIVE_TOKEN)
+        throw Error("Native coordinator unavailable. Start with executor up. No local fallback.");
+    }
+    async function request(route, method, data, timeout = 35e3) {
+      configured();
+      const response = await fetch(process.env.DT_NATIVE_URL + route, {
+        method,
+        redirect: "error",
+        signal: AbortSignal.timeout(timeout),
+        headers: { authorization: "Bearer " + process.env.DT_NATIVE_TOKEN, "content-type": "application/json" },
+        body: data && JSON.stringify(data)
+      });
+      if (!response.ok) throw Error("Native executor: " + (await response.text()).slice(0, 512));
+      return response.json();
+    }
+    function scope(workspace, target) {
+      return crypto.createHash("sha256").update(JSON.stringify([A.current().scopeKey, workspace, target])).digest("hex");
+    }
+    function jobOwner() {
+      const { scopeKey, webui } = A.current();
+      return crypto.createHash("sha256").update(JSON.stringify([scopeKey, webui?.user || null])).digest("hex");
+    }
+    async function job(id, { cancel = false, workspace, local } = {}) {
+      if (!process.env.DT_NATIVE_URL || typeof id !== "string" || !/^[a-zA-Z0-9]{8,64}$/.test(id)) return null;
+      if (local && !local.key?.startsWith("tests:")) return null;
+      if (local && (local.owner?.webui?.user || null) !== (A.current().webui?.user || null)) throw A.deny();
+      const route = "/job/" + jobOwner() + "/" + id;
+      const binding = await request(route, "GET");
+      if (!binding) return null;
+      A.checkTool("test_run");
+      if (workspace !== void 0 && binding.workspace !== workspace) throw Error("test job belongs to a different workspace");
+      if (local && !local.key.startsWith("tests:" + binding.workspace + ":")) throw A.deny();
+      require_workspace().checkId(binding.workspace, { recordUse: false });
+      const t = require_test_targets().resolve(binding.target);
+      const key = scope(binding.workspace, binding.target);
+      if (binding.scope !== key || t.worker !== binding.worker) throw A.deny();
+      const v = await request(route + "/" + key, cancel ? "DELETE" : "GET");
+      if (v.remote.run !== binding.run || v.id !== id) throw A.deny();
+      if (t.metadata.manifestSha256 !== binding.targetRevision) v.remote.targetChanged = true;
+      const iso = (seconds) => new Date(seconds * 1e3).toISOString();
+      v.startedAt = local?.startedAt || iso(v.started);
+      if (!["running", "cancelling"].includes(v.state)) v.endedAt = iso(v.updated);
+      v.log = local?.log || v.remote.events.map((e) => iso(e.at) + " " + e.state);
+      if (local?.key) v.key = local.key;
+      if (v.state === "done" && local?.state === "done" && local.result?.execution?.host?.run === binding.run && local.result.execution.host.manifest === v.remote.manifest && local.result.outcome === v.result.outcome && ["passed", "failed", "errors", "skipped"].every((k) => local.result.counts?.[k] === v.result.counts[k])) {
+        v.result = local.result;
+      }
+      const privacy = require_execution_privacy();
+      return privacy.clean(v, (s) => privacy.mask(s, Object.values(t.env)));
+    }
+    function reportInfo(status) {
+      if (!status.artifact || status.cleanup_pending) return {};
+      const { sha256, bytes, parts } = status.artifact;
+      return {
+        reportBundle: { sha256, bytes, parts: parts.length, source: status.cached ? "coordinator" : "worker" },
+        ...Number.isInteger(status.gradle_compile_hits) && { gradleCompileHits: status.gradle_compile_hits }
+      };
+    }
+    async function run({ id, nativeJob, root, target, tool, module: module3, selectors, timeoutMs, log }) {
+      const run2 = crypto.randomBytes(32).toString("hex");
+      const key = scope(id, target.metadata.id);
+      const route = "/run/" + key + "/" + run2;
+      const signal = E.signal();
+      const cancel = () => request(route, "DELETE").catch(() => log("Remote cancellation pending: " + run2));
+      const deadline = Date.now() + Math.min(timeoutMs, 36e5) + 6e4;
+      log("Native run " + run2);
+      E.check();
+      signal?.addEventListener("abort", cancel, { once: true });
+      try {
+        const receipt = await request("/build", "POST", {
+          run: run2,
+          scope: key,
+          root,
+          target: target.metadata.id,
+          worker: target.worker,
+          tool,
+          module: module3,
+          selectors,
+          timeout_ms: timeoutMs,
+          bindings: target.env,
+          ...nativeJob && { job: { owner: jobOwner(), job: nativeJob, workspace: id, targetRevision: target.metadata.manifestSha256, profile: tool } }
+        }, Math.max(6e4, Math.min(timeoutMs, 36e5)));
+        log("Uploaded " + receipt.uploaded + " of " + receipt.files + " source blobs");
+        if (receipt.acknowledged === false) log("Waiting for confirmation of the original dispatch " + run2);
+        let last;
+        for (; ; ) {
+          E.check();
+          if (Date.now() > deadline) throw Error("Worker outcome unknown, inspect " + run2);
+          let status;
+          try {
+            status = await request(route + "?profile=" + tool, "GET");
+          } catch (error) {
+            log("Waiting for worker reconnect: " + error.message);
+            await require_limit().sleep(2e3, signal);
+            continue;
+          }
+          const msg = status.state + " " + status.message + " " + status.output.trim().split("\n").at(-1).slice(-180);
+          if (last !== msg) {
+            log(msg);
+            last = msg;
+          }
+          if (!["running", "queued"].includes(status.state)) {
+            if (status.state === "cancelled") throw E.abortError("Worker " + run2 + " cancelled");
+            if (status.state !== "finished" && status.state !== "timeout") throw Error("Worker " + run2 + " " + status.state + ": " + status.message);
+            if (!Array.isArray(status.cases)) throw Error("Native coordinator did not supply verified test cases");
+            const runner = { placement: "remote", worker: target.worker, run: run2, generation: receipt.generation, manifest: receipt.manifest, sourceRevision: receipt.revision, uploaded: receipt.uploaded, files: receipt.files, ...reportInfo(status) };
+            return {
+              runner,
+              code: status.code ?? -1,
+              ms: status.elapsed_ms,
+              killed: status.state === "timeout",
+              out: status.output,
+              cases: status.cases
+            };
+          }
+          await require_limit().sleep(500, signal);
+        }
+      } catch (e) {
+        if (signal?.aborted) await cancel();
+        e.message += " (native run " + run2 + ")";
+        throw e;
+      } finally {
+        signal?.removeEventListener("abort", cancel);
+      }
+    }
+    async function inspect({ workspace, target, remote_run, remote_cancel, remote_after = 0 }) {
+      require_workspace().checkId(workspace);
+      const t = require_test_targets().resolve(target);
+      if (!t.worker || !/^[a-f0-9]{64}$/.test(remote_run)) throw Error("A worker target and valid remote run are required");
+      if (!Number.isSafeInteger(remote_after) || remote_after < 0) throw Error("Invalid remote event cursor");
+      const route = "/run/" + scope(workspace, target) + "/" + remote_run;
+      const s = await request(remote_cancel ? route : route + "?after=" + remote_after, remote_cancel ? "DELETE" : "GET");
+      const events = s.events || [];
+      const privacy = require_execution_privacy();
+      return privacy.clean({
+        workspace,
+        target,
+        remote_run,
+        state: s.state,
+        code: s.code,
+        ms: s.elapsed_ms,
+        message: s.message,
+        cleanupPending: s.cleanup_pending,
+        tail: s.output.slice(-4e3),
+        reports: s.reports,
+        ...reportInfo(s),
+        ...!remote_cancel && { events, nextAfter: events.at(-1)?.seq ?? remote_after }
+      }, (v) => privacy.mask(v, Object.values(t.env)));
+    }
+    async function probe(id, tool = "gradle") {
+      const target = require_test_targets().resolve(id);
+      if (!target.worker || !["node", "gradle", "maven"].includes(tool))
+        throw Error("Probe requires a native worker target and node, gradle or maven");
+      return request("/probe", "POST", { target: id, worker: target.worker, tool, bindings: target.env }, 4e4);
+    }
+    async function history({ workspace, target }) {
+      require_workspace().checkId(workspace);
+      const t = require_test_targets().resolve(target);
+      if (!t.worker) throw Error("Remote history requires a worker target");
+      const result = await request("/history/" + scope(workspace, target), "GET");
+      return { workspace, target, ...result };
+    }
+    module2.exports = { run, job, configured, validate, inspect, probe, history };
+  }
+});
+
 // lib/test-targets.js
 var require_test_targets = __commonJS({
   "lib/test-targets.js"(exports2, module2) {
@@ -62242,9 +62510,17 @@ var require_test_targets = __commonJS({
       if (!manifest) throw new Error(`unknown test target ${id}; test_targets lists reviewed execution targets`);
       if (manifest.reviewed !== true) throw new Error(`test target ${id} is not reviewed`);
       if (!["local", "captured-dev", "live-dev"].includes(manifest.kind)) throw new Error(`invalid test target kind ${manifest.kind}`);
+      const worker = manifest.worker;
+      if (!worker && process.env.DT_NATIVE_URL && require_access().current().role !== "admin")
+        throw require_access().deny("Choose a reviewed native worker target for this account");
+      if (Object.hasOwn(manifest, "worker")) {
+        require_native_runner().validate(manifest);
+        if (fixturePath || fixtureRuntime || db) throw Error("Native target does not accept a laptop database or fixture");
+        if (!inspection) require_native_runner().configured();
+      } else if (manifest.routes !== void 0) throw Error("Only a native worker target accepts routes");
       if (!inspection && manifest.kind === "captured-dev" && !fixturePath && !fixtureRuntime) throw new Error(`test target ${id} requires fixture_path or fixture_runtime with captured source provenance`);
       if (manifest.kind === "live-dev") {
-        if (manifest.allowLive !== true || !manifest.runnerUrl || !manifest.environment || !manifest.deployment?.revision || !manifest.dependencies?.length || !manifest.effects) throw new Error(`live-dev target ${id} requires allowLive, runnerUrl, environment, deployment.revision, dependencies and effects`);
+        if (manifest.allowLive !== true || !manifest.runnerUrl && !worker || !manifest.environment || !manifest.deployment?.revision || !manifest.dependencies?.length || !manifest.effects) throw new Error(`live-dev target ${id} requires allowLive, runnerUrl, environment, deployment.revision, dependencies and effects`);
         if (fixturePath || fixtureRuntime || db) throw new Error("live-dev target cannot replace its declared dependencies with a scratch fixture or DDL database");
         if (env && env !== manifest.environment) throw new Error(`catalog environment ${env} conflicts with target environment ${manifest.environment}`);
       }
@@ -62263,14 +62539,14 @@ var require_test_targets = __commonJS({
         environment: manifest.environment || null,
         sourceEnvironment: env || null,
         deployment: manifest.deployment ? Object.fromEntries(["service", "revision", "version", "imageDigest"].filter((k) => manifest.deployment[k] !== void 0).map((k) => [k, manifest.deployment[k]])) : null,
-        host: runnerUrl ? { placement: "remote", origin: new URL(runnerUrl).origin } : { placement: "local", hostname: os.hostname() },
+        host: worker ? { placement: "remote", worker } : runnerUrl ? { placement: "remote", origin: new URL(runnerUrl).origin } : { placement: "local", hostname: os.hostname() },
         dependencies: (manifest.dependencies || []).map(({ id: id2, kind, environment, access }) => ({ id: id2, kind, environment, access })),
         effects: manifest.effects || "workspace-and-scratch",
-        isolation: "build process with cleaned environment; host filesystem and network are not sandboxed by this profile",
+        isolation: worker ? require_config().load().raw.execution.workers[worker].transport === "trusted-local" ? "trusted local process, no sandbox" : "worker Docker container" : "build process with cleaned environment; host filesystem and network are not sandboxed by this profile",
         attestation: { deploymentVerified: false, runtimeReadsVerified: false },
         provenance: manifest.kind === "live-dev" ? "configured live deployment and dependencies; execution is not a deployment attestation" : fixturePath ? "captured fixture replay on isolated dependencies" : db ? "scratch database from catalog or saved DDL" : "project local dependencies; env alone does not select a live deployment"
       };
-      return { metadata, env: { ...manifest.env || {} }, runnerUrl, runnerToken: manifest.runnerToken || cfg.runnerToken, requireRunner: !!runnerUrl, forceLocal: !runnerUrl };
+      return { metadata, ...worker ? { worker } : {}, env: { ...manifest.env || {} }, runnerUrl, runnerToken: manifest.runnerToken || cfg.runnerToken, requireRunner: !!(runnerUrl || worker), forceLocal: !runnerUrl && !worker };
     }
     function list() {
       const cfg = require_config().getTests();
@@ -64152,6 +64428,7 @@ var require_test_selection = __commonJS({
       if (a.job) {
         if (Object.keys(a).some((k) => !["job", "workspace", "all"].includes(k))) throw invalid("Poll with job only (optional workspace and all); start options cannot accompany a job");
         const job = require_jobs().get(a.job);
+        if (!job && process.env.DT_NATIVE_URL) return a;
         if (!job || !job.key.startsWith("tests:")) throw Object.assign(new Error("Test job not found in this scope"), { code: "DT_NOT_FOUND" });
         const workspace = job.key.split(":")[1];
         if (a.workspace && a.workspace !== workspace) throw invalid("test job belongs to a different workspace");
@@ -64320,75 +64597,6 @@ var require_node_test = __commonJS({
       return cases;
     }
     module2.exports = { find, command, parse };
-  }
-});
-
-// lib/execution-privacy.js
-var require_execution_privacy = __commonJS({
-  "lib/execution-privacy.js"(exports2, module2) {
-    var fs3 = require("fs");
-    var path3 = require("path");
-    function secrets(cfg, execution) {
-      return [...new Set([...Object.values(cfg.env || {}), ...Object.values(execution.env || {})].flatMap((v) => {
-        const s = String(v);
-        return [s, ...s.split(/\r?\n/).filter((line) => line.length >= 3)];
-      }).filter(Boolean))];
-    }
-    var structural = /* @__PURE__ */ new Set(["passed", "failed", "error", "skipped", "returned", "threw", "timeout", "compile-error", "no-tests-ran", "all-tests-skipped", "cleanup-failed", "different", "equivalent"]);
-    var tags = /* @__PURE__ */ new Set(["undefined", "bigint", "number", "regexp", "date", "bytes", "array-buffer", "array-buffer-view", "map", "set", "array", "object"]);
-    function mask(text, known) {
-      let out2 = require_buildenv().mask(text, known);
-      for (const secret of known) {
-        if (secret.length < 48) continue;
-        const prefix = secret.slice(0, 32);
-        let at = out2.indexOf(prefix);
-        while (at >= 0) {
-          let n = 32;
-          while (n < secret.length && out2[at + n] === secret[n]) n++;
-          out2 = out2.slice(0, at) + "***" + out2.slice(at + n);
-          at = out2.indexOf(prefix, at + 3);
-        }
-      }
-      return out2;
-    }
-    function clean(value, mask2) {
-      if (typeof value === "string") return mask2(value);
-      if (Array.isArray(value)) return value.map((v) => clean(v, mask2));
-      if (!value || typeof value !== "object") return value;
-      return Object.fromEntries(Object.entries(value).map(([k, v]) => [mask2(k), (k === "status" || k === "outcome") && structural.has(v) || k === "failureKind" && ["assertion", "test-error"].includes(v) || k === "$dtType" && tags.has(v) ? v : clean(v, mask2)]));
-    }
-    function reports(files, known) {
-      const xml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
-      const variants = [...new Set(known.flatMap((s) => [s, JSON.stringify(s).slice(1, -1), xml(s), xml(s).replace(/\n/g, "&#10;").replace(/\r/g, "&#13;").replace(/\t/g, "&#9;")]))].filter(Boolean);
-      for (const file of files) {
-        let st;
-        try {
-          st = fs3.lstatSync(file);
-        } catch (e) {
-          if (e.code === "ENOENT") continue;
-          throw e;
-        }
-        if (!st.isFile()) throw new Error("test report must be a regular file");
-        if (st.size > 8 * 1048576) {
-          fs3.writeFileSync(file, "Oversized test report removed during credential redaction. Inspect the retained structured failure.\n");
-          continue;
-        }
-        let text = fs3.readFileSync(file, "utf8"), clean2 = text;
-        clean2 = mask(clean2, variants);
-        if (clean2 !== text) fs3.writeFileSync(file, clean2, { mode: st.mode });
-      }
-    }
-    function filesIn(dirs) {
-      return dirs.flatMap((dir) => {
-        try {
-          return fs3.readdirSync(dir).filter((f) => /^TEST-.*\.(xml|json|jsonl)$/.test(f)).map((f) => path3.join(dir, f));
-        } catch (e) {
-          if (e.code === "ENOENT") return [];
-          throw e;
-        }
-      });
-    }
-    module2.exports = { secrets, mask, clean, reports, filesIn };
   }
 });
 
@@ -67146,18 +67354,21 @@ ${e.message}`, ms: Date.now() - started });
         });
       });
     }
-    async function runUnlocked(id, { tests = [], scope, base, db, fixturePath, fixtureRuntime, fixtureBindings, fixtureTemplate = false, allowIncomplete = false, scenarioPath, scenarioOutput, behavior, log = () => {
+    async function runUnlocked(id, { nativeJob, tests = [], scope, base, db, fixturePath, fixtureRuntime, fixtureBindings, fixtureTemplate = false, allowIncomplete = false, scenarioPath, scenarioOutput, behavior, log = () => {
     }, mode = "auto", target = "local", sourceEnv, files: writes = [], check: checkFiles = true, fix, coverage = false, coverageBase } = {}) {
       if (fixtureRuntime !== void 0 && !/^[a-f0-9]{24}$/.test(fixtureRuntime || "")) throw new Error("invalid fixture_runtime lease id");
       if (fixtureRuntime && (db || fixturePath || fixtureTemplate)) throw new Error("choose fixture_runtime or db/ddl_path/fixture_path/template, never both");
       if (db && fixturePath) throw new Error("choose fixture_path or db/ddl_path for the test database");
       const executionTarget = require_test_targets().resolve(target, { env: sourceEnv || db?.env, fixturePath, fixtureRuntime, db });
+      const remote = executionTarget.worker;
+      if (remote && (coverage || behavior || scenarioPath || scenarioOutput || fixtureTemplate || mode === "fast"))
+        throw Error("Native workers support project tests only, without laptop helpers or fixtures");
       const nativeFixture = fixtureRuntime ? await require_fixture_runtime_bridge().resolve(fixtureRuntime, { workspace: id, executionTarget, fixtureBindings }) : null;
       const m = W.checkId(id);
       const root = m.path;
       if (scope === "diff") await require_test_selection().verifyBase(root, base || m.sha || "HEAD");
       const written = W.writeBatch(id, writes);
-      const check = written.length && checkFiles !== false ? await require_javacheck().check(id, written.map((w) => w.path), { fix }).catch((e) => ({ skipped: e.message })) : null;
+      const check = !remote && written.length && checkFiles !== false ? await require_javacheck().check(id, written.map((w) => w.path), { fix }).catch((e) => ({ skipped: e.message })) : null;
       if (check?.errors?.length) {
         const compile2 = check.errors.map((e) => ({ file: e.file, line: e.line, message: e.message }));
         return {
@@ -67213,8 +67424,9 @@ ${e.message}`, ms: Date.now() - started });
         return meth ? `${f.fqn}#${meth}` : f.fqn;
       });
       const nodeRunId = `${Date.now().toString(36)}${require("crypto").randomBytes(4).toString("hex")}`;
-      const c = isNode ? require_node_test().command(root, files, cfg, nodeRunId) : why ? command(root, p, tests, cfg) : null;
-      const { env, B, hide: buildHide } = await envFor(p, cfg, executionTarget);
+      if (remote && !p.tool) throw Error("No supported remote build profile");
+      const c = remote ? { cmd: p.tool, args: p.selectors } : isNode ? require_node_test().command(root, files, cfg, nodeRunId) : why ? command(root, p, tests, cfg) : null;
+      const { env, B, hide: buildHide } = remote ? { env: {}, B: { args: [], sources: [], secrets: [] }, hide: (t) => t } : await envFor(p, cfg, executionTarget);
       Object.assign(env, executionTarget.env);
       if (nativeFixture) {
         for (const key of ["SPRING_DATASOURCE_URL", "SPRING_DATASOURCE_USERNAME", "SPRING_DATASOURCE_PASSWORD", "SPRING_ELASTICSEARCH_URIS", "SPRING_KAFKA_BOOTSTRAP_SERVERS"]) delete env[key];
@@ -67277,6 +67489,19 @@ ${e.message}`, ms: Date.now() - started });
         if (generatedOnly) {
           cases = [];
           r = { code: 0, ms: 0, out: "" };
+        } else if (remote) {
+          r = await require_limit().schedule("build", () => require_native_runner().run({
+            id,
+            nativeJob,
+            root,
+            target: executionTarget,
+            tool: p.tool,
+            module: p.module,
+            selectors: p.selectors,
+            timeoutMs: cfg.timeoutMs,
+            log
+          }));
+          cases = r.cases;
         } else if (!why) {
           const selectors = p.selectors;
           log(`fast: ${selectors.join(" ")}`);
@@ -67319,7 +67544,7 @@ ${e.message}`, ms: Date.now() - started });
         throw e;
       } finally {
         try {
-          privacy.reports(isNode ? [c.report] : privacy.filesIn(reportDirs), knownSecrets);
+          if (!remote) privacy.reports(isNode ? [c.report] : privacy.filesIn(reportDirs), knownSecrets);
         } catch (e) {
           cleanupErrors.push({ kind: "report-redaction", error: hide(e.message) });
           log(`test report redaction failed: ${e.message}`);
@@ -74845,14 +75070,19 @@ var require_catalog = __commonJS({
       }
       return [...direct, ...related].slice(0, limit);
     }
-    function find(env, q, options = {}) {
-      const found = indexedFind(env, q, options), { words, kind } = require_catalog_store().terms(q), limit = Math.max(1, Math.min(500, Number(options.limit) || 200));
-      if (kind && !["api", "site"].includes(kind)) return found;
+    function liveLines(kind) {
+      if (kind && !["api", "site"].includes(kind)) return [];
       const live = kind === "site" ? [] : require_routes().observedLines();
       if (kind !== "api") for (const s of require_config().getBrowser().sites) {
         live.push(`site ${s.site} ${s.url}${s.description ? " # " + s.description : ""}`);
         for (const l of s.links) live.push(`site ${s.site}.${l.link} ${l.url}${l.description ? " # " + l.description : ""}`);
       }
+      return live;
+    }
+    function find(env, q, options = {}) {
+      const found = indexedFind(env, q, options), { words, kind } = require_catalog_store().terms(q), limit = Math.max(1, Math.min(500, Number(options.limit) || 200));
+      if (kind && !["api", "site"].includes(kind)) return found;
+      const live = liveLines(kind);
       const fresh = live.filter((line) => words.every((w) => line.toLowerCase().includes(w))).slice(0, limit), rows = /* @__PURE__ */ new Map();
       for (const line of [...fresh, ...found]) {
         const key = line.startsWith("api ") ? line.split(" ").slice(0, 4).join(" ") : line.startsWith("site ") ? line.split(" ").slice(0, 2).join(" ") : line;
@@ -74895,7 +75125,7 @@ var require_catalog = __commonJS({
         topics: readJson(path3.join(root, "kafka", "_index.json"))?.topics || null
       };
     }
-    module2.exports = { build, find, search, count, status, inputSignature, textLines };
+    module2.exports = { build, liveLines, find, search, count, status, inputSignature, textLines };
   }
 });
 
@@ -85885,7 +86115,7 @@ var require_differential = __commonJS({
       if (Buffer.byteLength(JSON.stringify(inputs)) > 1048576) throw new Error("differential inputs exceed 1 MiB");
       normalize({}, profile.normalizers);
       const executions = [baseline_target || target, candidate_target || target].map((id) => T.resolve(id, { env: sourceEnv }));
-      if (executions.some((execution) => execution.runnerUrl)) throw new Error("node-module differential observer is local-only; configure a local dependency target or an external differential adapter");
+      if (executions.some((execution) => execution.requireRunner)) throw new Error("node-module differential observer is local-only; configure a local dependency target or an external differential adapter");
       const workspaces = [baseline, candidate].map((id) => W.checkId(id));
       if (baseline === candidate) throw new Error("baseline and candidate must be separate workspace snapshots");
       const versions = workspaces.map((m) => ({ workspace: m.id, revision: m.sha, sourceSha256: T.digest(require_testrun().fingerprint(m.path, { includeTests: true })), moduleSha256: crypto.createHash("sha256").update(fs3.readFileSync(file(m.path, profile.module))).digest("hex") }));
@@ -86324,8 +86554,14 @@ var require_tools_code = __commonJS({
           name: "test_targets",
           group: "code",
           description: "List reviewed execution target manifests: actual runner placement, dependency environment/access, deployment revision and effects. local, captured-dev and live-dev are distinct. Source env does not imply remote execution.",
-          input: {},
-          run: () => ({ targets: require_test_targets().list() })
+          input: {
+            probe: str("Check one native target, its SSH worker, images and route settings without uploading files or opening service connections"),
+            profile: { type: "string", enum: ["gradle", "maven", "node"], description: "Build image to check, defaults to gradle" }
+          },
+          run: async (a) => ({
+            targets: require_test_targets().list(),
+            ...a.probe !== void 0 ? { probe: await require_native_runner().probe(a.probe, a.profile) } : {}
+          })
         },
         {
           name: "differential_check",
@@ -86371,6 +86607,10 @@ var require_tools_code = __commonJS({
             allow_incomplete: bool("Replay a fixture with reported gaps (review fixture explorer first)"),
             behavior: bool("Require exact positive and negative JVM effects. Uses a reviewed contract if present, otherwise automatically replays Git HEAD and candidate in isolated copies."),
             joern: bool("Require Joern for behavior discovery"),
+            remote_run: str("Inspect a native worker run after reconnect with workspace and target, without rerunning"),
+            remote_history: bool("List the last 50 worker dispatches for this workspace and target from the laptop, even while disconnected"),
+            remote_after: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: "Return worker state changes after this sequence, using nextAfter from the previous inspection" },
+            remote_cancel: bool("Cancel the selected remote_run"),
             job: str('A job id from an earlier "running" answer'),
             ...CHECK
           },
@@ -86379,14 +86619,37 @@ var require_tools_code = __commonJS({
           run: async (a) => {
             const J = require_jobs();
             const cfg = require_config().getTests();
+            if (a.remote_history) {
+              if (!a.workspace || !a.target || a.remote_run || a.remote_cancel || a.remote_after !== void 0 || a.job || a.files || a.tests?.length)
+                throw Error("List remote history with workspace and target only");
+              return require_native_runner().history(a);
+            }
+            if (a.remote_run !== void 0) {
+              if (!a.target || a.job || a.files || a.tests?.length) throw Error("Inspect with workspace, target and remote_run");
+              if (a.remote_cancel && a.remote_after !== void 0) throw Error("Inspect events separately from remote_cancel");
+              return require_native_runner().inspect(a);
+            }
+            if (a.remote_cancel) throw Error("remote_cancel requires remote_run");
+            if (a.remote_after !== void 0) throw Error("remote_after requires remote_run");
             let job = a.job ? J.find(a.job) : null;
-            if (a.job && !job) throw new Error(`no job ${a.job}`);
+            if (a.job && process.env.DT_NATIVE_URL) {
+              const linked = await require_native_runner().job(a.job, { workspace: a.workspace, local: J.get(a.job) });
+              if (linked && !(job?.promise && job.state === "running" && linked.state !== "cancelling")) {
+                return {
+                  job: linked.id,
+                  state: linked.state,
+                  remote: linked.remote,
+                  ...linked.error ? { error: linked.error } : linked.result || { log: linked.log.slice(-5) }
+                };
+              }
+            }
+            if (a.job && !job) throw Object.assign(new Error("Test job not found in this scope"), { code: "DT_NOT_FOUND" });
             if (job && !job.key.startsWith(`tests:${a.workspace}:`)) throw new Error("test job belongs to a different workspace");
             if (!job) {
               const db = a.ddl_path || a.db ? { env: a.env || require_config().envNames()[0], db: a.db, ddlPath: a.ddl_path } : null;
               require_test_targets().resolve(a.target || "local", { env: a.env, fixturePath: a.fixture_path, fixtureRuntime: a.fixture_runtime, db });
               job = J.start(require_test_targets().jobKey(a), `tests ${a.tests?.length ? a.tests.join(", ") : a.scope || "all"} in ${a.workspace}`, async (log) => {
-                const r = await require_testrun().run(a.workspace, { tests: a.tests, scope: a.scope, base: a.base, target: a.target || "local", sourceEnv: a.env, db, fixturePath: a.fixture_path, fixtureRuntime: a.fixture_runtime, fixtureBindings: a.fixture_bindings, fixtureTemplate: a.fixture_template, allowIncomplete: a.allow_incomplete, log, mode: a.mode || "auto", files: a.files || [], check: a.check, fix: a.fix, coverage: a.coverage, coverageBase: a.coverage_base, behavior: a.behavior || a.joern ? { joern: a.joern } : null });
+                const r = await require_testrun().run(a.workspace, { nativeJob: job.id, tests: a.tests, scope: a.scope, base: a.base, target: a.target || "local", sourceEnv: a.env, db, fixturePath: a.fixture_path, fixtureRuntime: a.fixture_runtime, fixtureBindings: a.fixture_bindings, fixtureTemplate: a.fixture_template, allowIncomplete: a.allow_incomplete, log, mode: a.mode || "auto", files: a.files || [], check: a.check, fix: a.fix, coverage: a.coverage, coverageBase: a.coverage_base, behavior: a.behavior || a.joern ? { joern: a.joern } : null });
                 const view = R().saveView("tests", r, { title: `${r.outcome}: ${a.tests?.length ? a.tests.join(", ") : a.scope || "all"}` });
                 const failing = r.cases.filter((c) => c.status === "failed" || c.status === "error");
                 return {
@@ -93814,7 +94077,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "da000e1931b40f6083336d84adac58298b0af0e06837a77dc744ddd1edf4ef83";
+      if (true) return "bb7dad144150658714f90bdee8598ff527cdd3054d4d27515aaf53acbbf2cac4";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -94005,8 +94268,9 @@ var require_tools_global_context = __commonJS({
       const G = () => require_global_context();
       const id = str("Stable project scope id, e.g. postgres-snapshotter; private to this principal across chats");
       return [
-        { name: "job_get", description: "Read one owned retained background job, its progress, result and execution outcome without restarting it. Use inside the same global_context scope that started a persistent project program. Transport loss or interrupted state does not establish a successful effect.", input: { job: str("Job id returned by an action") }, required: ["job"], run: (a) => {
-          const job = require_jobs().get(a.job);
+        { name: "job_get", description: "Read one owned retained background job, its progress, result and execution outcome without restarting it. Use inside the same global_context scope that started a persistent project program. Transport loss or interrupted state does not establish a successful effect.", input: { job: str("Job id returned by an action") }, required: ["job"], run: async (a) => {
+          const local = require_jobs().get(a.job);
+          const job = await require_native_runner().job(a.job, { local }) || local;
           if (!job) throw Object.assign(new Error("Job not found in this scope"), { code: "DT_NOT_FOUND", statusCode: 404 });
           return require_tools_semantic().jobView(job);
         } },
@@ -104928,6 +105192,49 @@ var require_adapter_port = __commonJS({
   }
 });
 
+// lib/native-catalog.js
+var require_native_catalog = __commonJS({
+  "lib/native-catalog.js"(exports2, module2) {
+    async function read(tool, a) {
+      const { DT_RUST_CATALOG_URL: url, DT_RUST_CATALOG_TOKEN: token } = process.env;
+      if (!/^http:\/\/127\.0\.0\.1:\d+\/tools$/.test(url) || !token)
+        throw Error("Native catalog service is not configured");
+      const access = require_access();
+      access.checkTool(tool);
+      access.checkEnv(a.env);
+      const args = { env: a.env, limit: a.limit };
+      if (tool !== "find") Object.assign(args, { cursor: a.cursor, generation: a.generation });
+      if (tool === "catalog_usage") Object.assign(args, { object: a.object, direction: a.direction });
+      else {
+        args.q = a.q || "";
+        const routes = require_routes();
+        const hasRoutes = Object.keys(routes.load().routes).length > 0;
+        const hasSites = require_config().getBrowser().sites.length > 0;
+        args.has_live = hasSites || hasRoutes;
+        if (args.has_live) {
+          const { kind, words } = require_catalog_store().terms(args.q);
+          const lines = require_catalog().liveLines(kind);
+          const limit = Math.max(1, Math.min(a.limit || 50, tool === "find" ? 300 : 500));
+          args.live = [];
+          for (const line of lines) {
+            const lower = line.toLowerCase();
+            if (words.every((w) => lower.includes(w))) args.live.push(line);
+            if (args.live.length === limit) break;
+          }
+        }
+      }
+      try {
+        return await require_adapter_port().execute(tool, args, { url, token, scopeAware: true });
+      } catch (e) {
+        if (["DT_CATALOG_GENERATION", "DT_CATALOG_INDEX", "DT_RESULT_TOO_LARGE", "DT_ARGUMENT_INVALID"].includes(e.code))
+          e.statusCode = 409;
+        throw e;
+      }
+    }
+    module2.exports = { read };
+  }
+});
+
 // lib/tools.js
 var require_tools = __commonJS({
   "lib/tools.js"(exports2, module2) {
@@ -105831,7 +106138,10 @@ var require_tools = __commonJS({
         description: "Stop a running job (test_run, workspace_open, showcase, catalog_sync...): its builds and git processes are killed and it is marked cancelled. call_history shows what runs and in which step.",
         input: { job: str('Job id (from a "running" answer, call_history or /admin Jobs)') },
         required: ["job"],
-        run: (a) => require_jobs().cancel(a.job, "cancelled by request")
+        run: async (a) => {
+          const J = require_jobs();
+          return await require_native_runner().job(a.job, { local: J.get(a.job), cancel: true }) || J.cancel(a.job, "cancelled by request");
+        }
       },
       {
         name: "call_patterns",
@@ -106449,9 +106759,16 @@ var require_tools = __commonJS({
       if (!require_config().live(() => enabled(require_config().getTools())(t))) throw Object.assign(new Error("Tool is disabled"), { code: "DT_ACCESS_DENIED", statusCode: 403 });
       if (!admitted && t.limit) return limit.network(t.limit(a), () => callTool(name, a, { isolated, admitted: true }));
       require_execution().check();
-      if (!isolated && require_isolate().enabled(name) && !(name === "api_client_catalog" && a.resources_only)) return require_isolate().run(name, a);
       const backend = require_adapter_port().route(name);
-      const value = await (backend ? require_adapter_port().execute(name, a, backend, { signal: require_execution().signal() }) : t.run(a));
+      const nativeCatalog = !backend && process.env.DT_RUST_CATALOG_URL && ["find", "catalog_search", "catalog_usage"].includes(name);
+      const direct = nativeCatalog && (name === "catalog_usage" || !require("node:fs").existsSync(require_routes().FILE));
+      if (!direct && !isolated && require_isolate().enabled(name) && !(name === "api_client_catalog" && a.resources_only)) return require_isolate().run(name, a);
+      let value;
+      if (backend) value = await require_adapter_port().execute(name, a, backend, { signal: require_execution().signal() });
+      else if (nativeCatalog) {
+        const read = () => require_native_catalog().read(name, a);
+        value = await (admitted ? read() : limit.schedule("catalog", read));
+      } else value = await t.run(a);
       if (t.adapterSchema) {
         const issues = require_schema().validate(value, t.adapterSchema);
         if (issues.length) throw Object.assign(new Error(`Tool result violates ${name} adapter contract: ${issues[0].path} ${issues[0].message}`), { code: "DT_BACKEND_CONTRACT", issues });
