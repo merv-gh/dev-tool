@@ -1,6 +1,6 @@
 {
   "protocol": "dt.release-inventory/v1",
-  "sourceDigest": "38c457c68ccd90ec87f987d379d48f8618dd8896da0d46617f5db3c5e506e59f",
+  "sourceDigest": "0375c2a9699a7d4d5f2ec356f1f86c72a33dd189d9c737532289b95e9c5d13ca",
   "tools": [
     {
       "name": "find",
@@ -3951,6 +3951,7 @@
         "test/result-operations.test.js",
         "test/server.test.js",
         "test/task-model-evaluation.test.js",
+        "test/team-security.test.js",
         "test/tool-contracts.test.js",
         "test/tool-output.test.js",
         "test/trace-discovery-eval.test.js",

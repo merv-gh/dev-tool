@@ -141,7 +141,9 @@ impl Dispatches {
             )?;
         }
         // Additive extension to the v4 journal. No work is replayed here.
-        tx.execute_batch("CREATE TABLE IF NOT EXISTS route_usage(
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS admissions(
+            run TEXT PRIMARY KEY REFERENCES dispatch(run), stats TEXT NOT NULL) STRICT;
+            CREATE TABLE IF NOT EXISTS route_usage(
             run TEXT NOT NULL REFERENCES dispatch(run), route TEXT NOT NULL, stats TEXT NOT NULL,
             closed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(run,route)) STRICT;
             CREATE INDEX IF NOT EXISTS open_routes ON route_usage(closed) WHERE closed=0;
@@ -270,6 +272,10 @@ impl Dispatches {
         } else {
             old == "legacy"
         };
+        if forward && let Some(admission) = &s.admission {
+            tx.execute("INSERT INTO admissions(run,stats) VALUES(?,?) ON CONFLICT(run) DO UPDATE SET stats=excluded.stats
+            WHERE json_extract(admissions.stats,'$.queueMs') IS NULL AND json_extract(excluded.stats,'$.queueMs') IS NOT NULL",params![run,serde_json::to_string(admission)?])?;
+        }
         if forward && (old != s.state || pending != s.cleanup_pending) {
             tx.execute(
                 "UPDATE dispatch SET state=?,ack=1,active=?,pending=?,updated=? WHERE run=?",
@@ -433,8 +439,8 @@ impl Dispatches {
             coalesce((SELECT max(seq) FROM transitions WHERE transitions.run=d.run),0),
             (SELECT CASE WHEN ready THEN 'ready' ELSE 'receiving' END FROM receipts WHERE receipts.run=d.run),
             (SELECT job FROM native_jobs WHERE native_jobs.run=d.run),
-            (SELECT json_group_array(json(stats)) FROM route_usage u WHERE u.run=d.run)
-            FROM dispatch d WHERE scope=? AND worker=? ORDER BY generation DESC LIMIT 50")?;
+            (SELECT json_group_array(json(stats)) FROM route_usage u WHERE u.run=d.run),
+            COALESCE((SELECT stats FROM admissions a WHERE a.run=d.run),'null') FROM dispatch d WHERE scope=? AND worker=? ORDER BY generation DESC LIMIT 50")?;
         let rows=stmt.query_map(params![scope,worker],|r|{
             let active:bool=r.get(8)?;
             Ok(json!({"run":r.get::<_,String>(0)?,"target":r.get::<_,String>(1)?,"worker":worker,
@@ -442,7 +448,7 @@ impl Dispatches {
                 "files":r.get::<_,u64>(5)?,"uploaded":r.get::<_,u64>(6)?,"state":r.get::<_,String>(7)?,
                 "active":active,"cancelPending":active&&r.get::<_,bool>(9)?,"acknowledged":r.get::<_,bool>(10)?,
                 "cleanupPending":r.get::<_,bool>(11)?,"created":r.get::<_,u64>(12)?,"updated":r.get::<_,u64>(13)?,
-                "lastSequence":r.get::<_,u64>(14)?,"reportState":r.get::<_,Option<String>>(15)?,"job":r.get::<_,Option<String>>(16)?,"routeUsage":crate::jobs::decode::<Value>(r,17)?}))
+                "lastSequence":r.get::<_,u64>(14)?,"reportState":r.get::<_,Option<String>>(15)?,"job":r.get::<_,Option<String>>(16)?,"routeUsage":crate::jobs::decode::<Value>(r,17)?,"admission":crate::jobs::decode::<Value>(r,18)?}))
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(json!({"runs":rows,"limit":50,"source":"coordinator"}))
     }

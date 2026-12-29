@@ -1,5 +1,7 @@
 use crate::{
-    Api, Build, Status, Tool, artifacts, auth,
+    Api, Build, Status, Tool,
+    admission::{Lane, Resources, Scheduler, Snapshot},
+    artifacts, auth,
     broker::{Broker, Route},
     digest,
     dispatch::Dispatches,
@@ -32,6 +34,7 @@ use tokio::{net::TcpListener, process::Command};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RequestPlan {
+    lane: Option<Lane>,
     job: Option<crate::jobs::Binding>,
     run: String,
     scope: String,
@@ -73,7 +76,7 @@ struct Coordinator {
     env_stamp: Option<String>,
     broker: Broker,
     base: String,
-    capacity: Arc<tokio::sync::Semaphore>,
+    capacity: Scheduler,
     journal: Dispatches,
     transfers: Arc<[tokio::sync::Mutex<()>; 8]>,
     local: bool,
@@ -186,12 +189,30 @@ impl Coordinator {
             id(&q.run) && id(&q.scope) && self.unchanged(),
             "invalid dispatch or changed config, restart dt"
         );
-        let permit = tokio::time::timeout(
-            Duration::from_secs(30),
-            self.capacity.clone().acquire_owned(),
-        )
-        .await
-        .context("worker submission capacity reached")??;
+        let lane = q.lane.clone().unwrap_or_default();
+        let mut permit = self.capacity.submit(
+            lane,
+            Resources::build(false, 0),
+            q.selectors.iter().map(String::len).sum::<usize>()
+                + q.bindings
+                    .iter()
+                    .map(|(k, v)| k.len() + v.len())
+                    .sum::<usize>(),
+        )?;
+        {
+            let deadline = tokio::time::sleep(Duration::from_secs(30));
+            tokio::pin!(deadline);
+            let mut check = tokio::time::interval(Duration::from_millis(250));
+            let waiting = permit.wait();
+            tokio::pin!(waiting);
+            loop {
+                tokio::select! {
+                    result=&mut waiting=>{result?;break;}
+                    _=&mut deadline=>bail!("worker submission capacity reached"),
+                    _=check.tick()=>ensure!(!self.journal.record(&q.run,&q.scope,&q.worker,false)?.cancel,"dispatch cancelled"),
+                }
+            }
+        }
         ensure!(
             !self
                 .journal
@@ -217,6 +238,21 @@ impl Coordinator {
                     || info["gradleBuildCache"] == true),
             "worker version or isolation mismatch"
         );
+        let lane = if let Some(admission) = info.get("admission") {
+            let limits: Snapshot = serde_json::from_value(admission.clone())?;
+            let requested = Resources::build(postgres, routes.len());
+            ensure!(
+                requested.fits(limits.total),
+                "worker capacity exceeded: need {} MiB and {} milli-CPUs, limit {} MiB and {} milli-CPUs",
+                requested.memory_mib,
+                requested.cpu_millis,
+                limits.total.memory_mib,
+                limits.total.cpu_millis
+            );
+            q.lane
+        } else {
+            None
+        };
         let root = q.root.canonicalize()?;
         let source = root.clone();
         let (revision, files) =
@@ -262,6 +298,7 @@ impl Coordinator {
         }
         let run = q.run.clone();
         let b = Build {
+            lane,
             generation,
             run: run.clone(),
             scope: q.scope,
@@ -526,11 +563,17 @@ async fn probe(State(c): State<Coordinator>, Json(q): Json<Probe>) -> Api<Value>
                     || info["gradleBuildCache"] == true),
             "worker version or isolation mismatch"
         );
-        Ok::<_, anyhow::Error>(
-            json!({"target":q.target, "worker":q.worker,"profile":q.tool,
+        let mut result=json!({"target":q.target, "worker":q.worker,"profile":q.tool,
             "ready":info["ready"],"missing":info["missing"],"slots":info["slots"],
-            "checkedRoutes":routes.len(),"connectedToDependencies":false}),
-        )
+            "checkedRoutes":routes.len(),"connectedToDependencies":false});
+        if let Some(admission)=info.get("admission") {
+            let limits:Snapshot=serde_json::from_value(admission.clone())?;
+            let requested=Resources::build(pg,routes.len());
+            let fits=requested.fits(limits.total);
+            result["admission"]=json!({"requested":requested,"total":limits.total,"free":limits.free,"queued":limits.queued,"fits":fits});
+            if !fits{result["ready"]=json!(false);}
+        }
+        Ok::<_,anyhow::Error>(result)
     }
     .await;
     Ok(Json(result?))
@@ -556,6 +599,13 @@ async fn start(State(c): State<Coordinator>, Json(q): Json<RequestPlan>) -> Api<
 }
 fn ensure_worker(c: &Coordinator, q: &RequestPlan) -> Result<()> {
     ensure!(q.worker == c.worker, "unknown worker");
+    if let Some(lane) = &q.lane {
+        lane.validate()?;
+        ensure!(
+            q.job.as_ref().is_none_or(|job| job.owner == lane.story),
+            "scheduling scope mismatch"
+        );
+    }
     ensure!(
         q.job.as_ref().is_none_or(|job| job.profile == q.tool),
         "job profile mismatch"
@@ -961,7 +1011,7 @@ pub async fn up() -> Result<()> {
         env_stamp: env_stamp(&home)?,
         broker: Broker::default(),
         base: format!("http://127.0.0.1:{}", if local { 4101 } else { 14100 }),
-        capacity: Arc::new(tokio::sync::Semaphore::new(capacity as usize)),
+        capacity: Scheduler::new(Resources::slots(capacity as usize)),
         local,
     };
 
@@ -1001,6 +1051,7 @@ pub async fn up() -> Result<()> {
         .args(["serve", "--port", &port.to_string()])
         .env("DT_HOME", &home)
         .env("DT_SECURITY_PROFILE", "team")
+        .env("DT_NATIVE_ADMISSION", "1")
         .env("DT_NATIVE_URL", format!("http://{addr}"))
         .env("DT_NATIVE_TOKEN", &c.internal)
         .env_remove("DT_WORKER_TOKEN")
@@ -1072,10 +1123,58 @@ mod recovery {
             env_stamp: None,
             broker: Broker::default(),
             base,
-            capacity: Arc::new(tokio::sync::Semaphore::new(2)),
+            capacity: Scheduler::new(Resources::slots(2)),
             local: false,
             journal,
         }
+    }
+
+    #[tokio::test]
+    async fn impossible_profile_is_rejected_before_touching_source() {
+        let home = tempfile::tempdir().unwrap();
+        let config = json!({"tests":{"targets":{"test":{"worker":"lab","reviewed":true,"kind":"local","postgres":true}}}});
+        save(&home.path().join("config.json"), &config).unwrap();
+        let snapshot = Scheduler::new(Resources::build(false, 0)).snapshot();
+        let info = json!({"protocol":"dt.worker/v1","host":false,"generationFence":true,"reportParts":true,
+            "ready":true,"missing":[],"slots":1,"admission":snapshot});
+        let answer = move || {
+            let v = info.clone();
+            async move { Json(v) }
+        };
+        let api = Router::new()
+            .route("/v1/info", get(answer.clone()))
+            .route("/v1/probe", post(answer));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
+        let c = fixture(home.path(), base, config);
+        let target = Probe {
+            target: "test".into(),
+            worker: "lab".into(),
+            tool: Tool::Node,
+            bindings: Default::default(),
+        };
+        let result = probe(State(c.clone()), Json(target)).await.ok().unwrap().0;
+        assert_eq!(result["ready"], false);
+        assert_eq!(result["admission"]["fits"], false);
+        let plan = RequestPlan {
+            lane: None,
+            job: None,
+            run: nonce(),
+            scope: nonce(),
+            root: home.path().join("absent"),
+            target: "test".into(),
+            worker: "lab".into(),
+            tool: Tool::Node,
+            module: ".".into(),
+            selectors: vec![],
+            timeout_ms: 30000,
+            bindings: Default::default(),
+        };
+        let failure = start(State(c.clone()), Json(plan)).await.err().unwrap();
+        assert!(failure.0.to_string().contains("need 3584 MiB"));
+        assert_eq!(c.capacity.snapshot().free.slots, 2);
+        server.abort();
     }
 
     #[tokio::test]
@@ -1231,6 +1330,7 @@ mod recovery {
         let run = nonce();
         let scope = nonce();
         let q = RequestPlan {
+            lane: None,
             job: None,
             run: run.clone(),
             scope: scope.clone(),

@@ -102,11 +102,12 @@ pub(crate) struct Job {
     uploaded: u64,
     events: Vec<Value>,
     route_usage: Vec<Value>,
+    admission: Option<crate::admission::Admission>,
 }
 const SELECT: &str = "SELECT d.run,d.scope,j.profile,j.workspace,d.target,d.worker,d.manifest,j.target_revision,
          d.state,d.active,d.cancel,d.pending,r.ready,d.created,d.updated,d.generation,d.ack,d.files,d.uploaded,j.job,j.context,
-         (SELECT json_group_array(json(stats)) FROM route_usage u WHERE u.run=d.run)
-         FROM native_jobs j JOIN dispatch d ON d.run=j.run LEFT JOIN receipts r ON r.run=d.run";
+         (SELECT json_group_array(json(stats)) FROM route_usage u WHERE u.run=d.run),
+         COALESCE((SELECT stats FROM admissions a WHERE a.run=d.run),'null') FROM native_jobs j JOIN dispatch d ON d.run=j.run LEFT JOIN receipts r ON r.run=d.run";
 
 pub(crate) fn decode<T: serde::de::DeserializeOwned>(
     r: &rusqlite::Row<'_>,
@@ -142,6 +143,7 @@ fn read(r: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
         job: r.get(19)?,
         context: decode(r, 20)?,
         route_usage: decode(r, 21)?,
+        admission: decode(r, 22)?,
         events: vec![],
     })
 }
@@ -254,6 +256,9 @@ impl Job {
                 "acknowledged":self.acknowledged,"cleanupPending":self.cleanup,
                 "cancelPending":self.active && self.cancel,
                 "reportState":self.report.map(|r|if r{"ready"}else{"receiving"})}});
+        if self.admission.is_some() {
+            v["remote"]["admission"] = json!(self.admission);
+        }
         if !self.route_usage.is_empty() {
             v["remote"]["routeUsage"] = json!(self.route_usage);
         }
@@ -279,6 +284,9 @@ impl Job {
             "cancelPending":self.active && self.cancel,"reportState":self.report.map(|r|if r{"ready"}else{"receiving"}),
             "events":self.events
         }});
+        if self.admission.is_some() {
+            v["remote"]["admission"] = json!(self.admission);
+        }
         if !self.route_usage.is_empty() {
             v["remote"]["routeUsage"] = json!(self.route_usage);
         }
@@ -289,6 +297,9 @@ impl Job {
                 result["execution"] = json!({"id":self.target,"manifestSha256":self.target_revision,
                     "host":{"placement":"remote","worker":self.worker,"run":self.run,"generation":self.generation,
                         "manifest":self.manifest,"uploaded":self.uploaded,"files":self.files}});
+                if self.admission.is_some() {
+                    result["execution"]["host"]["admission"] = json!(self.admission);
+                }
                 v["result"] = result;
             }
         } else if matches!(state, "failed" | "interrupted" | "cancelled") {

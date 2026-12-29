@@ -13,6 +13,19 @@ test('team authentication cannot be bypassed by localhost/network trust; rotatio
  const candidate=structuredClone(config);candidate.server.accessTokens[0].expiresAt='2000-01-01T00:00:00Z';candidate.server.accessTokens[1].revoked=true;fs.writeFileSync(path.join(home,'config.json'),JSON.stringify(candidate));C.reload();assert.equal(A.identity(req(token)),null);assert.equal(A.identity(req(other)),null);
  fs.writeFileSync(path.join(home,'config.json'),JSON.stringify(config));C.reload();
 });
+test('denied tools identify the requested operation without exposing credentials or other grants',async()=>{
+ const user=A.identity(req(token));
+ await A.run({...user,tools:['tool_execute','catalog_*']},async()=>{
+  A.checkTool('catalog_search');
+  await assert.rejects(require('../lib/tools').call('tool_execute',{name:'pg_query',arguments:{sql:'select 42'}}),e=>{
+   assert.equal(e.code,'DT_ACCESS_DENIED');
+   assert.match(e.message,/Tool "pg_query" is not available to this principal/);
+   assert.doesNotMatch(e.message,/select 42|team-user-token|catalog_|alice/);
+   return true;
+  });
+  assert.throws(()=>A.checkTool('private\ninput'),e=>e.statusCode===403&&!e.message.includes('private'));
+ });
+});
 test('origin, cookie mutation and forwarded-header policy is explicit',()=>{
  assert.throws(()=>S.enforce(req(token,{origin:'https://attacker.example'})),/origin/);
  assert.throws(()=>S.enforce(req(null,{cookie:'dt_key='+token})),/Origin/);

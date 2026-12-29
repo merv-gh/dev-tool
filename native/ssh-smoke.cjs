@@ -55,6 +55,7 @@ async function privateFixture(config){
     a.equal(body,'private-ok');
    })`}]});
   assert.equal(data.outcome,'passed',JSON.stringify(data));
+  assert.deepEqual(data.execution.host.admission.requested,{slots:1,memoryMib:3120,cpuMillis:2125});
   assert.equal(requests,1);
   const usage=async job=>{
    for(let i=0;i<30;i++){
@@ -190,6 +191,8 @@ async function main(){
   return fs.existsSync(packaged)?packaged:path.join(__dirname,'target',process.env.DT_BUILD_PROFILE||'debug',name);
  };
  const env={...process.env,DT_HOME:home,DT_WORKER_HOME:path.join(home,'worker'),DT_SSH_CONFIG:cfg,DT_PORT:'14888',DT_LOG:'quiet',DT_NO_DOCTOR:'1'};
+ // Two slots, but only enough CPU budget for one build and its services.
+ env.DT_WORKER_CPU_MILLIS='3000';
  delete env.DT_WORKER_TOKEN;
  delete env.DT_UI_TOKEN;
  execFileSync(exe('dt'),['init','synthetic'],{env,stdio:'pipe'});
@@ -236,12 +239,28 @@ async function main(){
  if(process.env.DT_TEST_NATIVE_DOCKER==='1'){
   const {probe}=await tool('test_targets',{probe:'lab-pg',profile:'node'});
   assert.equal(probe.ready,true,JSON.stringify(probe));
+  assert.deepEqual(probe.admission.requested,{slots:1,memoryMib:3584,cpuMillis:2500});
+  assert.equal(probe.admission.total.slots,2);
+  assert(probe.admission.total.cpuMillis<=3000);
   const {id:workspace}=await tool('workspace_create',{name:'dockercheck'});
   const data=await tool('test_run',{workspace,target:'lab-pg',files:[{path:'app.test.cjs',expected_revision:null,content:`
    const t=require('node:test'),a=require('node:assert/strict');
    t('pg',async()=>{a.equal(process.env.DT_WORKER_TOKEN,undefined);a.equal(require('node:fs').existsSync('/var/run/docker.sock'),false);
     const s=require('node:net').connect(5432,'postgres');await require('node:events').once(s,'connect');s.end()})`}]});
   assert.equal(data.outcome,'passed',JSON.stringify(data));
+  assert.deepEqual(data.execution.host.admission.requested,probe.admission.requested);
+  const wave=await Promise.all(['one','two'].map(async name=>{
+   const {id}=await tool('workspace_create',{name});
+   return tool('test_run',{workspace:id,target:'lab-offline',files:[{path:'wait.test.cjs',expected_revision:null,
+     content:"require('node:test')('held',()=>new Promise(r=>setTimeout(r,3000)))"}]});
+  }));
+  assert(wave.every(row=>row.outcome==='passed'),JSON.stringify(wave));
+  const waits=wave.map(row=>row.execution.host.admission.queueMs);
+  assert(Math.max(...waits)>1000,JSON.stringify(waits));
+  const idle=(await tool('test_targets',{probe:'lab-offline',profile:'node'})).probe.admission;
+  assert.equal(idle.queued,0);
+  assert.deepEqual(idle.free,idle.total);
+  console.log('Two Docker builds shared the CPU budget. Worker queue times in ms',waits);
   if(process.env.DT_JUNIT_JAR && process.env.DT_HAMCREST_JAR){
    const {id}=await tool('workspace_create',{name:'gradlecheck'});
    const stories=path.join(home,'work','_stories');

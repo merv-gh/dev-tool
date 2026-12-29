@@ -1,4 +1,9 @@
-use crate::{Build, Tool, artifacts, worker::Task};
+use crate::{
+    Build, Tool,
+    admission::{BUILD, POSTGRES},
+    artifacts,
+    worker::Task,
+};
 use anyhow::{Result, bail, ensure};
 use std::{env, fs, path::Path, process::Stdio, time::Duration};
 use tokio::{
@@ -156,6 +161,7 @@ async fn dependencies(
     docker(&["network", "create", "--internal", "--label", label, net]).await?;
     if b.postgres {
         task.update(|s| s.message = "starting disposable PostgreSQL".into());
+        let [memory, cpu] = POSTGRES.docker_limits();
         let pg = docker(&[
             "run",
             "-d",
@@ -166,7 +172,8 @@ async fn dependencies(
             "postgres",
             "--label",
             label,
-            "--memory=512m",
+            &memory,
+            &cpu,
             "--tmpfs",
             "/var/lib/postgresql/data",
             "-e",
@@ -210,6 +217,8 @@ async fn dependencies(
             bail!("requires a Linux worker")
         }
         #[cfg(unix)]
+        let [memory, cpu] = crate::admission::RELAY.docker_limits();
+        #[cfg(unix)]
         docker(&[
             "run",
             "-d",
@@ -225,7 +234,8 @@ async fn dependencies(
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges",
             "--read-only",
-            "--memory=48m",
+            &memory,
+            &cpu,
             "--pids-limit=32",
             "--sysctl",
             "net.ipv4.ip_unprivileged_port_start=0",
@@ -449,6 +459,7 @@ async fn execute(
         if private {
             dependencies(b, root, &net, &label, task, stop).await?
         }
+        let [memory, cpu] = BUILD.docker_limits();
         let mut c = Command::new("docker");
         c.args([
             "run",
@@ -457,8 +468,8 @@ async fn execute(
             &label,
             "--network",
             &net,
-            "--memory=3g",
-            "--cpus=2",
+            &memory,
+            &cpu,
             "--pids-limit=512",
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges",

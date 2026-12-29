@@ -1,4 +1,5 @@
 //! Shared, versioned protocol. A request can select a test profile, never a command.
+pub mod admission;
 pub mod artifacts;
 pub mod broker;
 mod catalog;
@@ -124,6 +125,8 @@ pub struct Grant {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Build {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane: Option<admission::Lane>,
     pub generation: u64,
     pub run: String,
     pub scope: String,
@@ -152,6 +155,8 @@ pub struct Transition {
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Status {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission: Option<admission::Admission>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<Transition>,
     #[serde(default)]

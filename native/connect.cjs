@@ -91,10 +91,41 @@ function connect(destination, source, address, fetchPair = credentials) {
   } catch(e) { fs.rmSync(tmp,{recursive:true,force:true}); throw e; }
   return names.length;
 }
+// Apply only to the generated WebUI identity. Absence of "tools" means
+// follow the active registry, still subject to the normal user policy.
+function toolPolicy(home,mode) {
+  if (!['enabled','starter'].includes(mode)) throw Error('Expected enabled or starter.');
+  const file=path.join(home,'config.json');
+  if (!fs.lstatSync(file).isFile()) throw Error('Expected a regular paired config.json.');
+  const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
+  const ui=cfg.server?.accessTokens?.filter(t=>t.id==='lab-ui')||[];
+  const [token]=ui;
+  if (!cfg.execution?.workers?.lab || ui.length!==1 || token.role!=='user' ||
+      token.token!=='${DT_UI_TOKEN}' || token.revoked || token.modelOnly || token.principal && token.principal!=='lab-ui')
+    throw Error('Expected the generated lab-ui user in a paired home.');
+  const starter=require('./config.example.json').server.accessTokens[0].tools;
+  if (Object.hasOwn(token,'tools') && JSON.stringify(token.tools)!==JSON.stringify(starter))
+    throw Error('The lab-ui tools list was customized. Review server.accessTokens in the paired config.json before changing it.');
+  if ((mode==='enabled')===!Object.hasOwn(token,'tools'))return;
+  if (mode==='enabled') delete token.tools;
+  else token.tools=starter;
+  const tmp=file+'.'+require('node:crypto').randomUUID()+'.tmp';
+  try {
+    fs.writeFileSync(tmp,JSON.stringify(cfg,null,2)+'\n',{mode:0o600,flag:'wx'});
+    fs.renameSync(tmp,file);
+  } finally { fs.rmSync(tmp,{force:true}); }
+}
 if (require.main===module) {
   try {
+    if(process.argv[2]==='--webui-tools'){
+      toolPolicy(process.argv[3],process.argv[4]);
+      console.error(process.argv[4]==='enabled'
+        ? 'All users of this WebUI connection can use enabled non-admin tools, including write operations. Environment restrictions still apply.'
+        : 'Restored the starter tools for this WebUI connection.');
+      return;
+    }
     const count=connect(...process.argv.slice(2,5));
     console.error('Created a separate paired home for '+count+' environment(s). WebUI access is limited to the first environment. VPN routes are off.');
   } catch(e) { console.error(e instanceof SyntaxError?'Invalid source configuration':e.message); process.exitCode=1; }
 }
-module.exports={connect};
+module.exports={connect,toolPolicy};

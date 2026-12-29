@@ -146,6 +146,12 @@ async function main(){
  assert.equal(green.outcome,'passed',JSON.stringify(green));
  assert.equal(green.counts.passed,1);
  const run=green.execution.host.run;
+ const admission=green.execution.host.admission;
+ assert.deepEqual(admission.requested,{slots:1,memoryMib:3072,cpuMillis:2000});
+ assert(Number.isSafeInteger(admission.queueMs) && admission.queueMs>=0);
+ const {probe}=await call('test_targets',{probe:'lab',profile:'node'});
+ assert.equal(probe.admission.fits,true);
+ assert.deepEqual(probe.admission.requested,admission.requested);
  const retained={id:green.view,path:'/cases',aggregate:'count',where:{status:'passed'}};
  const evidence=await call('result_read',retained);
  assert.equal(evidence.value,1);
@@ -157,6 +163,7 @@ async function main(){
  const original=await call('job_get',job);
  assert.equal(original.state,'done');
  assert.equal(original.remote.run,run);
+ assert.deepEqual(original.remote.admission,admission);
  assert.equal(original.result.execution.host.run,run);
  assert(!original.result.recovered);
  const execution={id:original.executionId};
@@ -222,6 +229,8 @@ async function main(){
   }
   await start();
   const recovered=await call('job_get',job);
+  assert.deepEqual(recovered.remote.admission,admission);
+  assert.deepEqual(recovered.result.execution.host.admission,admission);
   const resumedExecution=await call('execution_get',execution);
   assert.deepEqual(resumedExecution,first);
   assert.equal((await call('execution_cancel',execution)).state,'done');

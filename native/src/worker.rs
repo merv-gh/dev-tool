@@ -1,5 +1,9 @@
 use crate::{
-    Api, Build, Status, Tool, artifacts, auth, digest, id, journal::Journal, now, runtime, token,
+    Api, Build, Status, Tool,
+    admission::{Admission, Resources, Scheduler, Ticket},
+    artifacts, auth, digest, id,
+    journal::Journal,
+    now, runtime, token,
 };
 use anyhow::{Result, bail, ensure};
 use axum::{
@@ -18,7 +22,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tokio::{net::TcpListener, sync::Semaphore};
+use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
@@ -26,10 +30,14 @@ struct Worker {
     home: PathBuf,
     journal: Journal,
     key: String,
-    slots: Arc<Semaphore>,
+    capacity: Scheduler,
     host: bool,
     active: Arc<Mutex<HashMap<String, Task>>>,
-    pending: Arc<Mutex<HashMap<String, String>>>,
+    pending: Arc<Mutex<HashMap<String, Pending>>>,
+}
+struct Pending {
+    scope: String,
+    _reservation: Ticket,
 }
 #[derive(Clone)]
 pub(crate) struct Task {
@@ -59,7 +67,13 @@ impl Worker {
         self.journal.finish(run, &s)?;
         let mut pending = self.pending.lock().unwrap();
         if s.cleanup_pending {
-            pending.insert(run.to_owned(), s.scope);
+            pending.entry(run.to_owned()).or_insert_with(|| Pending {
+                scope: s.scope,
+                _reservation: self.capacity.recover(
+                    s.admission
+                        .map_or_else(|| Resources::build(true, 8), |a| a.requested),
+                ),
+            });
         } else {
             pending.remove(run);
         }
@@ -100,13 +114,14 @@ impl Worker {
             "Docker worker needs Linux"
         );
         validate(&b, self.host)?;
-        let manifest = digest(serde_json::to_vec(&b)?);
+        let encoded = serde_json::to_vec(&b)?;
+        let manifest = digest(&encoded);
         let mut map = self.active.lock().unwrap();
         if let Some(s) = self.journal.get(&b.run)? {
             ensure!(s.manifest == manifest, "conflicting dispatch");
             return Ok(map.get(&b.run).map(Task::status).unwrap_or(s));
         }
-        ensure!(map.len() < 32, "worker queue full");
+
         ensure!(
             !map.values()
                 .any(|task| task.status.lock().unwrap().scope == b.scope),
@@ -118,10 +133,18 @@ impl Worker {
                 .lock()
                 .unwrap()
                 .values()
-                .any(|scope| scope.is_empty() || *scope == b.scope),
+                .any(|p| p.scope.is_empty() || p.scope == b.scope),
             "workspace has pending cleanup"
         );
+        let requested = Resources::build(b.postgres, b.routes.len());
+        let ticket =
+            self.capacity
+                .submit(b.lane.clone().unwrap_or_default(), requested, encoded.len())?;
         let s = Status {
+            admission: Some(Admission {
+                requested,
+                queue_ms: None,
+            }),
             scope: b.scope.clone(),
             state: "queued".into(),
             manifest,
@@ -135,11 +158,11 @@ impl Worker {
         map.insert(b.run.clone(), task.clone());
         let worker = self.clone();
         tokio::spawn(async move {
-            worker.run(b, task).await;
+            worker.run(b, task, ticket).await;
         });
         Ok(s)
     }
-    async fn run(self, b: Build, task: Task) {
+    async fn run(self, b: Build, task: Task, mut ticket: Ticket) {
         let start = Instant::now();
         let run = &b.run;
         let left = Duration::from_secs(b.expires.saturating_sub(now()));
@@ -148,11 +171,15 @@ impl Worker {
             tokio::time::sleep(left).await;
             stop.cancel()
         });
-        let permit = tokio::select! {
-         _=task.stop.cancelled()=>None,
-         p=self.slots.acquire()=>p.ok(),
+        let admitted = tokio::select! {
+         biased;
+         _=task.stop.cancelled()=>false,
+         p=ticket.wait()=>p.is_ok(),
         };
-        let result = if permit.is_some() {
+        task.update(|s| {
+            s.admission.as_mut().unwrap().queue_ms = Some(start.elapsed().as_millis() as u64)
+        });
+        let result = if admitted {
             let cas = self.cas(&b.scope);
             let work = self.home.join("work").join(run);
             let state = self.home.clone();
@@ -235,12 +262,21 @@ impl Worker {
         let mut active = self.active.lock().unwrap();
         active.remove(run);
         if task.status.lock().unwrap().cleanup_pending {
-            self.pending.lock().unwrap().insert(run.clone(), b.scope);
+            self.pending.lock().unwrap().insert(
+                run.clone(),
+                Pending {
+                    scope: b.scope,
+                    _reservation: ticket,
+                },
+            );
         }
     }
 }
 
 fn validate(b: &Build, host: bool) -> Result<()> {
+    if let Some(lane) = &b.lane {
+        lane.validate()?;
+    }
     ensure!(
         b.revision
             .as_ref()
@@ -438,6 +474,13 @@ async fn cancel(
         .map_err(anyhow::Error::from)??,
     ))
 }
+async fn info(State(w): State<Worker>) -> Json<serde_json::Value> {
+    let admission = w.capacity.snapshot();
+    Json(serde_json::json!({
+        "protocol":"dt.worker/v1","generationFence":true,"reportParts":true,"gradleBuildCache":true,
+        "host":w.host,"slots":admission.total.slots,"admission":admission
+    }))
+}
 async fn probe(
     State(w): State<Worker>,
     Json(req): Json<crate::Requirements>,
@@ -447,9 +490,10 @@ async fn probe(
     } else {
         runtime::missing_images(&req).await
     };
+    let admission = w.capacity.snapshot();
     Ok(Json(
         serde_json::json!({"protocol":"dt.worker/v1","generationFence":true,"reportParts":true,"gradleBuildCache":true,"host":w.host,
-        "ready":missing.is_empty(),"slots":w.slots.available_permits(),"missing":missing}),
+        "ready":missing.is_empty(),"slots":admission.free.slots,"missing":missing,"admission":admission}),
     ))
 }
 async fn check(State(w): State<Worker>, req: Request, next: Next) -> Result<Response, StatusCode> {
@@ -491,7 +535,7 @@ pub async fn serve(host: bool) -> Result<()> {
     let worker = Worker {
         journal: Journal::open(&home)?,
         key,
-        slots: Arc::new(Semaphore::new(n)),
+        capacity: Scheduler::new(Resources::worker(n, host)?),
         active: Default::default(),
         pending: Default::default(),
         home: home.clone(),
@@ -506,12 +550,7 @@ pub async fn serve(host: bool) -> Result<()> {
     }
     tokio::spawn(worker.clone().sweep());
     let app = Router::new()
-        .route(
-            "/v1/info",
-            get(move || async move {
-                Json(serde_json::json!({"protocol":"dt.worker/v1","generationFence":true,"reportParts":true,"gradleBuildCache":true,"host":host,"slots":n}))
-            }),
-        )
+        .route("/v1/info", get(info))
         .route("/v1/probe", post(probe))
         .route("/v1/missing/{scope}", post(missing))
         .route("/v1/blob/{scope}/{sha}", put(upload))
@@ -536,6 +575,7 @@ mod tests {
     use super::*;
     fn build() -> Build {
         Build {
+            lane: None,
             generation: 1,
             run: crate::nonce(),
             scope: crate::nonce(),
@@ -566,12 +606,13 @@ mod tests {
         let w = Worker {
             journal: Journal::open(home.path()).unwrap(),
             home: home.path().to_owned(),
-            slots: Arc::new(Semaphore::new(0)),
+            capacity: Scheduler::new(Resources::slots(1)),
             key: crate::nonce(),
             host: true,
             active: Default::default(),
             pending: Default::default(),
         };
+        let hold = w.capacity.recover(Resources::build(false, 0));
         let request = build();
         let run = request.run.clone();
         let accepted = w.start(request.clone()).unwrap();
@@ -592,6 +633,7 @@ mod tests {
         })
         .await
         .unwrap();
+        drop(hold);
         assert_eq!(w.get(&run).unwrap().state, "cancelled");
         assert_eq!(w.start(request).unwrap().state, "cancelled");
         assert!(!w.home.join("work").exists());
@@ -601,10 +643,13 @@ mod tests {
         let interrupted = w.get(&run).unwrap();
         let dir = w.home.join("work").join(&run);
         fs::create_dir_all(&dir).unwrap();
-        w.pending
-            .lock()
-            .unwrap()
-            .insert(run.clone(), interrupted.scope.clone());
+        w.pending.lock().unwrap().insert(
+            run.clone(),
+            Pending {
+                scope: interrupted.scope.clone(),
+                _reservation: w.capacity.recover(Resources::build(false, 0)),
+            },
+        );
         assert!(w.start(other).is_err());
         w.reconcile(&run, interrupted).await.unwrap();
         assert!(!dir.exists());

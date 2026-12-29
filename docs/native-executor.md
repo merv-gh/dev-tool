@@ -108,6 +108,39 @@ Use separate homes, free ports and separate caches when retaining an older
 Compose installation. The existing laptop should not run another tunnel to
 the same worker while this one is active.
 
+## WebUI tools and private network access
+
+The paired home has a separate `server.accessTokens` entry for `lab-ui`.
+The starter list grants 12 tools, even with `tools.enable: ["all"]`.
+The executor checks this list for discovery, direct calls and nested calls.
+If you see “not available to this principal”, check this token in the
+**paired** copy of `config.json`. For “unknown or disabled”, also check the
+exact tool name, `tools.disable`, `DT_TOOLS` and any required plugin installation.
+
+On a trusted WebUI installation, you can opt in to every enabled tool
+available to a regular user. **Every user of that WebUI connection shares
+the grant**, including enabled write operations and future tools. Stop
+the old executor and run once from the Windows checkout.
+
+```powershell
+.\executor.ps1 connect -Builder pc -UseEnabledTools
+```
+
+The switch removes the starter token's `tools` field. It keeps the user
+role, environment list, worker policy and model connection. It refuses to
+overwrite a custom list. Use `-UseStarterTools` to restore the starter list.
+Both choices persist. On macOS, use `node native/connect.cjs --webui-tools
+"$DT_HOME" enabled` or `starter` before restarting. Refresh WebUI and start
+a fresh chat to reload discovery. To grant just a few more tools, edit
+the token's `tools` array directly instead.
+
+| Caller | Where private access happens |
+| --- | --- |
+| WebUI MCP calls to built-in connectors, including PostgreSQL, Consul and Bitbucket | The executor on the laptop uses its own DNS, credentials and VPN. Check that the selected environment is allowed. |
+| WebUI's paired OpenAI connection | The laptop contacts `LLM_BASE_URL` using its normal OS routing. |
+| Gradle, Maven or Node running in a worker build | Offline by default. A reviewed target can grant specific private HTTPS services through the laptop. See [private service setup](#enable-one-private-service). |
+| Other PC containers, image pulls and browser processes | No automatic VPN forwarding. A service running on the PC needs its own approved connection or a laptop-side adapter. |
+
 ## OpenAI-compatible provider on the laptop VPN
 
 The PC's `host.docker.internal` reaches the PC. To use a model service that
@@ -448,9 +481,27 @@ with its length as a four-byte big-endian integer. It excludes status events.
   `.env*`, `gradle.properties`, Git metadata and build outputs are excluded.
   Review the remaining source for embedded secrets before pairing.
 * Build admission uses `tools.buildConcurrency`, `execution.workers.lab.maxBuilds`
-  and `DT_WORKER_BUILDS`. Start at two. Each build container is limited to
-  3 GiB and two CPUs plus its dependencies. Use separate workspaces for
+  and `DT_WORKER_BUILDS`. Start at two. Use separate workspaces for
   parallel runs. A checkout has one writer. No project gets the Docker socket.
+  The coordinator and worker take turns across principals and then stories.
+  Each queue allows 32 outstanding requests with a 64 MiB combined size
+  limit on scheduling inputs. After eight later requests pass a waiting
+  build, new admissions wait for it to fit. Cancellation and inspection
+  do not need a build slot.
+* A Linux worker reserves a whole build together with its dependencies.
+  Docker limits match the reservations. A build uses 3072 MiB and 2000
+  milli-CPUs, PostgreSQL adds 512 MiB and 500 milli-CPUs, and each relay
+  adds 48 MiB and 125 milli-CPUs. Pending cleanup keeps the reservation
+  across restarts. Lower the combined ceilings with `DT_WORKER_MEMORY_MIB`
+  and `DT_WORKER_CPU_MILLIS` in the PC's `.env.worker` to leave space for
+  WebUI, Ollama or other services. By default the worker counts available
+  CPUs and physical memory less 10% (between 256 and 1024 MiB reserved).
+  These limits do not track real-time use by other PC applications.
+* With matching builds, `test_targets` reports `probe.admission` with
+  requested, free and total capacity. A temporarily busy worker queues work.
+  A build above the total ceiling fails before source transfer. Check
+  `remote.admission.queueMs` in `job_get` for the worker queue delay.
+  Older workers still use slot limits and omit the reservation details.
 * Gradle and Maven run offline by default. Seed a reviewed read-only Gradle
   dependency directory containing `modules-2` via `DT_GRADLE_SEED`. Wrappers
   also need a cached distribution. Set `useImageTool: true` on a target to

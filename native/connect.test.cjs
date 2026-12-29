@@ -83,3 +83,40 @@ test('model pairing preserves provider secrets and restrictions across repeated 
   assert.equal(fs.readFileSync(path.join(dest,cfg.envs.dev.envFile),'utf8').trim(),local.trim());
   assert.equal(fs.readFileSync(path.join(home,'envs/dev.env'),'utf8'),local);
 });
+test('WebUI opt-in follows the registry without elevating role or changing environment and model grants',t=>{
+  const {home,dest,put}=fixture(t);
+  put('config.json',JSON.stringify({envs:{dev:{},qa:{}},tools:{enable:['all'],disable:['workspace_open']}}));
+  connect(dest,home,'person@pc',pair);
+  require('./model-setup.cjs').setup(dest,null,()=> 'c'.repeat(64));
+  const file=path.join(dest,'config.json');
+  const read=()=>JSON.parse(fs.readFileSync(file));
+  const starter=read();
+  const apply=mode=>execFileSync(process.execPath,['native/connect.cjs','--webui-tools',dest,mode],{stdio:'pipe'});
+  const inspect=()=>JSON.parse(execFileSync(process.execPath,['-e',`
+    const A=require('./lib/access'),C=require('./lib/config');
+    const auth=A.identity({headers:{authorization:'Bearer '+'b'.repeat(64)},socket:{}});
+    A.run(auth,async()=>{
+      const tools=require('./lib/tools');
+      const names=(await tools.schemas()).map(t=>t.name);
+      const describe=await tools.call('tool_describe',{name:'pg_query'}).then(t=>t.name,e=>e.code);
+      process.stdout.write(JSON.stringify({envs:C.envNames(),role:A.current().role,describe,
+        visible:['find','pg_query','workspace_open','catalog_sync'].filter(n=>names.includes(n))}));
+    });
+  `],{env:{...process.env,DT_HOME:dest,DT_NO_DOCTOR:'1',DT_LOG:'quiet',DT_TOOLS:'all,-workspace_open'},encoding:'utf8'}));
+  const restricted={envs:['dev'],role:'user',describe:'DT_ACCESS_DENIED',visible:['find']};
+  assert.deepEqual(inspect(),restricted);
+  apply('enabled');
+  apply('enabled');
+  const expected=structuredClone(starter);
+  delete expected.server.accessTokens[0].tools;
+  assert.deepEqual(read(),expected);
+  assert.deepEqual(inspect(),{...restricted,describe:'pg_query',visible:['find','pg_query']});
+  apply('starter');
+  assert.deepEqual(read(),starter);
+  assert.deepEqual(inspect(),restricted);
+  const custom=read();
+  custom.server.accessTokens[0].tools=['find'];
+  fs.writeFileSync(file,JSON.stringify(custom));
+  assert.throws(()=>require('./connect.cjs').toolPolicy(dest,'enabled'),/customized/);
+  assert.deepEqual(read(),custom);
+});

@@ -134,3 +134,20 @@ verified against the source tree and release binaries.
   PostgreSQL and cancellation after coordinator recovery.
 * These tests used no private model service or corporate network. Model
   discovery on the actual VPN and Windows adapter behavior remain unverified.
+
+## Worker resource admission and paired tool grants
+
+The follow-up based on `895ef9b` passed 44 Rust tests. A Linux VM with
+three CPUs and two worker slots ran two 2000 milli-CPU Docker builds.
+One waited 4400 ms in the worker queue, the other started immediately.
+Afterward the probe showed all slots, memory and CPU available again.
+The run also verified the PostgreSQL and HTTPS relay reservations, SSH
+recovery and interface loss. The local MCP test recovered queue information
+after restarting the coordinator. These checks cover configured limits and
+do not establish measured memory savings.
+
+A disposable paired home verified that following the enabled registry
+lets the WebUI token discover and describe `pg_query`. A disabled tool,
+an administrator action and a second environment stayed unavailable. The
+test restored the original starter list and rejected changes to a custom
+list. PowerShell on macOS exercised the flags with a fixture executable.

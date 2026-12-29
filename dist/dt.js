@@ -572,9 +572,11 @@ var require_access = __commonJS({
       if (!allowsEnv(name)) throw deny("Environment is not available to this principal");
     }
     function checkTool(name) {
-      if (current().multiUser && ADMIN_TOOLS.has(name)) requireAdmin();
-      const allowed = current().tools;
-      if (allowed && !allowed.some((x) => x.endsWith("*") ? name.startsWith(x.slice(0, -1)) : name === x)) throw deny("Tool is not available to this principal");
+      const { multiUser, tools: allowed } = current();
+      if (multiUser && ADMIN_TOOLS.has(name)) requireAdmin();
+      if (!allowed || typeof name === "string" && allowed.some((x) => x.endsWith("*") ? name.startsWith(x.slice(0, -1)) : name === x)) return;
+      const tool = typeof name === "string" && /^[a-z][a-z0-9_]{0,127}$/.test(name) ? ' "' + name + '"' : "";
+      throw deny("Tool" + tool + " is not available to this principal. The access token does not allow this operation. Check the tools list for this token in server.accessTokens.");
     }
     module2.exports = { current, owner, run, visible, assertOwner, requireAdmin, scopedDirectory, normalize, identity, sameSecret, deny, LEGACY, checkTool, checkEnv, allowsEnv };
   }
@@ -18333,7 +18335,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "38c457c68ccd90ec87f987d379d48f8618dd8896da0d46617f5db3c5e506e59f",
+      sourceDigest: "0375c2a9699a7d4d5f2ec356f1f86c72a33dd189d9c737532289b95e9c5d13ca",
       machines: [
         {
           id: "IO.atomic-file",
@@ -62351,6 +62353,10 @@ var require_native_runner = __commonJS({
       const { scopeKey, webui } = A.current();
       return crypto.createHash("sha256").update(JSON.stringify([scopeKey, webui?.user || null])).digest("hex");
     }
+    function schedulingLane() {
+      const { principalId, webui } = A.current();
+      return { principal: crypto.createHash("sha256").update(JSON.stringify([principalId, webui?.user || null])).digest("hex"), story: jobOwner() };
+    }
     var jobId = /^[a-zA-Z0-9]{8,64}$/;
     var sameUser = (item) => (item.owner?.webui?.user || null) === (A.current().webui?.user || null);
     function authorize(binding, { workspace, local } = {}, cache) {
@@ -62479,9 +62485,11 @@ var require_native_runner = __commonJS({
       return { executions: newest(executions, limit), jobs: newest(jobs, jobLimit) };
     }
     function reportInfo(status) {
-      if (!status.artifact || status.cleanup_pending) return {};
+      const admission = status.admission ? { admission: status.admission } : {};
+      if (!status.artifact || status.cleanup_pending) return admission;
       const { sha256, bytes, parts } = status.artifact;
       return {
+        ...admission,
         reportBundle: { sha256, bytes, parts: parts.length, source: status.cached ? "coordinator" : "worker" },
         ...Number.isInteger(status.gradle_compile_hits) && { gradleCompileHits: status.gradle_compile_hits }
       };
@@ -62508,6 +62516,7 @@ var require_native_runner = __commonJS({
           selectors,
           timeout_ms: timeoutMs,
           bindings: target.env,
+          ...process.env.DT_NATIVE_ADMISSION === "1" && { lane: schedulingLane() },
           ...nativeJob && { job: { context: executionContext(nativeJob), owner: jobOwner(), job: nativeJob, workspace: id, targetRevision: target.metadata.manifestSha256, profile: tool } }
         }, Math.max(6e4, Math.min(timeoutMs, 36e5)));
         log("Uploaded " + receipt.uploaded + " of " + receipt.files + " source blobs");
@@ -94346,7 +94355,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "38c457c68ccd90ec87f987d379d48f8618dd8896da0d46617f5db3c5e506e59f";
+      if (true) return "0375c2a9699a7d4d5f2ec356f1f86c72a33dd189d9c737532289b95e9c5d13ca";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -103209,7 +103218,9 @@ var require_tools_discovery = __commonJS({
         }
       },
       { name: "tool_describe", group: "catalog", description: "Read an enabled tool\u2019s input schema and execution guidance. Grants stay unchanged.", input: { name: str("Exact tool name") }, required: ["name"], run: async (a) => {
-        const tool = (await registry()).find((t) => t.name === require_tool_output().canonicalName(a.name));
+        const name = require_tool_output().canonicalName(a.name);
+        require_access().checkTool(name);
+        const tool = (await registry()).find((t) => t.name === name);
         if (!tool) throw new Error(`Unknown or disabled tool ${a.name}`);
         return { ...tool, next: invocation(tool) };
       } },

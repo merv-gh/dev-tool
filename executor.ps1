@@ -1,12 +1,14 @@
 param([ValidateSet("up","connect","init","token","smoke","bench","build")][string]$Mode = "up", [string]$SshAlias,
       [string]$SourceHome, [string]$Pc, [string]$PairedHome = "$env:LOCALAPPDATA\dev-tool\paired",
       [ValidateSet("auto","cargo","docker","pc")][string]$Builder = "auto",
-      [switch]$UseLaptopModels, [string]$ModelEnv)
+      [switch]$UseLaptopModels, [string]$ModelEnv,
+      [switch]$UseEnabledTools, [switch]$UseStarterTools)
 $ErrorActionPreference = 'Stop'
 $PairedHome = [System.IO.Path]::GetFullPath($PairedHome)
-if (($UseLaptopModels -or $ModelEnv) -and $Mode -ne "connect") {
-    throw "Use connect -UseLaptopModels with an optional -ModelEnv."
+if (($UseLaptopModels -or $ModelEnv -or $UseEnabledTools -or $UseStarterTools) -and $Mode -ne "connect") {
+    throw "Use connect for WebUI model and tool options."
 }
+if ($UseEnabledTools -and $UseStarterTools) { throw "Choose one WebUI tool policy." }
 if ($Mode -eq "connect") {
     if ($SourceHome) { $SourceHome = (Resolve-Path -LiteralPath $SourceHome).Path }
     if ($SourceHome -and -not $Pc) { throw "Use -SourceHome and -Pc user@host together for first setup." }
@@ -46,6 +48,11 @@ try {
         if (-not (Test-Path -LiteralPath $sshConfig -PathType Leaf)) { throw "First use requires -SourceHome and -Pc user@host." }
         if ($UseLaptopModels -or $ModelEnv) {
             & node native/model-setup.cjs $PairedHome $ModelEnv
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+        if ($UseEnabledTools -or $UseStarterTools) {
+            $policy = if ($UseEnabledTools) { "enabled" } else { "starter" }
+            & node native/connect.cjs --webui-tools $PairedHome $policy
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
         $oldHome, $oldConfig = $env:DT_HOME, $env:DT_SSH_CONFIG
