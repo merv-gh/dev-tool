@@ -91,7 +91,8 @@ test('native user workspace hooks cannot prepare or compile on the laptop, inclu
   assert.equal(C.getTests().compileCheck,true);
   const checkout=t.mock.method(W,'checkId',()=>{throw Error('must stop before checkout or project preparation');});
   for(const id of ['lab-ui','another-user']) await as(id,async()=>{
-    assert.equal(C.getTests().compileCheck,false);
+    assert.equal(C.getTests().compileCheck,true);
+    assert.equal(require('../lib/test-targets').canCompile(),false);
     J.warm('sample');
     assert.equal(await J.check('sample',['src/main/java/Sample.java'],{fix:true}),null);
     assert.deepEqual(C.getTools().disable,['workspace_write']);

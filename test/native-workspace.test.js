@@ -112,6 +112,7 @@ test('the paired WebUI credential cannot become the laptop administrator or chan
     const T=require('../lib/test-targets');
     assert.equal(T.defaultTarget(),'lab-offline');
     assert.throws(()=>T.resolve('local'),/native worker/);
-    assert.equal(C.getTests().compileCheck,false);
+    assert.equal(C.getTests().compileCheck,true);
+    assert.equal(require('../lib/test-targets').canCompile(),false);
   });
 });
