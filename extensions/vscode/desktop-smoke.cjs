@@ -17,6 +17,8 @@ const profile=path.join(root,'profile')
 const config=path.join(root,'config.json')
 const env={...process.env}
 for(const key of Object.keys(env))if(/^(DT_|VSCODE_|ELECTRON_)/.test(key))delete env[key]
+const deploy=process.env.DT_DEPLOY_TEST_ALIAS
+if(deploy&&process.env.DT_SSH_CONFIG)env.DT_SSH_CONFIG=process.env.DT_SSH_CONFIG
 if(kilo){
   for(const key of Object.keys(env))if(/^(KILO|OPENCODE|XDG_|OPENAI_|ANTHROPIC_)/.test(key))delete env[key]
   Object.assign(env,{HOME:root,USERPROFILE:root,XDG_CONFIG_HOME:path.join(root,'.config'),KILO_DISABLE_SHARE:'1'})
@@ -172,6 +174,21 @@ async function verify(first,second){
     await row('progress.md').waitFor({timeout:30000})
     assert.match(JSON.stringify(await tool('files_list',{store:'test'})),/local-refunds.json/)
     console.log('Verified managed installation, config folder and .env')
+    if(deploy){
+      await command('Deploy Worker over SSH')
+      await picker.getByText('Trusted Linux x64 SSH destination',{exact:false}).first().waitFor()
+      await box.fill(deploy)
+      await box.press('Enter')
+      await picker.getByText('Worker name for runOn',{exact:false}).first().waitFor()
+      await box.fill('labpc')
+      await box.press('Enter')
+      await page.getByText(config,{exact:false}).first().waitFor()
+      await page.getByText('Deploy',{exact:true}).first().click()
+      await page.getByText('Worker labpc installed',{exact:false}).first().waitFor({timeout:60000})
+      assert.equal(JSON.parse(fs.readFileSync(config,'utf8')).execution.workers.labpc.ssh,deploy)
+      assert.match(JSON.stringify(await tool('files_list',{store:'test'})),/local-refunds.json/)
+      console.log('Verified SSH worker registration, managed restart and MCP')
+    }
     await command('Show Explorer','View')
   }
   if(kilo){

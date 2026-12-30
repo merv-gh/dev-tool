@@ -10,7 +10,7 @@ try{
   fs.copyFileSync(binary,path.join(stage,'dt-worker'));
   for(const name of ['compose.pc.yml','compose.images.yml','network.Dockerfile'])
     fs.copyFileSync(path.join(__dirname,name),path.join(stage,name));
-  execFileSync('tar',['-czf',archive,'-C',stage,'.'],{env:{...process.env,COPYFILE_DISABLE:'1'}});
+  execFileSync('tar',[...(process.platform==='darwin'?['--no-xattrs']:[]),'-czf',archive,'-C',stage,'.'],{env:{...process.env,COPYFILE_DISABLE:'1'}});
   const digest=crypto.createHash('sha256').update(fs.readFileSync(archive)).digest('hex');
   const template=fs.readFileSync(path.join(__dirname,'install_worker.sh'),'utf8');
   fs.writeFileSync(path.join(out,'install_worker.sh'),template.replace('@TAG@',version).replace('@DIGEST@',digest));

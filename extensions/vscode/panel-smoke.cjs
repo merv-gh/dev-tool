@@ -46,6 +46,7 @@ module.exports=async({page,command,row,frame,capture,tool,script,remote=false})=
   await command('Browse Storage & Indexes')
   await row('Index and storage status').click()
   await tab('Storage ·').waitFor()
+  await frame.getByText(/sources/).first().waitFor()
   await command('Refresh Index')
   await picker.getByText('index',{exact:true}).first().click()
   await modal('Refresh')

@@ -1,6 +1,6 @@
 {
   "protocol": "dt.release-inventory/v1",
-  "sourceDigest": "655f924eedaf7aaf82dc8b81aaee352c368b3e31bcbc5989b3ba78944bb3dfdd",
+  "sourceDigest": "2f198417fc7bfd11f9d178ef933d32becb982ae476235c67521292913499c3e7",
   "tools": [
     {
       "name": "find",
@@ -105,6 +105,7 @@
       "resultContract": false,
       "referenceTests": [
         "test/catalog-sync.test.js",
+        "test/ide-panels.test.js",
         "test/native-workspace.test.js",
         "test/server.test.js",
         "test/workbench.test.js"
@@ -275,7 +276,9 @@
       "origin": "built-in",
       "inputSchema": true,
       "resultContract": false,
-      "referenceTests": [],
+      "referenceTests": [
+        "test/ide-panels.test.js"
+      ],
       "integrationReferences": []
     },
     {
@@ -733,6 +736,7 @@
       "referenceTests": [
         "test/api-workflows.test.js",
         "test/collection-persistence.test.js",
+        "test/ide.test.js",
         "test/result-operations.test.js",
         "test/scripts.test.js"
       ],
@@ -749,6 +753,7 @@
         "test/automation.test.js",
         "test/collection-persistence.test.js",
         "test/collections.test.js",
+        "test/ide.test.js",
         "test/scripts.test.js",
         "test/tool-contracts.test.js",
         "test/tool-socket.test.js",
@@ -781,6 +786,7 @@
         "test/collection-persistence.test.js",
         "test/collections.test.js",
         "test/global-context.test.js",
+        "test/ide.test.js",
         "test/scripts.test.js",
         "test/task-harness.test.js",
         "test/workbench-explorer.test.js"
@@ -1443,6 +1449,7 @@
       "resultContract": false,
       "referenceTests": [
         "test/files-delete.test.js",
+        "test/ide-panels.test.js",
         "test/tool-contracts.test.js"
       ],
       "integrationReferences": []
@@ -1745,6 +1752,7 @@
       "inputSchema": true,
       "resultContract": false,
       "referenceTests": [
+        "test/ide.test.js",
         "test/workbench-explorer-ui.test.js"
       ],
       "integrationReferences": []
@@ -1758,6 +1766,8 @@
       "referenceTests": [
         "test/access.test.js",
         "test/context.test.js",
+        "test/ide-panels.test.js",
+        "test/ide.test.js",
         "test/server.test.js",
         "test/workbench.test.js"
       ],
@@ -1772,6 +1782,7 @@
       "referenceTests": [
         "test/access.test.js",
         "test/context.test.js",
+        "test/ide.test.js",
         "test/server.test.js",
         "test/views.test.js",
         "test/workbench-explorer-ui.test.js",
@@ -2655,6 +2666,8 @@
       "referenceTests": [
         "test/developer-workflow-ui.test.js",
         "test/developer-workflow.test.js",
+        "test/ide-panels.test.js",
+        "test/ide.test.js",
         "test/webui-handoff.test.js"
       ],
       "integrationReferences": []
@@ -3255,6 +3268,7 @@
       "referenceTests": [
         "test/entry-exits.live.test.js",
         "test/feature-coverage.live.test.js",
+        "test/ide-panels.test.js",
         "test/semantic-branches.live.test.js",
         "test/semantic-flow-map.live.test.js",
         "test/semantic-path-trace.live.test.js",
@@ -3356,6 +3370,7 @@
       "referenceTests": [
         "test/entry-exits.live.test.js",
         "test/feature-coverage.live.test.js",
+        "test/ide-panels.test.js",
         "test/semantic-navigation.test.js",
         "test/server.test.js",
         "test/tla-path.test.js"
@@ -3373,6 +3388,7 @@
       "resultContract": false,
       "referenceTests": [
         "test/code.test.js",
+        "test/ide-panels.test.js",
         "test/semantic-code-model-eval.test.js",
         "test/semantic-navigation.test.js",
         "test/server.test.js"

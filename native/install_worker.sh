@@ -8,7 +8,7 @@ install_worker() {
   case "$version" in v[0-9]*) ;; *) echo 'Use install_worker.sh from a release' >&2; exit 1;; esac
   case "$*" in '') webui=0;; --webui) webui=1;; *) echo 'Usage: sh install_worker.sh [--webui]' >&2; exit 2;; esac
   test "$(uname -s)-$(uname -m)" = Linux-x86_64 || { echo 'Requires Linux x86_64' >&2; exit 1; }
-  for tool in wget sha256sum curl systemctl openssl tar flock; do command -v "$tool" >/dev/null; done
+  for tool in sha256sum curl systemctl openssl tar flock; do command -v "$tool" >/dev/null || { echo "Missing worker prerequisite: $tool" >&2; exit 1; }; done
   systemctl --user show-environment >/dev/null
   root="$HOME/.local/share/dev-tool"
   unit="$HOME/.config/systemd/user"
@@ -21,7 +21,11 @@ install_worker() {
   trap 'rm -rf "$tmp"' EXIT
   release="worker-$sha"
   if [ ! -x "$release/dt-worker" ]; then
-    wget -qO "$tmp/package" "https://github.com/merv-gh/dev-tool/releases/download/$version/dt-worker-linux-x64.tar.gz"
+    if [ -n "${DT_WORKER_ARCHIVE:-}" ]; then
+      cp "$DT_WORKER_ARCHIVE" "$tmp/package"
+    else
+      wget -qO "$tmp/package" "https://github.com/merv-gh/dev-tool/releases/download/$version/dt-worker-linux-x64.tar.gz"
+    fi
     printf '%s  %s\n' "$sha" "$tmp/package" | sha256sum -c -
     mkdir "$tmp/release"
     tar -xzf "$tmp/package" -C "$tmp/release"
@@ -88,6 +92,7 @@ UNIT
     docker compose -p dt-personal --env-file .env.webui -f current/compose.pc.yml up -d
     echo 'Open WebUI on worker loopback port 3000'
   fi
-  echo "Worker $version ready. Add this SSH host to execution.workers on your laptop."
+  echo "Worker $version ready."
+  if [ -z "${DT_WORKER_ARCHIVE:-}" ]; then echo "Add this SSH host to execution.workers on your laptop."; fi
 }
 install_worker "$@"

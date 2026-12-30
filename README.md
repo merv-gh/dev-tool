@@ -2,6 +2,8 @@
 
 [Use your existing VS Code with local dt](docs/vscode.md) to switch checkouts, edit task files and run playbooks. The same extension also runs in [code-server](docs/code-server.md).
 
+[Download the VS Code extension](https://github.com/merv-gh/dev-tool/releases/latest/download/dev-tool-workspaces.vsix) and run **Dev-tool: Set Up Local dt…** with your config folder. For an optional Linux worker, use **Dev-tool: Deploy Worker over SSH…**. See the [desktop guide](docs/vscode.md).
+
 [Single-user runtime](docs/single-user-runtime.md) starts one local MCP tool with `dt --config /path/to/config.json`. Use native builds or attach trusted Linux workers and choose the network provider independently.
 
 [Native executor preview](docs/native-executor.md) runs builds on a Linux PC from a Windows or macOS laptop. Use your original `config.json` and `envs/`. After the first SSH connection, start with `.\executor.ps1` on Windows or `./executor connect` on macOS. [Run tests and check permissions](docs/native-executor.md#run-tests-from-open-webui). The current Compose deployment still uses `./run.sh up -d`.

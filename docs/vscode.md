@@ -4,7 +4,7 @@ Use your existing desktop VS Code and one running `dt` process. The extension an
 
 ## Start
 
-1. Install `dev-tool-workspaces.vsix` through **Extensions → … → Install from VSIX…**.
+1. Install [dev-tool-workspaces.vsix](https://github.com/merv-gh/dev-tool/releases/latest/download/dev-tool-workspaces.vsix) through **Extensions → … → Install from VSIX…**.
 2. Run **F1 → Dev-tool: Set Up Local dt…**. Enter the absolute path to your trusted config folder, use the folder button, or paste the path to `config.json`. Press Enter.
 3. Open the Dev-tool sidebar. **Switch Workspace…** opens a registered checkout.
 
@@ -28,6 +28,12 @@ On later launches the extension starts dt automatically, or reuses the process s
 ### Windows x64
 
 Install `dev-tool-workspaces-win32-x64.vsix` in desktop VS Code for a fully offline installation of dt. The small release VSIX also supports downloading the Windows executable on first use. Choose a folder such as `C:\Users\me\dev-tool`. Spaces are fine. You can paste the path without quotes. Install Git for Windows if you need to create or open Git checkouts. You do not need WSL, Docker, Node or a separate web UI to run dt.
+
+### Optional Linux worker
+
+Run **Dev-tool: Deploy Worker over SSH…**, enter a verified SSH alias or `user@host`, then choose a worker name and confirm. Use a Linux x64 host with a running systemd user session. The laptop needs OpenSSH with noninteractive access. The Windows OpenSSH client works too. Docker and Compose on the worker enable builds. Otherwise the worker provides a network proxy.
+
+This installs the bundled worker and updates the selected config after the health check. Save edits and let running tasks finish first. The extension restarts its local process when registration changes. For a manually started dt, restart it yourself. Choose the worker with `runOn` or `networkVia` as described in [worker setup](single-user-runtime.md#add-a-worker).
 
 ### Use Kilo Code for chat
 

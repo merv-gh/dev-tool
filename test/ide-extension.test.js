@@ -22,9 +22,9 @@ test('live extension ships all built-in palette commands and no preview data', t
   const commands=manifest.contributes.commands.map(c=>c.command);
   const views=fs.readdirSync(path.resolve(__dirname,'../web/views')).filter(n=>n.endsWith('.html')).map(n=>'devTool.view.'+n.slice(0,-5));
   assert.deepEqual(commands.filter(c=>c.startsWith('devTool.view.')).sort(),views.sort());
-  for(const name of ['switchWorkspace','selectContext','refresh','browseScripts','runPlaybook','setup','stop','connectKilo'])
+  for(const name of ['switchWorkspace','selectContext','refresh','browseScripts','runPlaybook','setup','stop','connectKilo','deployWorker'])
     assert.ok(commands.includes('devTool.'+name));
-  assert.deepEqual(manifest.contributes.menus.commandPalette,['setup','stop','connectKilo'].map(name=>({command:'devTool.'+name,when:'devTool.desktop'})));
+  assert.deepEqual(manifest.contributes.menus.commandPalette,['setup','stop','connectKilo','deployWorker'].map(name=>({command:'devTool.'+name,when:'devTool.desktop'})));
   assert.equal(new Set(commands).size,commands.length);
 });
 

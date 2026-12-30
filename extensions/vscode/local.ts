@@ -1,5 +1,6 @@
 import * as vscode from 'vscode'
-import {spawn,ChildProcess} from 'node:child_process'
+import {promisify} from 'node:util'
+import {spawn,ChildProcess,execFile} from 'node:child_process'
 import {homedir} from 'node:os'
 import {basename,dirname,isAbsolute,join} from 'node:path'
 import {realpath,stat} from 'node:fs/promises'
@@ -55,6 +56,18 @@ export function desktop(context:vscode.ExtensionContext,port:number):Action {
     await Promise.race([ended,delay(2500)])
   }
   context.subscriptions.push({dispose(){closed=true;void stop()}})
+  async function prepare(controller:AbortController):Promise<string>{
+    return w.withProgress({location:vscode.ProgressLocation.Notification,title:'Preparing local dt',cancellable:true},async(progress,token)=>{
+      token.onCancellationRequested(()=>controller.abort())
+      let last=0
+      return install({manifest:context.extension.packageJSON.devToolRuntime,
+        extension:context.extensionPath,storage:context.globalStorageUri.fsPath,signal:controller.signal,
+        progress:(n:number,total:number)=>{
+          const percent=Math.floor(100*n/total)
+          if(percent>last){progress.report({increment:percent-last,message:percent+'%'});last=percent}
+        }})
+    })
+  }
   async function start(home:string):Promise<Action>{
     home=await folder(home)
     const invoke=client(port,'',home)
@@ -69,16 +82,7 @@ export function desktop(context:vscode.ExtensionContext,port:number):Action {
     if(closed)throw Error('Extension closed')
     const controller=abort=new AbortController()
     try{
-      const exe=await w.withProgress({location:vscode.ProgressLocation.Notification,title:'Preparing local dt',cancellable:true},async(progress,token)=>{
-        token.onCancellationRequested(()=>controller.abort())
-        let last=0
-        return install({manifest:context.extension.packageJSON.devToolRuntime,
-          extension:context.extensionPath,storage:context.globalStorageUri.fsPath,signal:controller.signal,
-          progress:(n:number,total:number)=>{
-            const percent=Math.floor(100*n/total)
-            if(percent>last){progress.report({increment:percent-last,message:percent+'%'});last=percent}
-          }})
-      })
+      const exe=await prepare(controller)
       controller.signal.throwIfAborted()
       // Keep inherited storage overrides from splitting this home across installations.
       const env={...process.env,DT_PORT:String(port)}
@@ -123,6 +127,37 @@ export function desktop(context:vscode.ExtensionContext,port:number):Action {
     const buttons=vscode.extensions.getExtension('kilocode.kilo-code')?['Connect Kilo Code…']:[]
     void w.showInformationMessage('Local dt ready on port '+port+' · '+home,...buttons)
       .then(choice=>{if(choice)void vscode.commands.executeCommand('devTool.connectKilo')})
+  })
+  register('deployWorker',async()=>{
+    const home=await folder(await (await current)('configHome'))
+    const config=join(home,'config.json')
+    const host=await w.showInputBox({title:'Deploy Worker over SSH',prompt:'Trusted Linux x64 SSH destination',placeHolder:'user@host or SSH alias',
+      validateInput:value=>/^(?:[a-zA-Z0-9_][\w.-]*@)?[a-zA-Z0-9][\w.-]*$/.test(value)?undefined:'Enter user@host or an SSH alias.'})
+    if(!host)return
+    const name=await w.showInputBox({title:'Deploy Worker over SSH',prompt:'Worker name for runOn and networkVia',value:'pc',
+      validateInput:value=>/^[a-z][a-z0-9_-]{0,23}$/.test(value)&&!value.includes('--')&&!['local','direct','offline'].includes(value)?undefined:'Use a unique lowercase worker name, up to 24 characters.'})
+    if(!name)return
+    const proc=child
+    const answer=await w.showWarningMessage('Deploy '+name+' to '+host+'?',{modal:true,
+      detail:'Install or restart the Linux user service, pull build images if Docker is available and register this host in '+config+'. '+(proc?'Local dt will restart if the config changes.':'Restart your external dt after registration.')},'Deploy')
+    if(!answer)return
+    if(vscode.workspace.textDocuments.some(doc=>doc.uri.fsPath===config&&doc.isDirty))
+      throw Error('Save config.json before deploying a worker.')
+    const exe=proc?.spawnfile||await prepare(new AbortController())
+    const {stdout,stderr}=await w.withProgress({location:vscode.ProgressLocation.Notification,title:'Deploying '+name+' to '+host},
+      ()=>promisify(execFile)(exe,['deploy-worker',host,'--name',name,'--config',home],{windowsHide:true,encoding:'utf8',maxBuffer:16*1024*1024}))
+    const result=JSON.parse(stdout)
+    let message='Worker '+name+' installed on '+host+'.'
+    if(stderr.includes('Network proxy only'))message+=' Network proxy only until Docker is available.'
+    if(result.restartRequired){
+      if(proc&&proc===child){
+        await stop()
+        current=start(home)
+        await current
+        await vscode.commands.executeCommand('devTool.refresh')
+      }else message+=' Restart your local dt to connect.'
+    }
+    void w.showInformationMessage(message)
   })
   register('connectKilo',async()=>{
     await (await current)('environments')

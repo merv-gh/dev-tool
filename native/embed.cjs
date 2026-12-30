@@ -19,6 +19,16 @@ for(const name of assets){
 }
 const manifest=path.resolve('native/target/runtime-assets.rs');
 fs.mkdirSync(path.dirname(manifest),{recursive:true});
+if(process.env.DT_WORKER_RELEASE){
+  const dir=path.resolve(process.env.DT_WORKER_RELEASE);
+  const archive='dt-worker-linux-x64.tar.gz', installer='install_worker.sh';
+  for(const name of [installer,archive])assert(fs.lstatSync(path.join(dir,name)).isFile());
+  const digest=require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(dir,archive))).digest('hex');
+  assert(fs.readFileSync(path.join(dir,installer),'utf8').includes("sha='"+digest+"'"),'Worker archive and installer must match');
+  const bundle=path.join(path.dirname(manifest),'worker.tar');
+  execFileSync('tar',[...(process.platform==='darwin'?['--no-xattrs']:[]),'-cf',bundle,'-C',dir,installer,archive],{env:{...process.env,COPYFILE_DISABLE:'1'}});
+  items.push(['worker.tar',bundle]);
+}
 fs.writeFileSync(manifest,'&[\n'+items.map(([dest,src])=>'('+JSON.stringify(dest)+',include_bytes!('+JSON.stringify(src)+')),').join('\n')+'\n]\n');
 execFileSync('cargo',['build','--manifest-path','native/Cargo.toml','--locked','--features','embedded','--bin','dt',
   ...(process.argv.includes('--debug')?[]:['--release'])],{stdio:'inherit',env:{...process.env,DT_EMBED_MANIFEST:manifest}});

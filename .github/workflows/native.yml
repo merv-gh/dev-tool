@@ -183,21 +183,70 @@ jobs:
             dt-preview-*.tar.gz
             dt-preview-*.sha256
           if-no-files-found: error
+  worker-bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: 24
+      - run: |
+          docker buildx build --output type=local,dest=binaries -f native/linux-worker.Dockerfile native
+          version=v0-preview
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; fi
+          node native/worker-release.cjs "$version" binaries/dt-worker personal
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: personal-worker
+          path: personal
+          if-no-files-found: error
+  laptop:
+    needs: worker-bundle
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      DT_BUILD_PROFILE: release
+      TARGET: ${{ matrix.target }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: personal-worker
+          path: worker-release
+      - run: |
+          rustup default stable
+          rustc -vV | grep "host: $TARGET"
+          npm ci --ignore-scripts
       - name: Build and exercise the standalone laptop executable
         run: |
           npm run build:check
-          node native/embed.cjs
+          DT_WORKER_RELEASE=worker-release node native/embed.cjs
           mkdir personal
           exe=dt
           if [ "$RUNNER_OS" = Windows ]; then exe=dt.exe; fi
           cp native/target/release/$exe personal/$exe
-          DT_BINARY=personal/$exe node --test test/placement.test.js test/independent/personal.cjs native/personal-install.test.cjs
+          DT_BINARY=personal/$exe node --test --test-concurrency=1 test/placement.test.js test/independent/personal.cjs native/personal-install.test.cjs native/deploy-worker.test.cjs
           mv personal/$exe "personal/dt-$TARGET${exe#dt}"
-          if [ "$RUNNER_OS" = Linux ]; then
-            version=v0-preview
-            if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; fi
-            node native/worker-release.cjs "$version" native/target/x86_64-unknown-linux-musl/release/dt-worker personal
-          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: personal-${{ matrix.target }}
@@ -205,7 +254,7 @@ jobs:
           if-no-files-found: error
   personal-release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [preview, run-docker-windows]
+    needs: [preview, run-docker-windows, laptop]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -239,5 +288,7 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" ./*
           else
-            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes ./*
+            notes=(--generate-notes)
+            if test -f "../docs/releases/$GITHUB_REF_NAME.md"; then notes=(--notes-file "../docs/releases/$GITHUB_REF_NAME.md"); fi
+            gh release create "$GITHUB_REF_NAME" --verify-tag "${notes[@]}" ./*
           fi

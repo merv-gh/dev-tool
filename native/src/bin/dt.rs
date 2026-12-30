@@ -3,6 +3,7 @@ async fn main() -> anyhow::Result<()> {
     #[cfg(windows)]
     own_process_tree()?;
     match std::env::args().nth(1).as_deref() {
+        Some("deploy-worker") => dt_executor::personal::deploy(std::env::args().skip(2)).await,
         Some("--config") if std::env::args().len() == 3 => {
             dt_executor::personal::start(std::env::args_os().nth(2).unwrap().into()).await
         }
@@ -15,7 +16,9 @@ async fn main() -> anyhow::Result<()> {
             println!("{}", dt_executor::nonce());
             Ok(())
         }
-        _ => anyhow::bail!("usage: dt [--config FILE_OR_FOLDER|up|token|init SSH_ALIAS]"),
+        _ => anyhow::bail!(
+            "usage: dt --config FILE_OR_FOLDER | deploy-worker USER@HOST [--config FOLDER] [--name pc] | up | token | init SSH_ALIAS"
+        ),
     }
 }
 

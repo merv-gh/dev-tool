@@ -1,6 +1,6 @@
 # One dev-tool for a trusted user
 
-**Implemented on the single-user branch.** Built on the Rust preview at `bec6c45`. The [earlier comparison](executor-comparison.md) measured `4a5ab33`. The install URLs below require a tagged release containing the new assets.
+**Implemented on the single-user branch.** Built on the Rust preview at `bec6c45`. The [earlier comparison](executor-comparison.md) measured `4a5ab33`.
 
 Run **one MCP server on the laptop**. The laptop is already a worker. Add a Linux PC when you need its CPU, Docker or network. A job has two independent choices, **where it runs** and **where it connects from**. Either machine can do either job.
 
@@ -27,11 +27,23 @@ node native/embed.cjs
 native/target/release/dt --config ~/dev-tool
 ```
 
+To include SSH deployment in a source build, download both `install_worker.sh` and `dt-worker-linux-x64.tar.gz` from the same trusted release and run `DT_WORKER_RELEASE=/path/to/downloads node native/embed.cjs`.
+
 The executable extracts the matching runtime to a private temporary directory and removes it on normal shutdown. Local-only use needs no SSH, Docker, external Node or Rust after building. Git and project-specific build tools may still be necessary. The development build from `cargo build --manifest-path native/Cargo.toml` uses installed Node and the checkout's `dist`.
 
 ## Add a worker
 
-Use a trusted Linux x86-64 host with a systemd user session, OpenSSH and Docker Engine with Compose for builds. Verify that the laptop can connect using noninteractive SSH and a known host key. Once the tagged release exists, run **one** of these on the worker. The second includes Open WebUI.
+Use a trusted Linux x86-64 host with a systemd user session, OpenSSH and Docker Engine with Compose for builds. Verify that the laptop can connect using noninteractive SSH and a known host key. For a custom port or identity use a host alias in your SSH config.
+
+Run **Dev-tool: Deploy Worker over SSH…** in desktop VS Code, or use the laptop release binary directly.
+
+```sh
+dt deploy-worker me@pc --config ~/dev-tool --name pc
+```
+
+The command sends the bundled installer and worker archive over SSH. It keeps laptop settings and secrets local. After the worker passes its health check, dt adds `execution.workers.pc.ssh` to the regular `config.json` file and leaves execution defaults alone. The folder defaults to `DT_HOME` or the current directory and the name defaults to `pc`. Repeat the command with the same name and destination to update the worker. Restart a separately managed laptop process after registration. The VS Code extension restarts its own process automatically.
+
+For manual installation instead, run **one** of these on the worker, then register it yourself. The second includes Open WebUI.
 
 ```sh
 wget -qO- https://github.com/merv-gh/dev-tool/releases/latest/download/install_worker.sh | sh
@@ -40,7 +52,7 @@ wget -qO- https://github.com/merv-gh/dev-tool/releases/latest/download/install_w
 
 The installer pins the archive digest, keeps the service key and UI data across reinstalls, and rolls back a failed worker health check. Without Docker it supports proxy-only startup. Rerun after installing Docker to prepare build images. The worker service is `dt-personal.service`. Use `journalctl --user -u dt-personal.service` for logs. Open WebUI listens on the worker's loopback port 3000. Use `ssh -N -L 3000:127.0.0.1:3000 me@pc` from the laptop to open it at `http://127.0.0.1:3000`. The laptop must stay running.
 
-Add one optional section to the laptop config and run the same laptop command. Here the PC builds and uses the laptop VPN. Remove the `box` entry if there is only one PC.
+For manual setup or to change defaults, edit the execution section of the laptop config and restart dt. Here the PC builds and uses the laptop VPN. Remove the `box` entry if there is only one PC.
 
 ```json
 {

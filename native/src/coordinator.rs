@@ -1080,6 +1080,26 @@ pub(crate) fn validate_alias(alias: &str) -> Result<()> {
     );
     Ok(())
 }
+pub(crate) fn worker_ssh(dest: &str) -> Result<(Command, &str)> {
+    let (user, host) = dest
+        .split_once('@')
+        .map_or((None, dest), |(u, h)| (Some(u), h));
+    let mut cmd = ssh(host)?;
+    ensure!(
+        host.as_bytes()[0].is_ascii_alphanumeric(),
+        "invalid SSH host"
+    );
+    if let Some(user) = user {
+        validate_alias(user)?;
+        ensure!(
+            user.as_bytes()[0].is_ascii_alphanumeric() || user.starts_with('_'),
+            "invalid SSH user"
+        );
+        cmd.args(["-l", user]);
+    }
+    Ok((cmd, host))
+}
+
 fn ssh(alias: &str) -> Result<Command> {
     validate_alias(alias)?;
     let mut cmd = Command::new("ssh");

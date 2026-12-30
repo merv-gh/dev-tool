@@ -56,15 +56,7 @@ impl Peer {
         Ok(vec![(via.to_owned(), route)])
     }
     async fn connect(&self, ssh_dest: &str, mcp: u16, broker: u16) -> Result<()> {
-        let (user, host) = match ssh_dest.split_once('@') {
-            Some((u, h)) => (Some(u), h),
-            None => (None, ssh_dest),
-        };
-        let mut command = ssh(host)?;
-        if let Some(user) = user {
-            validate_alias(user)?;
-            command.args(["-l", user]);
-        }
+        let (mut command, host) = worker_ssh(ssh_dest)?;
         let reservation = TcpListener::bind("127.0.0.1:0").await?;
         let local = reservation.local_addr()?;
         let provider = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
