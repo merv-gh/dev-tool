@@ -1,3 +1,4 @@
+declare const __PREVIEW__: boolean
 import {workspaces} from './workspaces'
 import * as vscode from 'vscode'
 import { readFile } from 'node:fs/promises'
@@ -25,7 +26,7 @@ export function activate(context: vscode.ExtensionContext) {
         <style>body{padding:0;margin:0}iframe{display:block;width:100%;height:100vh;border:0}</style>
         </head><body><iframe title="${context.extension.packageJSON.devToolPreview?'Dev-tool sample':'Dev-tool result'}" sandbox="allow-scripts" srcdoc="${src}"></iframe></body></html>`
   }
-  const preview=context.extension.packageJSON.devToolPreview
+  const preview=__PREVIEW__ && context.extension.packageJSON.devToolPreview || undefined
   const openView=workspaces(context,preview,show)
   for(const {command,title} of commands.filter(c=>c.command.startsWith('devTool.view.'))) {
     context.subscriptions.push(vscode.commands.registerCommand(command, async () => {

@@ -1,7 +1,7 @@
 {
   "protocol": "dt.repo-source/v1",
   "repo": "dev-tool",
-  "sourceDigest": "fe84bd87a6ca8c63a401b696751a5ad1ce7621f13e61f5049176719e200cea06",
+  "sourceDigest": "36c82fc8241d72662d7b80d7c41cb26051883145857b109dd1bc5dd3f93548ec",
   "machines": [
     {
       "id": "IO.atomic-file",
@@ -3631,7 +3631,7 @@
       "consumers": [
         {
           "file": "lib/context.js",
-          "line": 271,
+          "line": 274,
           "snippet": "const lifecycle = require('./state-machine').create(require('./lifecycles').captureCall);"
         }
       ],
@@ -3841,7 +3841,7 @@
       "consumers": [
         {
           "file": "lib/context.js",
-          "line": 246,
+          "line": 249,
           "snippet": "const lifecycle = require('./state-machine').create(require('./lifecycles').contextArchive);"
         }
       ],

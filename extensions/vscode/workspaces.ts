@@ -2,6 +2,7 @@ import * as vscode from 'vscode'
 import {execFile} from 'node:child_process'
 import {realpathSync} from 'node:fs'
 import {invoke,Action,Workspace,TaskContext} from './client'
+import {isDeepStrictEqual} from 'node:util'
 import {createHash} from 'node:crypto'
 
 type Task = {id:string; title:string; folder:string}
@@ -16,38 +17,59 @@ class Files implements vscode.FileSystemProvider {
   readonly onDidChangeFile = this.changes.event
   readonly revisions = new Map<string,string>()
   private timestamps = new Map<string,number>()
-  constructor(public task:string, readonly call:Action) {}
+  task=''
+  constructor(readonly call:Action, private ready:()=>Promise<void>) {}
   uri(file:string){return vscode.Uri.from({scheme,authority:this.task,path:'/'+file})}
-  private file(uri:vscode.Uri){
+  private async file(uri:vscode.Uri){
+    await this.ready()
     if(uri.authority!==this.task) throw vscode.FileSystemError.FileNotFound(uri)
     return uri.path.slice(1)
   }
   async stat(uri:vscode.Uri) {
-    const file=this.file(uri)
-    if(!file) return {type:vscode.FileType.Directory,ctime:0,mtime:0,size:0}
-    const {content}=await this.call('read',{file})
-    return {type:vscode.FileType.File,ctime:0,mtime:this.timestamps.get(file)||1,size:Buffer.byteLength(content)}
+    const file=await this.file(uri)
+    if(!file || file==='notes' || file==='playbooks' || (file.startsWith('playbooks/') && !file.endsWith('.json'))) return {type:vscode.FileType.Directory,ctime:0,mtime:0,size:0}
+    try {
+      const {content}=await this.call('read',{file})
+      return {type:vscode.FileType.File,ctime:0,mtime:this.timestamps.get(uri.toString())||1,size:Buffer.byteLength(content)}
+    } catch(error) {
+      // A context note can have any extension or be nested several levels deep.
+      const {notes}=await this.call('list')
+      if(notes.some((name:string)=>name.startsWith(file+'/')))
+        return {type:vscode.FileType.Directory,ctime:0,mtime:0,size:0}
+      throw error
+    }
   }
   async readFile(uri:vscode.Uri) {
-    const file=this.file(uri)
+    const file=await this.file(uri)
     const {revision,content}=await this.call('read',{file})
-    this.revisions.set(file,revision)
+    const key=uri.toString()
+    // A background read for a diff must never give an old editor buffer a newer revision.
+    const open=vscode.workspace.textDocuments.find(doc=>doc.uri.toString()===key)
+    if(!open || !this.revisions.has(key) || (!open.isDirty && open.getText()===content))
+      this.revisions.set(key,revision)
     return Buffer.from(content)
   }
   async writeFile(uri:vscode.Uri, bytes:Uint8Array) {
-    const file=this.file(uri)
-    const revision=this.revisions.get(file)
+    const file=await this.file(uri)
+    const revision=this.revisions.get(uri.toString())
     if(!revision) throw vscode.FileSystemError.Unavailable('Open this file before saving')
     const result=await this.call('save',{file,revision,content:Buffer.from(bytes).toString('utf8')})
-    this.revisions.set(file,result.revision)
-    this.timestamps.set(file,Date.now())
+    this.revisions.set(uri.toString(),result.revision)
+    this.timestamps.set(uri.toString(),Date.now())
     this.changes.fire([{type:vscode.FileChangeType.Changed,uri}])
   }
   watch(){return new vscode.Disposable(()=>{})}
   async readDirectory(uri:vscode.Uri):Promise<[string,vscode.FileType][]>{
-    if(this.file(uri))throw vscode.FileSystemError.FileNotADirectory(uri)
+    const dir=await this.file(uri)
+    const prefix=dir?dir+'/':''
     const {notes,playbooks}=await this.call('list')
-    return [...notes,...playbooks].map(name=>[name,vscode.FileType.File])
+    const children=new Map<string,vscode.FileType>()
+    for(const path of [...notes,...playbooks]){
+      if(!path.startsWith(prefix))continue
+      const [name,child]=path.slice(prefix.length).split('/')
+      children.set(name,child?vscode.FileType.Directory:vscode.FileType.File)
+    }
+    return [...children]
   }
   createDirectory(){throw vscode.FileSystemError.NoPermissions()}
   delete(){throw vscode.FileSystemError.NoPermissions()}
@@ -77,7 +99,7 @@ export function workspaces(context:vscode.ExtensionContext, preview:Preview|unde
       proc.stdin?.end(JSON.stringify({...args,id,action}))
     })
   }
-  const files=new Files('',call)
+  const files=new Files(call,()=>loading)
   const refresh=new vscode.EventEmitter<void>()
   async function load(){
     const root=vscode.workspace.workspaceFolders?.[0]?.uri
@@ -89,7 +111,7 @@ export function workspaces(context:vscode.ExtensionContext, preview:Preview|unde
     files.task=createHash('sha256').update(JSON.stringify([active?.id,selected?.id])).digest('hex')
     refresh.fire()
   }
-  let loading=load()
+  let loading:Promise<void>=load()
   loading.catch(()=>{})
   const reload=()=>{loading=load();return loading}
   const tree=vscode.window.createTreeView<Entry>('devTool.context',{
@@ -140,7 +162,7 @@ export function workspaces(context:vscode.ExtensionContext, preview:Preview|unde
   tree.description=preview?'Offline fixtures':'Live'
   const register=(id:string,fn:(arg?:any)=>Promise<any>)=>context.subscriptions.push(
     vscode.commands.registerCommand('devTool.'+id,async arg=>{
-      try{await fn(arg)}catch(error){void vscode.window.showErrorMessage((error as Error).message)}
+      try{if(id!=='refresh' && id!=='switchWorkspace')await loading;await fn(arg)}catch(error){void vscode.window.showErrorMessage((error as Error).message)}
     }))
   context.subscriptions.push(files,refresh,tree,vscode.workspace.registerFileSystemProvider(scheme,files,{isCaseSensitive:true}))
   const requireClean=()=>{
@@ -205,11 +227,14 @@ export function workspaces(context:vscode.ExtensionContext, preview:Preview|unde
     if(!file||!playbooks.includes(file)||files.task!==task)return
     const doc=await vscode.workspace.openTextDocument(files.uri(file))
     if(doc.isDirty)throw Error('Save the playbook before running it.')
-    const revision=files.revisions.get(file)
+    const revision=files.revisions.get(doc.uri.toString())
     if(!revision)throw Error('Reopen the playbook before running it.')
     const params:Record<string,unknown>={}
     if(!preview){
+      const saved=await call('read',{file})
       const definition=JSON.parse(doc.getText())
+      if(saved.revision!==revision || !isDeepStrictEqual(definition,JSON.parse(saved.content)))
+        throw Error('The saved playbook differs from this tab. Close it and reopen before running.')
       await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false})
       for(const [key,p] of Object.entries<any>(definition.params||{})){
         const value=await vscode.window.showInputBox({title:'Run '+file,prompt:key+' · '+(p.description||p.type||'JSON or text'),
@@ -224,7 +249,7 @@ export function workspaces(context:vscode.ExtensionContext, preview:Preview|unde
       },'Run saved playbook')
       if(!ok)return
     }
-    if(task!==files.task || doc.isDirty || files.revisions.get(file)!==revision)throw Error('Selection or document changed. Review again.')
+    if(task!==files.task || doc.isDirty || files.revisions.get(doc.uri.toString())!==revision)throw Error('Selection or document changed. Review again.')
     await vscode.window.withProgress({location:vscode.ProgressLocation.Window,title:'Running '+file},async()=>{
       const record=await call('run',{file,revision,params})
       if(task!==files.task)return

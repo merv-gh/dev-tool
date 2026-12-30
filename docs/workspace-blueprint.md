@@ -1,5 +1,7 @@
 # Remote workspaces in dev-tool
 
+[Run the live code-server extension](code-server.md) to switch checkouts, edit task files and run saved playbooks from the Command Palette or sidebar.
+
 Design proposal for `codex/single-user-runtime` at `fa91751`. [Open the interactive prototype](workspace-prototype.html) in a browser. Admin uses simulated data. The IDE screens are captures of a running code-server instance with the preview extension and an isolated fixture. It works offline and resets on reload.
 
 **Start with a task.** Pick the machine once when creating its workspace. From then on, open the task and go straight to the last file. The human and the agent see the same saved files. Changing the network leaves those files where they are. Every retained run names the exact input it tested.

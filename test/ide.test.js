@@ -88,3 +88,44 @@ test('retained visualizations require the correct id and renderer',async()=>{
   assert.match((await request(args)).html,/unique-order-123/);
   await assert.rejects(request({...args,view:'json'}),/matching/);
 });
+test('nested notes round trip and unlinking revokes reads and edits on an already-open document',async()=>{
+  const {id}=await request({action:'createContext',workspace,title:'Nested notes'});
+  const args={workspace,context:id,file:'notes/design/plan.md'};
+  await T.call('context_write',{id,path:'design/plan.md',content:'draft'});
+  assert.ok((await request({...args,action:'list'})).notes.includes(args.file));
+  const {revision}=await request({...args,action:'read'});
+  const save={...args,action:'save',revision,content:'updated'};
+  const updated=await request(save);
+  assert.notEqual(updated.revision,revision);
+  assert.equal((await request({...args,action:'read'})).content,'updated');
+  await T.call('context_update',{id,workspaces:[other]});
+  await assert.rejects(request({...args,action:'read'}),/linked/);
+  await assert.rejects(request({...save,revision:updated.revision}),/linked/);
+  assert.equal((await request({...args,workspace:other,action:'read'})).content,'updated');
+});
+test('failed edits leave the stored script intact and preserve advanced fields on save',async()=>{
+  const id=context+'/advanced';
+  const args={...session,file:'playbooks/'+id+'.json'};
+  const definition={description:'Test',steps:[{set:{amount:4}}],before:'// setup',vars:{a:42}};
+  await T.call('script_save',{id,...definition});
+  const {revision,content}=await request({...args,action:'read'});
+  const save={...args,action:'save',revision};
+  await assert.rejects(request({...save,content:'{'}));
+  await assert.rejects(request({...save,content:JSON.stringify({...definition,id:'other'})}),/identity/);
+  await request({...save,content:content.replace('Test','Edited')});
+  const result=await T.call('script_get',{id});
+  assert.equal(result.description,'Edited');
+  assert.equal(result.before,definition.before);
+  assert.deepEqual(result.vars,definition.vars);
+});
+test('each built-in palette renderer accepts its matching retained view',async()=>{
+  const views=require('../lib/views');
+  for(const {name,builtin} of views.list()){
+    if(!builtin)continue;
+    const data=name==='capabilities'?await require('../lib/capability-map').graph():views.get(name).sample;
+    const result=require('../lib/results').saveView(name,data).split('/').pop();
+    const response=await request({action:'view',workspace,view:name,result});
+    assert.equal(response.title,name);
+    assert.match(response.html,/Content-Security-Policy/,name);
+  }
+});

@@ -18474,7 +18474,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "fe84bd87a6ca8c63a401b696751a5ad1ce7621f13e61f5049176719e200cea06",
+      sourceDigest: "36c82fc8241d72662d7b80d7c41cb26051883145857b109dd1bc5dd3f93548ec",
       machines: [
         {
           id: "IO.atomic-file",
@@ -22104,7 +22104,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/context.js",
-              line: 271,
+              line: 274,
               snippet: "const lifecycle = require('./state-machine').create(require('./lifecycles').captureCall);"
             }
           ],
@@ -22314,7 +22314,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/context.js",
-              line: 246,
+              line: 249,
               snippet: "const lifecycle = require('./state-machine').create(require('./lifecycles').contextArchive);"
             }
           ],
@@ -55107,6 +55107,9 @@ var require_context = __commonJS({
       atomic(path3.join(safe(out2.id), "index.json"), raw);
       return load(out2.id);
     }
+    function linkedToWorkspace(id, workspace) {
+      return load(id).workspaces.includes(workspace);
+    }
     function* indices() {
       safe();
       const entries = fs3.existsSync(scopeRoot()) ? fs3.readdirSync(scopeRoot(), { withFileTypes: true }) : [];
@@ -55448,7 +55451,7 @@ ${value.summary || ""}
       const validation = require_schema().validate(suggestion.arguments, tool.inputSchema);
       return { ...base, suggestion: require_redact().clean(suggestion), validation, ready: !validation.length, model: cfg.model };
     }
-    module2.exports = { ROOT, indices, find, open, get, update, read, write, remove, archive, run, hint, list, directory, search, edit, mkdir };
+    module2.exports = { ROOT, linkedToWorkspace, indices, find, open, get, update, read, write, remove, archive, run, hint, list, directory, search, edit, mkdir };
   }
 });
 
@@ -95163,7 +95166,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "fe84bd87a6ca8c63a401b696751a5ad1ce7621f13e61f5049176719e200cea06";
+      if (true) return "36c82fc8241d72662d7b80d7c41cb26051883145857b109dd1bc5dd3f93548ec";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -110206,12 +110209,12 @@ var require_ide = __commonJS({
       if (config.generation().lastError || server.apiKey || server.accessTokens.length || server.securityProfile !== "local" || require_access().current().scopeKey !== "legacy")
         throw Error("IDE requires the trusted local configuration");
     }
-    function root(id) {
+    function checkout(id) {
       const meta = W.checkId(id, { recordUse: false });
       const folder = fs3.realpathSync(meta.path);
       if (meta.id !== id || path3.dirname(folder) !== fs3.realpathSync(W.WORK) || path3.basename(folder) !== id || !fs3.statSync(folder).isDirectory())
         throw Error("Workspace directory does not match its saved identity");
-      return folder;
+      return { folder, repo: meta.project + "/" + meta.repo, service: meta.service };
     }
     async function workspaces(signal) {
       const rows = await tool("workspace_list", {}, signal);
@@ -110223,13 +110226,17 @@ var require_ide = __commonJS({
           links.get(id).push({ id: context2.id, title: context2.title });
         }
       }
-      return rows.filter((w) => w.exists).map((w) => ({
-        id: w.id,
-        repo: w.repo,
-        ref: w.ref,
-        folder: root(w.id),
-        contexts: links.get(w.id) || []
-      }));
+      const available = [];
+      for (const w of rows) {
+        if (!w.exists) continue;
+        try {
+          const { folder } = checkout(w.id);
+          available.push({ id: w.id, repo: w.repo, ref: w.ref, folder, contexts: links.get(w.id) || [] });
+        } catch (error) {
+          console.error("Skipping unavailable IDE workspace", w.id, error.message);
+        }
+      }
+      return available;
     }
     async function inventory(id, signal) {
       const entries = [];
@@ -110266,7 +110273,7 @@ var require_ide = __commonJS({
         }
       }
       const ok = !!capture.ok && result.ok === true;
-      const title = args.id;
+      const title = args.id || "Playbook";
       const steps = result.steps || [];
       const checks = steps.map((s) => {
         const tests = (result.tests?.list || []).filter((t) => t.script === s.script && t.step === s.step);
@@ -110276,7 +110283,7 @@ var require_ide = __commonJS({
           source: s.do,
           name: s.name || "",
           status: !s.ok ? "Error" : failed.length ? "Failed" : tests.length ? "Passed" : "Completed",
-          checks: tests.map((t) => t.error || t.name).join(" \xB7 ") || s.error || ""
+          checks: tests.map((t) => t.error ? t.name + " \xB7 " + t.error : t.name).join(" \xB7 ") || s.error || ""
         };
       });
       const cells = steps.map((s, i) => {
@@ -110314,8 +110321,7 @@ var require_ide = __commonJS({
       localOnly();
       const { action, workspace, context: id, file, revision, content } = input;
       if (action === "workspaces") return workspaces(signal);
-      const active = (await workspaces(signal)).find((w) => w.id === workspace);
-      if (!active) throw Error("Workspace unavailable");
+      const active = checkout(workspace);
       if (action === "createContext") {
         if (typeof input.title !== "string" || !input.title.trim()) throw Error("A context title is required");
         const created = await tool("context_open", { title: input.title, workspaces: [workspace], repositories: [active.repo] }, signal);
@@ -110326,11 +110332,11 @@ var require_ide = __commonJS({
         if (!record || record.kind !== "view" || record.view !== input.view) throw Error("No matching retained view. Check its ID and type.");
         return { title: record.title || record.view, html: render(record.view, record.data, record.title) };
       }
-      if (!active.contexts.some((c) => c.id === id)) throw Error("Select a context linked to this workspace");
+      if (!id || !C.linkedToWorkspace(id, workspace)) throw Error("Select a context linked to this workspace");
       if (action === "list") {
         const files = await inventory(id, signal);
         const { scripts } = await tool("script_list", {}, signal);
-        const related = new Set([id, workspace, W.checkId(workspace).service].filter(Boolean));
+        const related = new Set([id, workspace, active.service].filter(Boolean));
         return {
           notes: files.filter((f) => !f.path.startsWith("calls/")).map((f) => "notes/" + f.path),
           playbooks: scripts.filter((s) => !s.error && (input.all || related.has(s.id.split("/")[0]))).map((s) => "playbooks/" + s.id + ".json"),
@@ -110349,7 +110355,10 @@ var require_ide = __commonJS({
           if (data.includes(0) || !Buffer.from(data.toString()).equals(data)) throw Error("Only UTF-8 text files can be edited");
           return { content: data.toString(), revision: r.revision };
         }
-        if (action === "save") return tool("context_write", { ...args, content, expected_revision: revision }, signal);
+        if (action === "save") {
+          const { revision: next } = await tool("context_write", { ...args, content, expected_revision: revision }, signal);
+          return { revision: next };
+        }
       }
       if (file.startsWith("playbooks/") && file.endsWith(".json")) {
         const key = file.slice(10, -5);

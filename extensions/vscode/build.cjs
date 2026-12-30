@@ -22,13 +22,13 @@ async function build(target) {
   for (const {name, builtin, hasSample} of views.list()) {
     if (!builtin) continue
     if (preview) {
-    if (!hasSample && name !== 'capabilities') throw Error('Missing visualization fixture for '+name)
-    const definition = views.get(name)
-    const sample = name === 'capabilities'
-      ? await require('../../lib/capability-map').graph()
-      : definition.sample
-    const html = views.render(name, sample, {}, {embed: true, metaCsp: true, definition})
-    fs.writeFileSync(path.join(samples, name + '.html'), html)
+      if (!hasSample && name !== 'capabilities') throw Error('Missing visualization fixture for '+name)
+      const definition = views.get(name)
+      const sample = name === 'capabilities'
+        ? await require('../../lib/capability-map').graph()
+        : definition.sample
+      const html = views.render(name, sample, {}, {embed: true, metaCsp: true, definition})
+      fs.writeFileSync(path.join(samples, name + '.html'), html)
     }
     const title = labels[name] || name.split('-').map(word =>
       ['api','ci','ui','tla','xml','json'].includes(word) ? word.toUpperCase() : word[0].toUpperCase()+word.slice(1)
@@ -47,23 +47,23 @@ async function build(target) {
     {command:'devTool.refresh',category:'Dev-tool',title:'Refresh Task Context',icon:'$(refresh)'},
     {command:'devTool.browseScripts',category:'Dev-tool',title:'Open Saved Playbook…'}
   )
-    manifest.activationEvents = ['onStartupFinished','onFileSystem:dt-context']
-    fs.copyFileSync(path.join(__dirname,'context.svg'),path.join(target,'context.svg'))
-    Object.assign(manifest.contributes,{
-      viewsContainers:{activitybar:[{id:'devTool',title:'Dev-tool',icon:'context.svg'}]},
-      views:{devTool:[{id:'devTool.context',name:'Task Context'}]},
-      menus:{
-        'view/item/context':[{command:'devTool.runPlaybook',when:'view == devTool.context && viewItem == playbook',group:'inline'}],
-        'view/title':[{command:'devTool.switchWorkspace',when:'view == devTool.context',group:'navigation'},
-          ...preview?[]:[{command:'devTool.refresh',when:'view == devTool.context',group:'navigation'}]]
-      }
-    })
-    commands.push(
-      {command:'devTool.switchWorkspace',category:'Dev-tool',title:'Switch Workspace…',icon:'$(arrow-swap)'},
-      {command:'devTool.runPlaybook',category:'Dev-tool',title:'Run Playbook…',icon:'$(play)'}
-    )
+  manifest.activationEvents = ['onStartupFinished','onFileSystem:dt-context']
+  fs.copyFileSync(path.join(__dirname,'context.svg'),path.join(target,'context.svg'))
+  Object.assign(manifest.contributes,{
+    viewsContainers:{activitybar:[{id:'devTool',title:'Dev-tool',icon:'context.svg'}]},
+    views:{devTool:[{id:'devTool.context',name:'Task Context'}]},
+    menus:{
+      'view/item/context':[{command:'devTool.runPlaybook',when:'view == devTool.context && viewItem == playbook',group:'inline'}],
+      'view/title':[{command:'devTool.switchWorkspace',when:'view == devTool.context',group:'navigation'},
+        ...(preview?[]:[{command:'devTool.refresh',when:'view == devTool.context',group:'navigation'}])]
+    }
+  })
+  commands.push(
+    {command:'devTool.switchWorkspace',category:'Dev-tool',title:'Switch Workspace…',icon:'$(arrow-swap)'},
+    {command:'devTool.runPlaybook',category:'Dev-tool',title:'Run Playbook…',icon:'$(play)'}
+  )
   fs.writeFileSync(path.join(target, 'package.json'), JSON.stringify(manifest,null,2))
-  esbuild.buildSync({entryPoints:[path.join(__dirname,'extension.ts')], bundle:true,
+  esbuild.buildSync({entryPoints:[path.join(__dirname,'extension.ts')], bundle:true, define:{__PREVIEW__:String(!!preview)},
     outfile:path.join(target,'extension.js'), platform:'node', external:['vscode']})
 }
 if (!process.argv[2]) throw Error('Pass the output extension directory')
