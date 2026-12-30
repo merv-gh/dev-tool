@@ -3482,7 +3482,7 @@ var require_package = __commonJS({
   "package.json"(exports2, module2) {
     module2.exports = {
       name: "dev-tool",
-      version: "0.3.3",
+      version: "0.3.4",
       description: "Read-only, agent-friendly tools for a microservice environment: Postgres/ES/Kafka/Consul index with usages, service passports, logs, PRs. OpenAPI + MCP + admin UI.",
       bin: {
         dt: "cli.js"
@@ -18475,7 +18475,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "2f198417fc7bfd11f9d178ef933d32becb982ae476235c67521292913499c3e7",
+      sourceDigest: "43d39e22dcc084d77bb5931061f42929cc4a104560b41a303e51b6ce4fbefe62",
       machines: [
         {
           id: "IO.atomic-file",
@@ -18735,7 +18735,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/node-test.js",
-              line: 41,
+              line: 42,
               snippet: "const fileState = fileStates.get(d.file) || require('./state-machine').create(require('./lifecycles').reportFile); fileStates.set(d.file, fileState);"
             }
           ],
@@ -65721,6 +65721,7 @@ var require_node_test = __commonJS({
   "lib/node-test.js"(exports2, module2) {
     var fs3 = require("fs");
     var path3 = require("path");
+    var { pathToFileURL } = require("node:url");
     function find(root, selector) {
       if (typeof selector !== "string" || selector.startsWith("-") || !/\.(?:[cm]?js)$/.test(selector) || selector.includes("#")) return null;
       let full = path3.resolve(root, selector);
@@ -65749,7 +65750,7 @@ var require_node_test = __commonJS({
       const report = path3.join(dir, `TEST-${runId}.jsonl`), reporter = path3.join(dir, `reporter-${runId}.cjs`);
       fs3.writeFileSync(reporter, `module.exports = ${nodeReporter.toString()};
 `);
-      return { cmd: cfg.node || process.execPath, args: ["--test", `--test-reporter=${reporter}`, `--test-reporter-destination=${report}`, ...files.map((f) => path3.resolve(root, f))], cwd: root, report };
+      return { cmd: cfg.node || process.execPath, args: ["--test", `--test-reporter=${pathToFileURL(reporter).href}`, `--test-reporter-destination=${report}`, ...files.map((f) => path3.resolve(root, f))], cwd: root, report };
     }
     function parse(report, root) {
       if (!fs3.existsSync(report)) return [];
@@ -95167,7 +95168,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "2f198417fc7bfd11f9d178ef933d32becb982ae476235c67521292913499c3e7";
+      if (true) return "43d39e22dcc084d77bb5931061f42929cc4a104560b41a303e51b6ce4fbefe62";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");

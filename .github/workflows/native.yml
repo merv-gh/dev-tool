@@ -197,7 +197,7 @@ jobs:
           exe=dt
           if [ "$RUNNER_OS" = Windows ]; then exe=dt.exe; fi
           cp native/target/release/$exe personal/$exe
-          DT_BINARY=personal/$exe node --test --test-concurrency=1 test/placement.test.js test/independent/personal.cjs native/personal-install.test.cjs native/deploy-worker.test.cjs
+          DT_BINARY=personal/$exe node --test --test-concurrency=1 test/test-selection-inputs.test.js test/placement.test.js test/independent/personal.cjs native/personal-install.test.cjs native/deploy-worker.test.cjs
           mv personal/$exe "personal/dt-$TARGET${exe#dt}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

@@ -29,14 +29,14 @@ module.exports=function structure(root,old){
     return seen;
   }
   const modules=Object.fromEntries(['config','access','tools','test-targets','testrun','jobs','results'].map(name=>{
-    const f='lib/'+name+'.js';
+    const f=path.join('lib',name+'.js');
     return [name,{importers:files.filter(x=>edges.get(x).has(f)).length,dependencies:edges.get(f).size}];
   }));
-  const config='lib/config.js';
+  const config=path.join('lib','config.js');
   const component=name=>[...reachable(name)].filter(f=>reachable(f).has(name));
-  const cycle=component(config).length, registryCycle=component('lib/tools.js').length;
+  const cycle=component(config).length, registryCycle=component(path.join('lib','tools.js')).length;
   // Counterfactual on a copy in memory. All source and runtime behavior stay untouched.
-  edges.get(config).delete('lib/test-targets.js');
+  edges.get(config).delete(path.join('lib','test-targets.js'));
   const withoutTargetPolicy=component(config).length;
   return {javascript:{...inventory(root,files),modules,mutuallyReachableWithConfig:cycle,mutuallyReachableWithTools:registryCycle,withoutTargetPolicy},
     ...(!old && {rust:inventory(root,sources(root,'native/src','.rs'))})};
