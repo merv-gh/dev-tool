@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dev-tool · Workspace walkthrough</title>
+<style>
+*{box-sizing:border-box;scrollbar-color:var(--line) transparent}
+:root{--bg:#fff;--fg:#202321;--soft:#f7f7f5;--line:#dedfdb;--dim:#61655f;--blue:#2457c5;--tint:#eaf1ff;--green:#136949;--mint:#e7f6ec;--amber:#91460d;--gold:#fff3dc;--red:#af372e;--pink:#feefed;--violet:#7341ac;--mono:'SFMono-Regular',Menlo,Consolas,monospace;color-scheme:light}
+.dark{--bg:#191c22;--fg:#e4e6ed;--soft:#22252d;--line:#383e48;--dim:#a7afbd;--blue:#8eb8ff;--tint:#223957;--green:#74d7b1;--mint:#19372d;--amber:#ffc183;--gold:#422f1e;--red:#ff9e99;--pink:#432729;--violet:#cfafff;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+::selection{background:var(--blue);color:var(--bg)}
+button{cursor:pointer;color:inherit;background:var(--bg);font:inherit;font-weight:500;display:inline-flex;align-items:center;justify-content:center;gap:7px;border:1px solid var(--line);border-radius:6px;padding:6px 11px;white-space:nowrap;min-height:32px}
+button:hover{background:var(--tint);color:var(--blue)}
+button:focus-visible,summary:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
+button:disabled{opacity:.52;cursor:default}
+.primary{color:white;background:#2457c5;border-color:#2457c5;font-weight:600}
+.primary:hover{background:#153f9e;color:white}
+.plain,.link,.tab,.node,.file,.jump{background:none;border-color:transparent}
+.link,.blue,.current{color:var(--blue)}
+.dim,small{color:var(--dim)}
+svg{width:17px;height:17px;flex:none;vertical-align:-3px}
+code,pre,.source{font:13px/1.75 var(--mono)}
+b,strong{font-weight:600}
+h1,h2,h3,p,pre{margin:0}
+h1{font-size:23px;letter-spacing:-.03em}
+h2{font-size:19px;letter-spacing:-.02em}
+h3{font-size:15px}
+p{max-width:65ch}
+.row,.spread,.tabs,.bar,.item,.meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.spread,.bar,.item{justify-content:space-between}
+.fill{flex:1}
+.bar{padding:9px 24px;border-bottom:1px solid var(--line)}
+.brand{color:var(--blue);font-size:17px;letter-spacing:-.035em;font-weight:700}
+.walk{background:var(--soft);font-size:13px;gap:6px;padding-block:5px}
+.walk .jump{padding:4px 10px}
+.walk .current,.selected{background:var(--tint);color:var(--blue)}
+.walk .jump+.jump:before{content:"";width:4px;height:4px;transform:rotate(45deg);border:solid var(--dim);border-width:1px 1px 0 0;margin-right:6px}
+.walk .row{gap:4px}
+.intro{padding:19px 26px 0}
+.meta{gap:8px 20px;font-size:13px;color:var(--dim);margin-top:7px}
+.meta button,.status button{padding:3px 5px}
+.meta span,.status span,.dot{display:inline-flex;align-items:center;gap:7px}
+.good{color:var(--green)}
+.warn{color:var(--amber)}
+.bad{color:var(--red)}
+.dot:before{content:"";background:currentColor;width:7px;height:7px;border-radius:50%;display:inline-block}
+.tabs{gap:22px;margin-top:8px}
+.tab{padding:9px 1px 12px;border-radius:0;border-bottom:2px solid transparent;color:var(--dim)}
+.tab.current{color:var(--blue);border-bottom-color:currentColor;font-weight:600}
+.shell{display:flex;flex-direction:column;min-height:100dvh}
+.layout{display:grid;grid-template-columns:clamp(215px,18vw,290px) minmax(0,1fr) clamp(315px,25vw,410px);border-top:1px solid var(--line);flex:1}
+.tree{background:var(--soft);border-right:1px solid var(--line);min-width:0;padding:16px 10px}
+.tree h3,.tree p{padding:0 10px;margin-bottom:12px}
+.file{width:100%;justify-content:start;padding:5px 7px;font-size:13px;white-space:normal;text-align:left;overflow-wrap:anywhere}
+.file svg{color:var(--dim)}
+.tree hr{margin:19px 10px 15px;border:none;border-top:1px solid var(--line)}
+.folder{display:flex;gap:6px;align-items:center;margin:10px 0 5px 9px;color:var(--dim);font-size:12px}
+.tree .info{font-size:13px;margin:6px 10px}
+.editor{display:flex;flex-direction:column;min-width:0}
+.tools{padding:8px 15px;min-height:51px;border-bottom:1px solid var(--line);font-size:13px}
+.tools button,.mini{font-size:13px;padding:4px 9px}
+.path{padding:10px 18px;font-size:12px;color:var(--dim);overflow-wrap:anywhere}
+.source{overflow:auto;padding:12px 0 25px;flex:1;font-size:clamp(12px,.96vw,16px)}
+.line{white-space:pre;display:block;width:max-content;min-width:100%;padding-right:18px;line-height:1.9}
+.num{display:inline-block;width:52px;color:var(--dim);text-align:right;margin-right:22px;user-select:none;font-size:12px}
+.active{background:var(--tint)}
+.active .num{color:var(--blue);font-weight:bold}
+.kw{color:var(--violet)}.type{color:var(--green)}.method{color:var(--blue)}
+mark{background:var(--blue);color:var(--bg);border-radius:2px;padding:2px 0}
+.hint{padding:16px 20px;border-top:1px solid var(--line);font-size:13px;background:var(--soft)}
+.hint p{margin-top:4px}
+.trace{border-left:1px solid var(--line);padding:17px 19px;font-size:13px}
+.trace p{color:var(--dim);margin:7px 0 15px}
+.nodes{position:relative;margin:15px -6px 12px}
+.node{position:relative;text-align:left;display:flex;width:100%;justify-content:start;gap:14px;padding:9px 10px;white-space:normal}
+.node code{overflow-wrap:anywhere}
+.node small,.item small{font-size:12px;display:block;font-weight:400}
+.point{display:block;width:12px;height:12px;border:2px solid var(--blue);background:var(--bg);border-radius:50%;flex:none;position:relative}
+.node.selected .point{background:var(--blue)}
+.guard .point{border-color:var(--amber);transform:rotate(45deg);border-radius:2px}
+.edge{position:relative;color:var(--dim);padding:6px 0 6px 37px;font-size:12px}
+.edge:before{content:"";position:absolute;top:-21px;bottom:-21px;left:16px;border-left:2px solid var(--blue);pointer-events:none}
+.edge.control:before{border-left:2px dashed var(--amber)}
+.edge.maybe:before{border-left:2px dotted var(--violet)}
+.node .point{z-index:1}
+.compare{border-top:1px solid var(--line);margin-top:17px;padding-top:12px}
+.compare code{display:block;margin-top:7px}
+.status{background:var(--soft);font-size:12px}
+.notice{color:var(--amber);padding:10px 24px;background:var(--gold);font-size:13px}
+.center{width:min(980px,100%);margin:0 auto;padding:36px 24px}
+.center>p{margin:8px 0 22px}
+.list{border-top:1px solid var(--line);margin-top:20px}
+.item{border-bottom:1px solid var(--line);padding:17px 0;gap:14px}
+.item>div:first-child{min-width:210px}
+.diff{margin:18px 0;border-block:1px solid var(--line);padding:12px 0;overflow:auto}
+.diff div{min-width:max-content;padding:3px 14px;white-space:pre}
+.add{background:var(--mint);color:var(--green)}
+.del{background:var(--pink);color:var(--red)}
+details{margin:14px 0}
+summary{cursor:pointer;font-weight:600}
+pre{overflow:auto;padding:18px 20px;background:var(--soft);border-radius:6px;margin:8px 0}
+.tty{background:#191c22;color:#e3e8ee;min-height:270px;padding:22px;margin:18px 0}
+.tty b{color:#8ad6b8}
+dialog{background:var(--bg);color:var(--fg);border:0;border-radius:12px;box-shadow:0 14px 60px #10192d42;padding:24px;width:min(460px,95vw)}
+dialog::backdrop{background:#10162762}
+dialog p{margin:12px 0}
+dialog .row{margin-top:18px}
+@media(prefers-reduced-motion:no-preference){dialog[open]{animation:open .22s cubic-bezier(.15,.85,.2,1)}@keyframes open{from{transform:translateY(12px);opacity:.5;filter:blur(2px)}}}
+@media(max-width:1110px){.layout{grid-template-columns:1fr 310px}.tree{grid-column:1/-1;border-right:none;border-bottom:1px solid var(--line);padding:6px 12px;display:flex;align-items:center;overflow:auto}.tree .file{width:auto;flex:none}.tree>*:not(.file){display:none}.walk{justify-content:center}.source{font-size:13px}}
+@media(max-width:800px){.layout{display:block}.trace{border-left:none;border-top:1px solid var(--line)}.bar,.intro,.center{padding-inline:14px}.walk{justify-content:space-between}.walk .row:nth-child(2){order:3;flex:1 0 100%;flex-wrap:nowrap;overflow:auto}.walk .jump{padding:3px 5px;font-size:12px}.walk .jump+.jump:before{display:none}.meta,.tabs{gap:4px 12px}.tabs{font-size:13px}.tab{padding-bottom:7px}.tab svg,.wide{display:none}.num{width:24px;margin-right:12px}.source{font-size:12px}.intro h1{font-size:19px}.trace{padding:16px}.walk .row{gap:0}.tools{gap:6px}.item{align-items:flex-start}.status{gap:6px}.tty{font-size:12px}}
+
+@media(min-width:801px){
+ .bar{padding-block:5px}.intro{padding-top:12px}.tabs{margin-top:4px}
+ .line{line-height:1.64}.source{padding:4px 0 12px}.path{padding-block:6px}
+ .hint{padding:12px 16px}.status{padding-block:2px}
+ .center{padding-block:24px}.item{padding-block:13px}
+}
+@media(min-width:801px) and (max-height:820px){
+ .line{line-height:1.52}.tree hr{margin-block:10px}
+ .nodes{margin-block:5px}.edge{padding-block:3px}.trace .compare{margin-top:8px;padding-top:6px}
+}
+@media(max-width:800px){
+ .line{line-height:1.58}.source{padding:5px 0 12px}.tools{padding:6px 12px}
+ .tabs{justify-content:space-between}.walk .row:nth-child(2){justify-content:space-between}
+}
+
+.capture{background:#181818;flex:1;display:grid;place-items:start center;overflow:auto}
+.capture img{display:block;width:100%;max-width:1700px;min-width:880px}
+.capture-bar{padding:10px 18px;font-size:13px}
+.capture-bar p{max-width:76ch}
+.capture-bar a{color:var(--blue)}
+</style>
+<body>
+<div id="app"></div>
+<dialog id="modal" aria-labelledby="modalHeading"></dialog>
+<script>
+const icons={
+ folder:'M2 6h7l2 2h11v12H2z',file:'M5 2h9l5 5v15H5z M14 2v6h5 M9 13h6 M9 17h4',
+ branch:'M6 3v12 M18 9q0 6-9 7 M6 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6 M18 9a3 3 0 1 0 0-6a3 3 0 1 0 0 6',
+ terminal:'M4 5l7 7-7 7 M13 19h8',open:'M13 4h7v7 M20 4L9 15 M9 5H4v15h15v-5',
+ run:'M6 4l13 8L6 20z',box:'M3 7l9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5 M12 12v10',
+ back:'M20 12H4 M10 6l-6 6 6 6',down:'M6 9l6 6 6-6',sun:'M12 2v3 M12 19v3 M2 12h3 M19 12h3 M5 5l2 2 M17 17l2 2 M5 19l2-2 M17 7l2-2 M12 8a4 4 0 1 1 0 8a4 4 0 1 1 0-8',
+ flow:'M6 8a3 3 0 1 0 0-6a3 3 0 1 0 0 6 M6 8v8 M6 22a3 3 0 1 0 0-6a3 3 0 1 0 0 6 M6 10q0 2 3 2h6 M18 15a3 3 0 1 0 0-6a3 3 0 1 0 0 6',
+ check:'M4 12l5 5L20 6',net:'M12 8v4 M5 16v-4h14v4 M9 2h6v6H9z M2 16h6v6H2z M16 16h6v6h-6z',
+ diff:'M4 7h6 M7 4v6 M14 17h6 M19 4L5 20',clock:'M12 7v5l4 2 M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20',
+ reset:'M3 4v6h6 M3 10a9 9 0 1 1 1 7',pause:'M8 5v14 M16 5v14'
+}
+const icon=k=>k?'<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+icons[k]+'"/></svg>':''
+const btn=(a,t,i='',css='',off=false)=>'<button data-act="'+a+'" class="'+css+'" '+(off?'disabled':'')+'>'+icon(i)+t+'</button>'
+const app=document.querySelector('#app'),modal=document.querySelector('dialog')
+const tasks=['PAY-184','PAY-191'], titles=['Refund only the amount paid','Audit refund dispatch']
+const nets=['Local · direct','Office · routed'], peers=['No tunnel','vpn-mac'], hash=f=>f?'b97ca21':'d234d60'
+const init=i=>({fixed:false,draft:false,net:i?0:1,down:false,paused:false,file:1,node:1,trace:false,compare:false,session:1,busy:false,
+ runs:i?[]:[{fixed:false,net:1,id:31,attached:false}]})
+let states=tasks.map((_,i)=>init(i)),id=0,s=states[0],view='files',capture='palette',previous='files',dark=false
+const owner=()=>id?'laptop':'build-02', workerNet=()=>nets[s.net]+(s.down?' · unavailable':'')
+const files=['RefundController','RefundService','PaymentGateway','RefundServiceTest']
+const amount=f=>f?'paidCents':'grossCents'
+const body=(n,f)=>[
+['package shop.payments;','','class RefundController {','    private RefundService service;','','    Receipt submit(Request request) {','        Payment payment = request.payment();','        return service.refund(payment);','    }','}'],
+['package shop.payments;','','import shop.gateway.PaymentGateway;','','final class RefundService {','    private final PaymentGateway gateway;','','    RefundService(PaymentGateway gateway) {','        this.gateway = gateway;','    }','','    Receipt refund(Payment payment) {','        long cents = payment.'+amount(f)+'();','','        if (cents <= 0) {','            throw new InvalidRefund();','        }','','        return gateway.refund(payment.id(), cents);','    }','}'],
+['package shop.gateway;','','public interface PaymentGateway {','    Receipt refund(String id, long cents);','}'],
+['package shop.payments;','','class RefundServiceTest {','    @Test','    void discountedOrder() {','        Payment order = paidAfterDiscount(5000, 4200);','        Receipt receipt = service.refund(order);','        assertEquals(4200, receipt.cents());','    }','}']][n]
+const nodes=f=>[['request.payment()',0,7,'value'],['payment.'+amount(f)+'()',1,13,'guard'],['cents > 0',1,15,'possible dispatch'],['gateway.refund(…)',2,4]]
+const route=k=>{s.node=k;s.file=nodes(s.trace)[k][1];view='files'}
+const netButton=()=>btn('net',workerNet()+' '+icon('down'),'net','plain '+(s.down?'bad':'good'))
+const tabs=[['files','Files','folder'],['terminal','Terminal','terminal'],['changes','Changes','diff'],['runs','Runs & Evidence','clock']]
+function shell(){
+ const steps=[['home','Tasks'],['files','Files'],['ide','Code-server'],['terminal','Terminal'],['changes','Changes'],['runs','Review']]
+ const active=view
+ const walkthrough='<nav aria-label="Walkthrough" class="bar walk"><div class="row"><b>Prototype</b><span class="dim"> · Sample data</span></div><div class="row">'+steps.map(([k,t])=>btn('go-'+k,t,'','jump '+(k===active?'current':''))).join('')+'</div><div class="row">'+btn('reset','Reset','reset','plain')+btn('theme',dark?'Light':'Dark','sun','plain')+'</div></nav>'
+ const busy=s.busy?'1 job':'0 jobs'
+ const nav='<div class="bar"><div class="row"><span class="brand">dev-tool</span><span class="dim wide">/</span>'+btn('go-home','Workspaces','','plain')+(view==='home'?'':'<span class="dim">/</span><b>'+tasks[id]+'</b>')+'</div>'+(view==='home'?'<span class="dim">Admin</span>':btn('pause',s.paused?'Resume agent writes':'Pause agent writes',s.paused?'run':'pause','plain mini'))+'</div>'
+ const task='<div class="intro"><div class="spread"><h1>'+titles[id]+'</h1>'+btn('go-ide','Open IDE','open','primary',s.down)+'</div><div class="meta"><span>'+icon('branch')+'payments / main</span><span>Base <code>f21dc91</code></span><span>Saved <code>'+hash(s.fixed)+'</code></span><span>'+icon('box')+owner()+'</span>'+netButton()+btn('runs',busy,'clock','plain')+'</div><nav class="tabs">'+tabs.map(([k,t,i])=>btn(k,t+(k==='changes'&&s.fixed?' (1)':''),i,'tab '+(view===k?'current':''))).join('')+'</nav></div>'
+ if(view==='ide')return '<div class="shell">'+walkthrough+ideCapture()+'</div>'
+ const bottom='<footer class="bar status"><div class="row"><span>'+icon('branch')+'main</span><span>'+owner()+' / '+tasks[id]+'</span>'+netButton()+'</div><div class="row"><span>Agent writes '+(s.paused?'paused':'enabled')+'</span><span>'+busy+'</span><span>Saved '+hash(s.fixed)+'</span></div></footer>'
+ const warn=(s.down?'<div role="status" class="notice">Office DNS unavailable. Private traffic is blocked. Admin is still connected. '+btn('net','Review network','','mini')+'</div>':'')+(s.draft!==s.fixed?'<div role="status" class="notice">RefundService.java has an unsaved edit. Runs and the agent see '+hash(s.fixed)+'. '+btn('save','Save change','','mini')+'</div>':'')
+ return '<div class="shell">'+walkthrough+(view==='home'?nav+home():nav+task+warn+({files:editor,terminal:terminal,changes:changes,runs:runs}[view])()+bottom)+'</div>'
+}
+const screens={
+ palette:['Command Palette','Press F1 in code-server and type Dev-tool to find a visualization or task command.'],
+ switch:['Switch workspace','Switch Workspace opens the other checkout. Save or discard dirty edits first.'],
+ context:['Task context','The Dev-tool sidebar keeps notes, playbooks and results together. Files use the native editor.'],
+ playbook:['Run playbook','The API, Kafka and prior run show 4200 cents. The PostgreSQL ledger shows 5000.'],
+ ide:['Flow Map','The existing Flow Map renderer opens in a native editor group beside the Java source.']
+}
+function ideCapture(){
+ const file='screenshots/workspace-concept-'+capture+'.png'
+ const links=Object.entries(screens).map(([id,[label]])=>btn('screen-'+id,label,'','mini '+(id===capture?'selected':''))).join('')
+ return '<div class="bar capture-bar">'+btn('admin','Back to Admin','back')+'<div class="row">'+links+'</div><a href="'+file+'" target="_blank" rel="noopener">Full size</a></div>'+
+ '<div class="bar capture-bar"><p>'+screens[capture][1]+'</p><span class="dim">Actual code-server capture · Offline fixtures</span></div>'+
+ '<main class="capture" tabindex="0"><img src="'+file+'" alt="'+screens[capture][1]+'"></main>'
+}
+function home(){return '<main class="center"><h1>Workspaces</h1><p class="dim">Resume a task in payments. Each task has its own files and runs.</p><div class="list">'+states.map((w,i)=>'<div class="item"><div class="fill"><b>'+tasks[i]+' &nbsp; '+titles[i]+'</b><small>payments / main · '+hash(w.fixed)+(w.draft!==w.fixed?' · Unsaved draft':'')+'</small></div><div>'+(i?'laptop':'build-02')+'<small>'+nets[w.net]+(w.down?' · unavailable':'')+'</small></div>'+btn('task'+i,'Resume','folder','mini')+'</div>').join('')+'</div></main>'}
+function editor(){
+ const hist=(s.trace!==s.fixed||s.draft!==s.fixed)&&s.node!==null, f=hist?s.trace:s.draft, n=s.file
+ const file=i=>btn('file'+i,files[i]+'.java'+(i===1&&s.draft!==s.fixed?' •':''),'file','file '+(n===i?'selected':''))
+ const tree='<aside class="tree"><h3>Explorer</h3><div class="folder">'+icon('folder')+'src / main / java</div>'+[0,1,2].map(file).join('')+'<div class="folder">'+icon('folder')+'src / test / java</div>'+file(3)+'<hr><h3>Task context</h3><div class="info dim">POST /refunds</div><div class="info dim">payments → gateway</div><div class="info dim">PostgreSQL · refunds</div><hr><h3>Last run</h3><div class="info">'+(s.runs.length?badge(s.runs[0]):'No runs yet')+'</div>'+btn('runs','View evidence','clock','link mini')+'</aside>'
+ const sel=s.node===null?0:nodes(s.trace)[s.node][2]
+ const lines=body(n,f).map((l,i)=>{
+ let formatted=l.replaceAll('<','&lt;').replace(/\b(package|import|public|private|class|interface|final|long|this|if|return|throw|new|void)\b/g,'<span class="kw">$1</span>').replace(/\b([A-Z]\w*)\b/g,'<span class="type">$1</span>').replace(/\b(\w+)(?=\()/g,'<span class="method">$1</span>')
+ if(i+1===sel&&n===1&&sel===13)formatted='        <span class="kw">long</span> cents = <mark>payment.'+amount(f)+'()</mark>;'
+ return '<span class="line '+(i+1===sel?'active':'')+'"><span class="num">'+(i+1)+'</span>'+formatted+'</span>'}).join('')
+ const edit=hist?btn('file1','Return to saved file','back','mini'):n===1?btn('edit',s.draft?'Use gross amount':'Use paid amount','diff','mini')+btn('save','Save','','mini',s.draft===s.fixed):''
+ const hint=hist?'Historical source · '+hash(s.trace):s.draft!==s.fixed?'Draft · save to update the shared tree':s.trace!==s.fixed?'Source changed · trace again':s.fixed?'Refund now uses the amount paid':'Discounted order refunded at full price'
+ const center='<main class="editor"><div class="spread tools"><b>'+files[n]+'.java</b><div class="row">'+edit+'</div></div><div class="path">src / '+(n===3?'test':'main')+' / java / shop / '+(n===2?'gateway':'payments')+' / '+files[n]+'.java</div><div class="source" tabindex="0">'+lines+'</div><div class="hint spread"><div><b>'+hint+'</b><p class="dim">Order total $50.00 &nbsp; · &nbsp; Paid $42.00 &nbsp; · &nbsp; Expected refund $42.00</p></div>'+btn('run',s.busy?'Running…':'Run tests','run','',!!s.busy||s.down||s.fixed!==s.draft)+'</div></main>'
+ return '<div class="layout">'+tree+center+trace()+'</div>'
+}
+function trace(){
+ const stale=s.trace!==s.fixed
+ const chain=nodes(s.trace).map(([v,n,l,e],i)=>btn('node'+i,'<span class="point"></span><span><code>'+v+'</code><small>'+files[n]+'.java · '+l+'</small></span>','','node '+(s.node===i?'selected ':'')+(i===2?'guard':''))+(e?'<div class="edge '+['','control','maybe'][i]+'">'+e+'</div>':'')).join('')
+ return '<aside class="trace"><div class="spread"><h3>'+icon('flow')+' &nbsp; Refund flow</h3>'+btn('trace',stale?'Re-trace':'Trace again','','mini',s.down||s.fixed!==s.draft)+'</div><p>Joern · Static path · <code>'+hash(s.trace)+'</code></p>'+(stale?'<div class="warn">Stale trace. Links open historical source.</div>':'')+'<div class="nodes">'+chain+'</div><p>Dispatch depends on the gateway implementation. Check the actual refund in the test run.</p><div class="compare">'+btn('compare',s.compare?'Hide comparison':'Compare with base','diff','plain mini')+(s.compare?'<code>Base &nbsp; grossCents()</code><code class="blue">Trace &nbsp;'+amount(s.trace)+'()</code><p>'+(s.trace?'The amount changes before the guard.':'Same expression as base.')+'</p>':'')+'</div></aside>'
+}
+function badge(r){
+ return '<span class="'+(r.fixed?'good':'bad')+'">'+(r.fixed?'Passed':'Failed')+'</span> · #'+r.id+(r.fixed!==s.fixed?' <b class="warn">· Stale source</b>':'')+(r.net!==s.net?' <b class="warn">· Other network</b>':'')
+}
+function terminal(){return '<main class="center fill"><div class="spread"><h2>Terminal</h2>'+netButton()+'</div><p class="dim">tmux &nbsp; / &nbsp; refund-'+s.session+' &nbsp; · &nbsp; '+owner()+' &nbsp; · &nbsp; Admin attached</p><pre class="tty"><b>payments</b> $ pwd\n/workspace/source\n\n<b>payments</b> $ git status --short\n'+(s.fixed?' M src/main/java/shop/payments/RefundService.java\n':'')+'\n<b>payments</b> $ ./check-fixture-network\n'+(!s.net?'Direct network only. No private routes configured.':s.down?'Private DNS unavailable. Request blocked.':'DNS   fixture.test     via vpn-mac    OK\nTCP   fixture.test     via vpn-mac    OK')+'\n\n<b>payments</b> $ _</pre><div class="spread"><span class="dim">Sample session. Terminal output is for investigation only.</span>'+btn('go-ide','Preview code-server','open')+'</div></main>'}
+function changes(){return '<main class="center fill"><div class="spread"><h2>Changes since main</h2>'+btn('files','Resume editing','back')+'</div><p class="dim">Base f21dc91 &nbsp; / &nbsp; Saved '+hash(s.fixed)+'</p>'+(s.fixed?'<b>RefundService.java</b><div class="diff"><div><code>  12    Receipt refund(Payment payment) {</code></div><div class="del"><code>− 13        long cents = payment.grossCents();</code></div><div class="add"><code>+ 13        long cents = payment.paidCents();</code></div><div><code>  14</code></div><div><code>  15        if (cents &lt;= 0) {</code></div></div><h3>Refund flow</h3><p>'+(s.trace?'The value reaching the gateway uses the paid amount. The positive amount guard stays in place.':'The trace predates this save. Re-trace to compare paths.')+'</p>':'<p>No saved changes. Open RefundService.java and try “Use paid amount”, then save.</p>')+'<div class="row">'+btn('file1','Open source','file')+btn('run',s.busy?'Running…':'Run tests','run','primary',!!s.busy||s.down||s.fixed!==s.draft)+'</div></main>'}
+function runs(){
+ const r=s.runs[s.index||0]
+ return '<main class="center fill"><div class="spread"><h2>Runs &amp; Evidence</h2><div class="row">'+btn('changes','Changes','diff')+(s.busy?btn('cancel','Cancel run','','mini'):btn('run','Run tests','run','primary',s.down||s.fixed!==s.draft))+'</div></div><p class="dim">Gradle · RefundServiceTest.discountedOrder · PostgreSQL Testcontainers</p>'+(s.busy?'<div role="status">Running on '+owner()+' · Snapshot '+hash(s.busy.fixed)+'…</div>':'')+
+ (!r?'<p>No results yet. Run tests on the saved snapshot.</p>':'<div class="list">'+s.runs.map((x,i)=>'<div class="item"><div><b>'+badge(x)+'</b><small>'+owner()+' · '+nets[x.net]+' · Snapshot '+hash(x.fixed)+'</small></div><span class="dim">'+(x.attached?'Attached to '+tasks[id]:'')+'</span>'+btn('result'+i,r===x?'Selected':'Inspect','','mini '+(r===x?'selected':''),r===x)+'</div>').join('')+'</div><div class="item"><div><h3>Run #'+r.id+' &nbsp; · &nbsp; '+(r.fixed?'1 passed':'1 failed')+'</h3><small>JUnit · Expected 4200 cents · Received '+(r.fixed?'4200':'5000')+' cents</small></div>'+btn('attach',r.attached?'Attached':'Attach to task',r.attached?'check':'','',r.attached)+'</div><details open><summary>Gradle log</summary><pre>./gradlew test --tests RefundServiceTest.discountedOrder\nPostgreSQL container ready\nRefundServiceTest &gt; discountedOrder() '+(r.fixed?'PASSED\nBUILD SUCCESSFUL':'FAILED\nexpected 4200 but was 5000\nBUILD FAILED')+'</pre></details><p><b>Observed in the fixture</b> &nbsp; The stored refund was $'+(r.fixed?'42':'50')+'.00. This checks the database separately from the returned receipt.</p>'+(r.attached?'<p class="good" role="status">Open WebUI can read run #'+r.id+' on task '+tasks[id]+'.</p>':''))+btn('file1','Resume editing','back','link')+'</main>'
+}
+function network(){
+ modal.innerHTML='<h2 id="modalHeading">Execution network</h2><p>'+owner()+' &nbsp; / &nbsp; '+workerNet()+'</p><div class="list"><div class="item">Peer <b>'+peers[s.net]+'</b></div><div class="item">Private routes <b>'+(!s.net?'None':s.down?'Blocked':'Healthy')+'</b></div><div class="item">DNS <b>'+(s.down?'Failed':s.net?'Split DNS healthy':'Local resolver')+'</b></div><div class="item">Admin ingress <b class="good">Connected</b></div></div><p>Switching ends shell sessions and restarts the active IDE on '+owner()+'. The checkout and saved evidence stay here.</p>'+(s.busy||s.fixed!==s.draft?'<p class="warn">Save drafts and finish or cancel the run before switching.</p>':'')+'<div class="row">'+btn('close','Cancel')+btn('switch','Switch to '+nets[1-s.net],'','primary',!!s.busy||s.fixed!==s.draft)+'</div>'+(s.net?btn('outage',s.down?'Restore DNS':'Simulate DNS failure','','link mini'):'')
+ if(!modal.open)modal.showModal()
+}
+function draw(focus){
+ document.body.classList.toggle('dark',dark)
+ app.innerHTML=shell()
+ if(focus)app.querySelector('[data-act="'+focus+'"]')?.focus({preventScroll:true})
+}
+document.addEventListener('click',e=>{
+ const button=e.target.closest('button')
+ if(!button||button.disabled)return
+ const a=button.dataset.act
+ if(a==='net')return network()
+ if(modal.open)modal.close()
+ if(a==='reset'){states=tasks.map((_,i)=>init(i));id=0;s=states[0];view='files';dark=false}
+ if(a==='theme')dark=!dark
+ if(a==='pause')s.paused=!s.paused
+ if(a.startsWith('task')){id=+a.slice(4);s=states[id];view='files'}
+ if(a.startsWith('go-')){
+   const dest=a.slice(3)
+   if(dest==='ide'){
+     if(view!=='ide')previous=view
+     capture='palette'
+   }
+   view=dest
+ }
+ if(a==='admin')view=previous
+ if(a.startsWith('screen-'))capture=a.slice(7)
+ if(tabs.some(t=>t[0]===a))view=a
+ if(/^file\d/.test(a)){s.file=+a.slice(4);s.node=null;view='files'}
+ if(a==='edit'){s.node=null;s.draft=!s.draft}
+ if(a==='save'){s.node=null;s.fixed=s.draft}
+ if(a==='compare')s.compare=!s.compare
+ if(a==='trace'){s.trace=s.fixed;route(1);s.compare=true}
+ if(a.startsWith('node')){route(+a.slice(4))}
+ if(a==='switch'){s.net=1-s.net;s.down=false;s.session++}
+ if(a==='outage'){s.down=!s.down;if(s.down)s.busy=false}
+ if(a==='run'){
+   const w=s,job={fixed:w.fixed,net:w.net,id:(w.runs[0]?.id??31)+1,attached:false}
+   w.busy=job;view='runs'
+   setTimeout(()=>{if(w.busy!==job)return;w.busy=false;w.runs.unshift(job);w.index=0;if(s===w){draw(document.activeElement.dataset.act);if(modal.open)network()}},1300)
+ }
+ if(a==='cancel')s.busy=false
+ if(a.startsWith('result'))s.index=+a.slice(6)
+ if(a==='attach')s.runs[s.index||0].attached=true
+ draw(a)
+ if(a.startsWith('node'))document.querySelector('.active')?.scrollIntoView({block:'nearest'})
+ if(a.startsWith('go-')||a==='run'||a==='admin'||a.startsWith('task'))window.scrollTo(0,0)
+})
+draw()
+</script>
+</body>
+</html>

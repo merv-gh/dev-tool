@@ -1,0 +1,49 @@
+{
+  "description": "Check the refund against the receipt and event",
+  "params": { "order": { "default": 1042 }, "baseline": { "required": true } },
+  "steps": [
+    {
+      "tool": "api_request_replay",
+      "args": { "request": {
+        "method": "GET",
+        "url": "https://shop.test/refunds/{{order}}"
+      }},
+      "as": "receipt",
+      "capture": { "paid": "response.body.value.paid" },
+      "assertions": [
+        { "name": "API responds", "path": "response.status", "op": "equal", "value": 200 }
+      ]
+    },
+    {
+      "tool": "pg_query",
+      "args": {
+        "env": "fixture",
+        "db": "payments",
+        "sql": "select cents from refunds where order_id = $1 limit 1",
+        "params": ["{{order}}"]
+      },
+      "as": "ledger",
+      "assertions": [
+        { "name": "Ledger matches payment", "path": "rows.0.cents", "op": "equal", "value": "{{paid}}" }
+      ]
+    },
+    {
+      "tool": "kafka_last",
+      "args": { "env": "fixture", "topic": "refunds", "n": 1 },
+      "as": "event",
+      "assertions": [
+        { "name": "Same order", "path": "rows.0.order", "op": "equal", "value": "{{order}}" },
+        { "name": "Event matches payment", "path": "rows.0.cents", "op": "equal", "value": "{{paid}}" }
+      ]
+    },
+    {
+      "tool": "result_read",
+      "args": { "id": "{{baseline}}", "all": true },
+      "as": "previous",
+      "assertions": [
+        { "name": "Same case", "path": "value.order", "op": "equal", "value": "{{order}}" },
+        { "name": "Baseline matches API", "path": "value.cents", "op": "equal", "value": "{{paid}}" }
+      ]
+    }
+  ]
+}

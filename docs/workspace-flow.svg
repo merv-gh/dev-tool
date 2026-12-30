@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="438" viewBox="0 0 1180 438" role="img" aria-labelledby="title description">
+<title id="title">One task, one checkout, shared evidence</title>
+<desc id="description">Admin, the IDE and Open WebUI edit the same saved files. A frozen snapshot feeds Joern analysis and Gradle tests. The results return to the same task. Later saves make older results historical.</desc>
+<defs>
+ <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto-start-reverse"><path fill="#526682" d="M0 0 8 4 0 8Z"/></marker>
+ <style>
+ text{font:16px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;fill:#253247}
+ .main{font-weight:650;font-size:19px}.muted{fill:#526175;font-size:15px}.label{font-weight:600;fill:#2457c5}
+ .box{fill:white;stroke:#cbd2df;stroke-width:1.5;rx:9px}
+ .line{fill:none;stroke:#526682;stroke-width:1.8;marker-end:url(#arrow)}
+ </style>
+</defs>
+<rect width="1180" height="438" fill="#fafbfc" rx="14"/>
+<text x="32" y="46" style="font-size:27px;font-weight:650">One task, one checkout, shared evidence</text>
+<text x="32" y="76" class="muted">PAY-184   /   Refund only the amount paid</text>
+<g text-anchor="middle">
+ <rect class="box" x="30" y="110" width="196" height="56"/><text x="128" y="144" class="main">Admin files</text>
+ <rect class="box" x="30" y="196" width="196" height="56"/><text x="128" y="230" class="main">IDE &amp; shell</text>
+ <rect class="box" x="30" y="282" width="196" height="56"/><text x="128" y="316" class="main">Open WebUI</text>
+ <path class="line" d="M226 138H250Q264 138 264 152V181Q264 194 277 194H301"/>
+ <path class="line" d="M226 224H301"/>
+ <path class="line" d="M226 310H250Q264 310 264 296V266Q264 254 276 254H301"/>
+ <rect x="304" y="161" width="200" height="126" rx="10" fill="#eaf1ff" stroke="#90adea"/>
+ <text x="404" y="197" class="main">Saved files</text><text x="404" y="226" class="label">build-02</text><text x="404" y="258" class="muted">One writable tree</text>
+ <path class="line" d="M504 224H554"/>
+ <rect class="box" x="557" y="180" width="146" height="88"/>
+ <text x="630" y="216" class="main">Snapshot</text><text x="630" y="244" class="muted">b97ca21</text>
+ <path class="line" d="M703 224H718Q731 224 731 211V166Q731 154 743 154H758"/>
+ <path class="line" d="M703 224H718Q731 224 731 237V282Q731 294 743 294H758"/>
+ <rect class="box" x="761" y="110" width="174" height="88"/>
+ <text x="848" y="146" class="main">Joern</text><text x="848" y="175" class="muted">Possible path</text>
+ <rect class="box" x="761" y="250" width="174" height="88"/>
+ <text x="848" y="286" class="main">Gradle</text><text x="848" y="315" class="muted">Test + DB check</text>
+ <path class="line" d="M935 154H949Q962 154 962 167V192Q962 205 975 205H987"/>
+ <path class="line" d="M935 294H949Q962 294 962 281V256Q962 243 975 243H987"/>
+ <rect x="990" y="161" width="160" height="126" rx="10" fill="#e6f5ee" stroke="#80b39c"/>
+ <text x="1070" y="195" class="main">Review</text><text x="1070" y="225">Diff + results</text><text x="1070" y="256" style="fill:#136949;font-weight:600">Attach to task</text>
+ <path class="line" d="M1070 287V376Q1070 395 1051 395H145Q128 395 128 378V342"/>
+ <rect x="290" y="377" width="605" height="36" fill="#fafbfc"/>
+ <text x="592" y="401">The agent sees the same run. A later save marks it stale.</text>
+</g>
+</svg>
