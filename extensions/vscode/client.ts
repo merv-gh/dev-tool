@@ -1,5 +1,6 @@
 import {request,RequestOptions} from 'node:http'
 import {randomUUID} from 'node:crypto'
+import {realpath} from 'node:fs/promises'
 
 export type TaskContext = {id:string; title:string}
 export type Workspace = {id:string; folder:string; ref:string; repo:string; contexts:TaskContext[]}
@@ -30,12 +31,12 @@ function post(target:RequestOptions, body:object, session?:string):Promise<{data
       })
     })
     req.on('error',reject)
-    req.setTimeout(155000,()=>req.destroy(Error('dev-tool timed out. Check run history before retrying.')))
+    req.setTimeout((body as any).method==='initialize'?5000:155000,()=>req.destroy(Error('dev-tool timed out. Check run history before retrying.')))
     req.end(JSON.stringify(body))
   })
 }
 
-export function client(port:number, socketPath=process.env.DT_IDE_SOCKET):Action {
+export function client(port:number, socketPath=process.env.DT_IDE_SOCKET,expectedHome?:string):Action {
   // The code-server container shares only this private socket with dt.
   if(socketPath)return async(action,args={})=>
     (await post({socketPath,path:'/ide'},{...args,action})).data.value
@@ -45,26 +46,34 @@ export function client(port:number, socketPath=process.env.DT_IDE_SOCKET):Action
   async function connect(){
     const id=randomUUID()
     const {data,session}=await post(target,{jsonrpc:'2.0',id,method:'initialize',params:{
-      protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'dev-tool.workspaces',version:'0.0.1'}
+      protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'dev-tool.workspaces',version:'0.0.3'}
     }})
     if(data?.id!==id || data.result?.serverInfo?.name!=='dt' ||
        data.result.capabilities?.experimental?.['dev-tool/ide']?.version!==1)
       throw Error('Start a desktop-compatible version of dt with --config on port '+port+'.')
     await post(target,{jsonrpc:'2.0',method:'notifications/initialized'},session)
+    if(expectedHome){
+      const current=await call(session,'configHome')
+      if(typeof current!=='string'||await realpath(current)!==expectedHome)
+        throw Error('A different dt config is running on port '+port+'. Stop it or change the MCP port.')
+    }
     return session
+  }
+  async function call(session:string|undefined,action:string,args={}){
+    const id=randomUUID()
+    const {data}=await post(target,{jsonrpc:'2.0',id,method:'dev-tool/ide',params:{...args,action}},session)
+    if(data?.id!==id || !data.result)throw Error('Invalid dev-tool reply')
+    return data.result.value
   }
   return async(action,args={})=>{
     const connection=connected??=connect()
     try{
       const session=await connection
-      const id=randomUUID()
-      const {data}=await post(target,{jsonrpc:'2.0',id,method:'dev-tool/ide',params:{...args,action}},session)
-      if(data?.id!==id || !data.result)throw Error('Invalid dev-tool reply')
-      return data.result.value
+      return await call(session,action,args)
     }catch(error){
       if(connection===connected)connected=undefined
       if((error as NodeJS.ErrnoException).code==='ECONNREFUSED')
-        throw Error('No local dev-tool on port '+port+'. Start dt --config /path/to/config.json and refresh Task Context.')
+        throw Object.assign(Error('No local dt on port '+port+'. Run Dev-tool: Set Up Local dt… or start dt --config /path/to/folder.'),{code:'ECONNREFUSED'})
       throw error
     }
   }

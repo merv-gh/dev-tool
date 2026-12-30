@@ -4,16 +4,37 @@ Use your existing desktop VS Code and one running `dt` process. The extension an
 
 ## Start
 
-1. Install `dev-tool-workspaces.vsix` once through **Extensions → … → Install from VSIX…**. You can also use `code --install-extension /path/to/dev-tool-workspaces.vsix`.
-2. Run the matching [standalone binary](single-user-runtime.md) with your trusted single-user config.
+1. Install `dev-tool-workspaces.vsix` through **Extensions → … → Install from VSIX…**.
+2. Run **F1 → Dev-tool: Set Up Local dt…**. Enter the absolute path to your trusted config folder, use the folder button, or paste the path to `config.json`. Press Enter.
+3. Open the Dev-tool sidebar. **Switch Workspace…** opens a registered checkout.
 
-   ```sh
-   dt --config ~/dev-tool/config.json
-   ```
+You only need to run setup once. A tagged release VSIX downloads the matching executable for macOS (Intel or Apple silicon), Linux x64 or Windows x64 from that same GitHub release. The offline VSIX carries the binary for the machine it was built on. Both verify the size and SHA-256 digest pinned in the extension before installing to VS Code's global storage. A verified cached copy works offline. No administrator access, shell startup scripts or PATH changes are needed.
 
-3. In a local VS Code window, press **F1 → Dev-tool: Switch Workspace…**. Select a registered checkout and review the folder trust prompt. The extension is disabled in Restricted Mode. Use **Dev-tool: Refresh Task Context** if dt started after VS Code.
+Choose a folder that already contains `config.json`. For example, enter `~/dev-tool` for this layout.
 
-The extension connects to `http://127.0.0.1:4000/mcp`. No extension-specific credentials or socket configuration are needed. For a different port, set `DT_PORT` when you start dt, change **Dev Tool › MCP Port** (`devTool.mcpPort`) in VS Code user settings, then reload the window. An editor running on an SSH host or in a development container treats that host as local.
+```text
+~/dev-tool/
+  config.json
+  .env
+  .env.lab
+  scripts/
+  cache/
+```
+
+The extension remembers the folder in its local VS Code profile. The existing dt config loader reads variable references from the sibling `.env` and resolves per-environment files, including `envFile` and `envFiles`, relative to that folder. The extension leaves those files in place. Only choose a trusted home because it can contain executable plugins.
+
+On later launches the extension starts dt automatically, or reuses the process serving that home. It reports a conflict if another config is already using the port. **Stop Local dt** turns off automatic startup and stops only the process this window started. Closing the owning window also stops that process. For multiple windows or agents that need to stay connected independently of the editor, use a separately managed process.
+
+### Use a running server
+
+If you already start dt yourself, skip setup. The extension connects to `http://127.0.0.1:4000/mcp`. Run **Dev-tool: Refresh Task Context** if dt started after VS Code. Either form works.
+
+```sh
+dt --config ~/dev-tool
+dt --config ~/dev-tool/config.json
+```
+
+For a different port, change **Dev Tool › MCP Port** (`devTool.mcpPort`) in VS Code user settings and reload the window. The extension sets `DT_PORT` when it starts dt. For a manually started process, set `DT_PORT` in the launching shell. An SSH or container extension host treats that machine as local. The supplied code-server container uses its existing socket and hides the desktop setup commands.
 
 ## Browse the sidebar
 
@@ -73,8 +94,11 @@ Authored `steps` work without Joern. An analyzed path is static evidence. Inspec
 flowchart LR
   Editor[Desktop VS Code] -->|native file reads and saves| Checkout[(Local checkout)]
   Editor --> Extension[Dev-tool extension]
+  Extension -->|first setup| Cache[Verified executable]
+  Cache -->|start with config folder| MCP
   Extension -->|dev-tool/ide| MCP[dt on loopback /mcp]
   Agent[MCP client] -->|one dt tool| MCP
+  MCP --> Config[config.json and .env files]
   MCP --> Checkout
   MCP --> Registry[Existing tools and renderers]
   Registry --> Files[(Task files, playbooks and evidence)]
@@ -82,17 +106,18 @@ flowchart LR
 
 The desktop client checks the `dev-tool/ide` capability at initialization. This MCP extension carries complete editor documents and rendered results outside model response budgets. Chat clients still see one callable tool. Older builds and the legacy HTTP server lack this capability. Any process with access to the trusted local MCP listener can make the same requests. Keep it on loopback.
 
-For the optional [code-server deployment](code-server.md), the same VSIX code uses the private socket already configured by Compose. The extension never starts another dt process.
+For the optional [code-server deployment](code-server.md), the same VSIX code uses the private socket already configured by Compose. In this mode Compose owns the dt process.
 
 ## Build and test from source
 
 Build the [standalone executable](single-user-runtime.md#start-on-the-laptop) from this branch first. With project dependencies installed, package the extension and run the test from the repository root.
 
 ```sh
-./extensions/vscode/package.sh
+./extensions/vscode/package.sh --offline
+DT_SETUP_TEST=1 node extensions/vscode/desktop-smoke.cjs
 node extensions/vscode/desktop-smoke.cjs
 ```
 
-The package is written to `extensions/vscode/out/dev-tool-workspaces.vsix`. The test uses the installed `code` CLI, a fresh VS Code profile and a temporary dt config. It needs a graphical desktop and a free port. Pass `DT_PORT=24882` to test a custom port. Set `DT_BINARY` or `VSCODE_CLI` to override the executable paths.
+Local packaging defaults to offline mode. The first run tests installation, automatic startup and shutdown. The second attaches to an existing server and verifies it stays running. The package is written to `extensions/vscode/out/dev-tool-workspaces.vsix`. The test uses the installed `code` CLI, a fresh VS Code profile and a temporary dt config. It needs a graphical desktop and a free port. Pass `DT_PORT=24882` to test a custom port. Set `DT_BINARY` or `VSCODE_CLI` to override the executable paths.
 
 The test seeds two checkouts via MCP, checks native and virtual file saves, runs a deliberate mismatch and a passing comparison against retained receipts, switches folders and verifies a saved visualization. It checks all eleven panel headers, switches environments, rebuilds a cached index, opens a declared TLA+ path and creates and edits playbooks from a topic. It uses no external services. The [container integration test](code-server.md#reproduce-the-integration-test) exercises HTTP, PostgreSQL, Kafka, Elasticsearch, Consul and optionally Joern.

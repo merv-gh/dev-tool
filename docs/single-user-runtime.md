@@ -9,10 +9,12 @@ Run **one MCP server on the laptop**. The laptop is already a worker. Add a Linu
 Start the laptop binary with the existing config. With no workers configured this is the entire setup.
 
 ```sh
-dt --config ~/dev-tool/config.json
+dt --config ~/dev-tool
 ```
 
-The [desktop VS Code extension](vscode.md) connects directly to this process. Install its VSIX once and use **Dev-tool: Switch Workspace…**.
+The folder must contain `config.json`. Passing that file directly works too. Keep `.env`, per-environment files and scripts in the same home.
+
+To let [desktop VS Code](vscode.md) manage the process, install the VSIX and run **Dev-tool: Set Up Local dt…** once. Choose your config folder. You can skip the terminal command in this mode.
 
 Register `http://127.0.0.1:4000/mcp` as a Streamable HTTP server. Set `DT_PORT` to change the laptop port. This listener serves only MCP. For a retained view, pass its final URL component as `id` to `result_read`. Use the legacy launcher if you want the admin site and HTML views.
 
@@ -22,7 +24,7 @@ To build the standalone executable from this branch, use Rust and an official No
 npm ci --ignore-scripts
 npm run build
 node native/embed.cjs
-native/target/release/dt --config ~/dev-tool/config.json
+native/target/release/dt --config ~/dev-tool
 ```
 
 The executable extracts the matching runtime to a private temporary directory and removes it on normal shutdown. Local-only use needs no SSH, Docker, external Node or Rust after building. Git and project-specific build tools may still be necessary. The development build from `cargo build --manifest-path native/Cargo.toml` uses installed Node and the checkout's `dist`.

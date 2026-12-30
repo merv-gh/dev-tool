@@ -7,6 +7,7 @@ const assert=require('node:assert/strict')
 const {chromium}=require('playwright')
 const binary=process.env.DT_BINARY||path.resolve(__dirname,'../../native/target/release/dt')
 const code=process.env.VSCODE_CLI||'code'
+const managed=process.env.DT_SETUP_TEST==='1'
 const vsix=path.join(__dirname,'out/dev-tool-workspaces.vsix')
 const artifacts=process.argv[2]
 if(artifacts)fs.mkdirSync(artifacts,{recursive:true})
@@ -54,7 +55,8 @@ async function main(){
   probe.listen(port,'127.0.0.1')
   await once(probe,'listening')
   await new Promise(resolve=>probe.close(resolve))
-  fs.writeFileSync(config,JSON.stringify({envs:{local:{},empty:{}},tools:{starters:false}}))
+  fs.writeFileSync(config,JSON.stringify({envs:{local:{},empty:{}},tools:{starters:false},files:{test:{path:'${FIXTURE_PATH}'}}}))
+  fs.writeFileSync(path.join(root,'.env'),'FIXTURE_PATH=cache/local/kafka\n')
   dt=spawn(binary,['--config',config],{env:{...env,DT_PORT:String(port)},stdio:['ignore','ignore','pipe']})
   let log=''
   dt.stderr.on('data',chunk=>{log=(log+chunk).slice(-1000)})
@@ -72,6 +74,11 @@ async function main(){
   const folder=value.find(w=>w.id===first.workspace).folder
   assert.ok(folder.startsWith(fs.realpathSync(root)+path.sep))
   console.log('Native dt and MCP ready, workspaces seeded')
+  if(managed){
+    const exited=once(dt,'exit')
+    dt.kill('SIGTERM')
+    await exited
+  }
   fs.mkdirSync(path.join(profile,'User'),{recursive:true})
   fs.writeFileSync(path.join(profile,'User/settings.json'),JSON.stringify({
     'window.dialogStyle':'custom','workbench.startupEditor':'none','telemetry.telemetryLevel':'off',
@@ -90,6 +97,10 @@ async function main(){
   await page.locator('.monaco-workbench').waitFor()
   console.log('VS Code desktop ready')
   await verify(first,second)
+  if(managed){
+    await waitFor(async()=>!(await rpc('ping').catch(()=>false)),'shutdown of extension-managed dt')
+    console.log('Verified Stop Local dt')
+  }else await rpc('ping')
 }
 async function capture(name){
   if(artifacts && page && !page.isClosed())await page.screenshot({path:path.join(artifacts,name+'.png')})
@@ -143,6 +154,19 @@ async function verify(first,second){
     console.log('Verified '+task.id+' run through MCP - '+status)
   }
   if(await page.locator('.auxiliarybar').first().isVisible())await command('Toggle Secondary Side Bar Visibility','View')
+  if(managed){
+    await side.click()
+    await row('Set Up Local dt').waitFor()
+    await command('Set Up Local dt')
+    await picker.getByText('Enter a trusted config folder',{exact:false}).first().waitFor()
+    const box=picker.locator('input:visible').first()
+    await box.fill(root)
+    await box.press('Enter')
+    await row('progress.md').waitFor({timeout:30000})
+    assert.match(JSON.stringify(await tool('files_list',{store:'test'})),/local-refunds.json/)
+    console.log('Verified managed installation, config folder and .env')
+    await command('Show Explorer','View')
+  }
   await page.locator('.explorer-folders-view').getByText('receipt.md',{exact:true}).first().click()
   await line('Order '+first.id).click()
   await page.keyboard.press(process.platform==='darwin'?'Meta+ArrowRight':'End')
@@ -191,5 +215,7 @@ async function verify(first,second){
   await page.locator('.tabs-container').getByText('Receipt '+second.id).first().waitFor()
   await frame.getByText(/4200/).first().waitFor()
   await require('./panel-smoke.cjs')({page,command,row,frame,capture,tool,script:second.script})
+  await command('Stop Local dt')
+  await page.getByText('Automatic startup is off.',{exact:false}).first().waitFor()
   console.log('Desktop VSIX verified with one standalone local dt')
 }

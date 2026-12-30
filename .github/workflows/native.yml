@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'native/**'
+      - 'extensions/vscode/**'
       - 'lib/placement.js'
       - 'lib/personal.js'
       - 'lib/peer-socket.js'
@@ -209,11 +210,21 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: 24
+          cache: npm
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: personal-*
           merge-multiple: true
           path: assets
+      - name: Pin all four laptop binaries in the desktop VSIX
+        run: |
+          npm ci --ignore-scripts
+          ./extensions/vscode/package.sh --release assets "$GITHUB_REF_NAME"
+          cp extensions/vscode/out/dev-tool-workspaces.vsix assets/
       - name: Publish personal binaries and the pinned Linux installer
         working-directory: assets
         env:

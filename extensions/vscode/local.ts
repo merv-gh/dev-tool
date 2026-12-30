@@ -1,0 +1,133 @@
+import * as vscode from 'vscode'
+import {spawn,ChildProcess} from 'node:child_process'
+import {homedir} from 'node:os'
+import {basename,dirname,isAbsolute,join} from 'node:path'
+import {realpath,stat} from 'node:fs/promises'
+import {setTimeout as delay} from 'node:timers/promises'
+import {client,Action} from './client'
+const {install}=require('./runtime.cjs')
+const key='localConfigFolder'
+const w=vscode.window
+
+async function folder(value:string) {
+  const name=value.trim().replace(/^~(?=[/\\])/,()=>homedir())
+  if(!isAbsolute(name))throw Error('Choose an absolute path to a folder or config.json.')
+  const dir=(await stat(name)).isDirectory()?name:basename(name)==='config.json'?dirname(name):''
+  if(!dir||!(await stat(join(dir,'config.json')).catch(()=>undefined))?.isFile())
+    throw Error('Choose a folder containing config.json or the file itself.')
+  return realpath(dir)
+}
+
+function choose(saved?:string):Promise<string|undefined>{
+  return new Promise(resolve=>{
+    const box=w.createInputBox()
+    box.title='Set Up Local dt'
+    box.prompt='Enter a trusted config folder or config.json. Press Enter to install and start dt automatically.'
+    box.value=saved||''
+    box.placeholder=join(homedir(),'dev-tool')
+    box.buttons=[{iconPath:new vscode.ThemeIcon('folder-opened'),tooltip:'Browse for config folder'}]
+    box.ignoreFocusOut=true
+    box.onDidTriggerButton(async()=>{
+      const picked=await w.showOpenDialog({canSelectFiles:false,canSelectFolders:true,canSelectMany:false,openLabel:'Use config folder'})
+      if(picked)box.value=picked[0].fsPath
+    })
+    box.onDidAccept(async()=>{
+      try{resolve(await folder(box.value));box.hide()}
+      catch(e){box.validationMessage=(e as Error).message}
+    })
+    box.onDidHide(()=>{resolve(undefined);box.dispose()})
+    box.show()
+  })
+}
+
+// Own only children launched by this extension host. Never signal a PID from disk.
+export function desktop(context:vscode.ExtensionContext,port:number):Action {
+  let child:ChildProcess|undefined
+  let abort:AbortController|undefined
+  let closed=false
+  const stop=async()=>{
+    abort?.abort()
+    const proc=child
+    if(!proc)return
+    child=undefined
+    const ended=new Promise<void>(resolve=>proc.once('close',()=>resolve()))
+    proc.kill()
+    await Promise.race([ended,delay(2500)])
+  }
+  context.subscriptions.push({dispose(){closed=true;void stop()}})
+  async function start(home:string):Promise<Action>{
+    home=await folder(home)
+    const invoke=client(port,'',home)
+    async function listening(){
+      try{await invoke('configHome');return true}
+      catch(e){
+        if((e as NodeJS.ErrnoException).code==='ECONNREFUSED')return false
+        throw e
+      }
+    }
+    if(await listening())return invoke
+    if(closed)throw Error('Extension closed')
+    const controller=abort=new AbortController()
+    try{
+      const exe=await w.withProgress({location:vscode.ProgressLocation.Notification,title:'Preparing local dt',cancellable:true},async(progress,token)=>{
+        token.onCancellationRequested(()=>controller.abort())
+        let last=0
+        return install({manifest:context.extension.packageJSON.devToolRuntime,
+          extension:context.extensionPath,storage:context.globalStorageUri.fsPath,signal:controller.signal,
+          progress:(n:number,total:number)=>{
+            const percent=Math.floor(100*n/total)
+            if(percent>last){progress.report({increment:percent-last,message:percent+'%'});last=percent}
+          }})
+      })
+      controller.signal.throwIfAborted()
+      // Keep inherited storage overrides from splitting this home across installations.
+      const env={...process.env,DT_PORT:String(port)}
+      for(const name of ['HOME','CONFIG_DIR','CACHE_DIR','REPOS_DIR','PASSPORTS_DIR','PLUGINS_DIR','SCRIPTS_DIR','VIEWS_DIR','WORK_DIR','BUILD_DIR'])
+        delete (env as NodeJS.ProcessEnv)['DT_'+name]
+      const proc=child=spawn(exe,['--config',home],{cwd:home,env,stdio:'ignore',windowsHide:true})
+      let error:Error|undefined
+      proc.once('error',e=>{error=e})
+      proc.once('close',()=>{if(child===proc)child=undefined})
+      for(let i=0;i<200;i++){
+        await delay(150)
+        controller.signal.throwIfAborted()
+        if(error)throw error
+        if(proc.exitCode!==null||proc.signalCode)break
+        if(await listening())return invoke
+      }
+      throw Error('dt could not start on port '+port+'. Check config.json and the local profile, or run dt --config with this folder for diagnostics.')
+    }catch(e){await stop();throw e}
+    finally{abort=undefined}
+  }
+  const saved=context.globalState.get<string>(key)
+  let current=saved?start(saved):Promise.resolve(client(port,''))
+  current.catch(()=>{})
+  let busy=false
+  function register(id:string,fn:()=>Promise<void>){
+    context.subscriptions.push(vscode.commands.registerCommand('devTool.'+id,async()=>{
+      if(busy)return
+      busy=true
+      try{await current.catch(()=>{});await fn()}
+      catch(e){void w.showErrorMessage((e as Error).message)}
+      finally{busy=false}
+    }))
+  }
+  register('setup',async()=>{
+    const home=await choose(context.globalState.get<string>(key))
+    if(!home)return
+    if(child&&home!==context.globalState.get(key))throw Error('Stop Local dt before changing config folders.')
+    const next=await start(home)
+    current=Promise.resolve(next)
+    await context.globalState.update(key,home)
+    await vscode.commands.executeCommand('devTool.refresh')
+    void w.showInformationMessage('Local dt ready on port '+port+' · '+home)
+  })
+  register('stop',async()=>{
+    await context.globalState.update(key,undefined)
+    const owned=!!child
+    await stop()
+    current=Promise.resolve(client(port,''))
+    void w.showInformationMessage((owned?'Stopped local dt. ':'No process started by this window. ')+'Automatic startup is off.')
+  })
+  return async(action,args)=>(await current)(action,args)
+}

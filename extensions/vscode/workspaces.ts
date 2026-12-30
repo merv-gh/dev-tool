@@ -2,6 +2,7 @@ import * as vscode from 'vscode'
 import {execFile} from 'node:child_process'
 import {realpathSync} from 'node:fs'
 import {panels} from './panels'
+import {desktop} from './local'
 import {client,Action,Workspace,TaskContext} from './client'
 import {isDeepStrictEqual} from 'node:util'
 import {createHash} from 'node:crypto'
@@ -80,7 +81,10 @@ class Files implements vscode.FileSystemProvider {
 
 export function workspaces(context:vscode.ExtensionContext, preview:Preview|undefined,
   show:(key:string,title:string,html:string)=>void) {
-  const invoke=client(vscode.workspace.getConfiguration('devTool').get<number>('mcpPort',4000))
+  const port=vscode.workspace.getConfiguration('devTool').get<number>('mcpPort',4000)
+  const local=!preview&&!process.env.DT_IDE_SOCKET
+  const invoke=local?desktop(context,port):client(port)
+  if(local)void vscode.commands.executeCommand('setContext','devTool.desktop',true)
   let active: Workspace|undefined, selected: TaskContext|undefined
   const discover=async ():Promise<Workspace[]>=>preview?preview.tasks.map(t=>({...t,contexts:[t],repo:'payments',ref:'main'})):invoke('workspaces')
   const call:Action=async(action,args={})=>{
@@ -124,7 +128,8 @@ export function workspaces(context:vscode.ExtensionContext, preview:Preview|unde
       async getChildren(parent) {
         if(parent)return parent.children||[]
         try{await loading}catch(error){
-          return [{label:(error as Error).message,kind:'retry'}]
+          const retry={label:(error as Error).message,kind:'retry'}
+          return local&&section==='context'?[{label:'Set Up Local dt…',kind:'setup'},retry]:[retry]
         }
         if(section!=='context' && (!active||!selected))return []
         if(!active)return [{label:'Switch Workspace…',kind:'switch'}]
@@ -152,7 +157,8 @@ export function workspaces(context:vscode.ExtensionContext, preview:Preview|unde
         const item=new vscode.TreeItem(row.label,row.children?vscode.TreeItemCollapsibleState.Expanded:vscode.TreeItemCollapsibleState.None)
         item.contextValue=row.kind
         const action=(command:string,title:string)=>({command,title,arguments:[row.file]})
-        if(row.kind==='retry')item.command=action('devTool.refresh','Retry')
+        if(row.kind==='setup')item.command=action('devTool.setup','Set Up Local dt')
+        else if(row.kind==='retry')item.command=action('devTool.refresh','Retry')
         else if(row.kind==='switch')item.command=action('devTool.switchWorkspace','Switch Workspace')
         else if(row.kind==='select')item.command=action('devTool.selectContext','Select Task Context')
         else if(row.kind==='browse')item.command=action('devTool.browseScripts','Open Saved Playbook')
