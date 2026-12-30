@@ -1,3 +1,15 @@
+// VS Code can inherit another installation's settings. Windows environment
+// names are case insensitive, including when the editor passes a plain object.
+function localEnvironment(source,port){
+  const env={DT_PORT:String(port)}
+  for(const [name,value] of Object.entries(source)){
+    const key=name.toUpperCase()
+    if(key==='DT_SSH_CONFIG')env.DT_SSH_CONFIG=value
+    else if(!key.startsWith('DT_'))env[name]=value
+  }
+  return env
+}
+
 // Startup stderr can contain config values and plugin output. Show only known
 // diagnostics and numeric locations, never the raw text.
 function startupFailure(log,port,exit){
@@ -9,7 +21,7 @@ function startupFailure(log,port,exit){
     return prefix+'Personal mode needs a separate local config.json. Check '+(reason||'server.securityProfile, server.apiKey, DT_API_KEY and server.accessTokens')+'. Keep protected server settings in their own folder.'
   }
   if(/Legacy test targets and runner URLs/.test(log))
-    return prefix+'Use a local config without tests.targets, tests.runnerUrl or DT_RUNNER_URL.'
+    return prefix+'Use a local config without tests.targets or tests.runnerUrl.'
   if(/another laptop process owns this worker/.test(log))
     return prefix+'Another dt process already owns a worker in this config.'
   if(/expected execution\.workers\.<name>\.ssh/.test(log))
@@ -22,4 +34,4 @@ function startupFailure(log,port,exit){
     return prefix+'Check access to the config, cache and temporary folders.'
   return prefix+(exit===null?'Timed out waiting for MCP on port '+port+'.':'Process exited with code '+exit+'.')+' Run dt --config with this folder for diagnostics.'
 }
-module.exports={startupFailure}
+module.exports={localEnvironment,startupFailure}

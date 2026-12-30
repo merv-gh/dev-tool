@@ -90,6 +90,17 @@ test('local MCP, registry, cache, real build and restart',async t=>{
   await f.stop();await f.start();
   assert.match(JSON.stringify(await f.call('result_read',{id:run.view.split('/').at(-1),all:true})),/passed/);
 });
+test('personal startup ignores inherited server credentials, team policy and runner settings',async t=>{
+  const f=await fixture(t,{},{
+    DT_API_KEY:'inherited-test-only',DT_SECURITY_PROFILE:'team',DT_TRUST_NETWORK:'1',
+    DT_RUNNER_URL:'http://127.0.0.1:1',DT_RUNNER_TOKEN:'inherited-test-only'
+  });
+  await f.start(f.home);
+  assert.deepEqual((await f.rpc('tools/list')).tools.map(x=>x.name),['dt']);
+  const run=await f.call('test_run',{workspace:'orders'});
+  assert.equal(run.outcome,'passed',JSON.stringify(run));
+  assert.equal(run.execution.host.placement,'local');
+});
 test('shipped config and blank example API key start in personal mode',async t=>{
   const f=await fixture(t);
   for(const name of ['config.json','.env']){

@@ -79,6 +79,15 @@ test('all eleven native views share the same container and expose actions throug
     assert.ok(commands.has(command(id)),id);
 });
 
+test('desktop setup and deployment only pass the chosen dt port and SSH config',()=>{
+  const {localEnvironment}=require('../extensions/vscode/startup.cjs');
+  const system={Path:'tools',SystemRoot:'windows',HOME:'user',SSH_AUTH_SOCK:'agent',DB_PASS:'fixture'};
+  const source=Object.freeze({...system,DT_HOME:'other',dt_Cache_dir:'other',dt_PORT:'4000',DT_API_KEY:'old',
+    DT_SECURITY_PROFILE:'team',DT_RUNNER_URL:'old',DT_NATIVE_URL:'old',Dt_SSH_Config:'hosts'});
+  assert.deepEqual(localEnvironment(source,4400),{...system,DT_PORT:'4400',DT_SSH_CONFIG:'hosts'});
+  assert.deepEqual(localEnvironment(system,4000),{...system,DT_PORT:'4000'});
+});
+
 test('desktop startup reports a safe cause, without config contents or raw process output',()=>{
   const {startupFailure}=require('../extensions/vscode/startup.cjs');
   const message=log=>startupFailure('secret=never-show\n'+log+'\nError: MCP server exited',4400,1);

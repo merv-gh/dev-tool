@@ -7,7 +7,7 @@ import {realpath,stat} from 'node:fs/promises'
 import {setTimeout as delay} from 'node:timers/promises'
 import {client,Action} from './client'
 const {install}=require('./runtime.cjs')
-const {startupFailure}=require('./startup.cjs')
+const {localEnvironment,startupFailure}=require('./startup.cjs')
 const key='localConfigFolder'
 const w=vscode.window
 
@@ -85,10 +85,7 @@ export function desktop(context:vscode.ExtensionContext,port:number):Action {
     try{
       const exe=await prepare(controller)
       controller.signal.throwIfAborted()
-      // Keep inherited storage overrides from splitting this home across installations.
-      const env={...process.env,DT_PORT:String(port)}
-      for(const name of ['HOME','CONFIG_DIR','CACHE_DIR','REPOS_DIR','PASSPORTS_DIR','PLUGINS_DIR','SCRIPTS_DIR','VIEWS_DIR','WORK_DIR','BUILD_DIR'])
-        delete (env as NodeJS.ProcessEnv)['DT_'+name]
+      const env=localEnvironment(process.env,port)
       const proc=child=spawn(exe,['--config',home],{cwd:home,env,stdio:['ignore','ignore','pipe'],windowsHide:true})
       let error:Error|undefined
       proc.once('error',e=>{error=e})
@@ -154,7 +151,8 @@ export function desktop(context:vscode.ExtensionContext,port:number):Action {
       throw Error('Save config.json before deploying a worker.')
     const exe=proc?.spawnfile||await prepare(new AbortController())
     const {stdout,stderr}=await w.withProgress({location:vscode.ProgressLocation.Notification,title:'Deploying '+name+' to '+host},
-      ()=>promisify(execFile)(exe,['deploy-worker',host,'--name',name,'--config',home],{windowsHide:true,encoding:'utf8',maxBuffer:16*1024*1024}))
+      ()=>promisify(execFile)(exe,['deploy-worker',host,'--name',name,'--config',home],{
+        env:localEnvironment(process.env,port),windowsHide:true,encoding:'utf8',maxBuffer:16*1024*1024}))
     const result=JSON.parse(stdout)
     let message='Worker '+name+' installed on '+host+'.'
     if(stderr.includes('Network proxy only'))message+=' Network proxy only until Docker is available.'

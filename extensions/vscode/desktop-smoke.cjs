@@ -86,6 +86,9 @@ async function main(){
     const exited=once(dt,'exit')
     dt.kill('SIGTERM')
     await exited
+    // Simulate starting the editor from a shell used for a different server.
+    Object.assign(env,{DT_HOME:profile,DT_CACHE_DIR:path.join(profile,'wrong-cache'),DT_PORT:'1',
+      DT_SECURITY_PROFILE:'team',DT_API_KEY:'fixture-only',DT_RUNNER_URL:'http://127.0.0.1:1'})
   }
   fs.mkdirSync(path.join(profile,'User'),{recursive:true})
   fs.writeFileSync(path.join(profile,'User/settings.json'),JSON.stringify({
@@ -164,6 +167,8 @@ async function verify(first,second){
   }
   if(await page.locator('.auxiliarybar').first().isVisible())await command('Toggle Secondary Side Bar Visibility','View')
   if(managed){
+    const configFiles=[config,path.join(root,'.env')]
+    const original=configFiles.map(file=>fs.readFileSync(file,'utf8'))
     await side.click()
     await row('Set Up Local dt').waitFor()
     await command('Set Up Local dt')
@@ -173,7 +178,13 @@ async function verify(first,second){
     await box.press('Enter')
     await row('progress.md').waitFor({timeout:30000})
     assert.match(JSON.stringify(await tool('files_list',{store:'test'})),/local-refunds.json/)
-    console.log('Verified managed installation, config folder and .env')
+    assert.deepEqual(configFiles.map(file=>fs.readFileSync(file,'utf8')),original)
+    assert.ok(!fs.existsSync(env.DT_CACHE_DIR))
+    const storage=path.join(profile,'User','globalStorage','dev-tool.workspaces')
+    const files=fs.readdirSync(storage,{recursive:true})
+    assert.ok(files.some(name=>/^dt(\.exe)?$/.test(path.basename(name))))
+    assert.ok(!files.some(name=>/^(config\.json|\.env(\..*)?)$/i.test(path.basename(name))))
+    console.log('Verified managed installation, unchanged config and .env, no copies in global storage')
     if(deploy){
       await command('Deploy Worker over SSH')
       await picker.getByText('Trusted Linux x64 SSH destination',{exact:false}).first().waitFor()

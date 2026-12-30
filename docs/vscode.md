@@ -21,7 +21,9 @@ Choose a folder that already contains `config.json`. For example, enter `~/dev-t
   cache/
 ```
 
-The extension remembers the folder in its local VS Code profile. The existing dt config loader reads variable references from the sibling `.env` and resolves per-environment files, including `envFile` and `envFiles`, relative to that folder. The extension leaves those files in place. Only choose a trusted home because it can contain executable plugins.
+The extension remembers the folder path in your VS Code profile. On Windows, VS Code's global storage under AppData holds the verified executable. Setup never copies your config or secrets there. dt reads `config.json`, the sibling `.env` and any relative `envFile` or `envFiles` in place. Choose a trusted folder because it can contain executable plugins.
+
+When VS Code starts dt or deploys a worker, it sets `DT_PORT` from **Dev Tool › MCP Port** and keeps `DT_SSH_CONFIG` for SSH aliases. Other inherited `DT_*` variables are ignored. Put any `DT_*` values that your config references in the folder's `.env`. Ordinary environment variables such as `PATH` and `JAVA_HOME` still work.
 
 On later launches the extension starts dt automatically, or reuses the process serving that home. It reports a conflict if another config is already using the port. **Stop Local dt** turns off automatic startup and stops only the process this window started. Closing the owning window also stops that process. For multiple windows or agents that need to stay connected independently of the editor, use a separately managed process.
 
@@ -32,10 +34,12 @@ If setup reports that a server requires authentication, check **Dev Tool › MCP
 To check startup independently of your service settings, create a new folder with only this `config.json` and select it in **Set Up Local dt…**.
 
 ```json
-{"envs":{"local":{}},"server":{"securityProfile":"local"}}
+{"envs":{"local":{}}}
 ```
 
-If this works, check the original profile. Personal mode uses a local config without server credentials, legacy test targets or a runner URL. Keep any protected installation in its own folder. In v0.3.4 the example's `server.apiKey` placeholder prevents startup even with an explicitly blank `DT_API_KEY=`. For a local-only copy with no key, omit that property. Keep database and service credentials in the sibling `.env`.
+Personal mode needs no `server` or `tests` section. The shipped template also works with the blank `DT_API_KEY=` in `.env.example` copied to `.env`. Keep explicitly protected servers, legacy test targets and runner URLs in their existing installations.
+
+To upgrade from v0.3.4, install the new VSIX over the existing extension and reload the window. If setup previously failed, run **Dev-tool: Set Up Local dt…** again with your original folder. No AppData cleanup or separate binary install is needed.
 
 ### Windows x64
 

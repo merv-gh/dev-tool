@@ -182,7 +182,9 @@ sequenceDiagram
 
 ### Migration limits
 
-Personal mode requires a local `config.json` without configured access tokens, an API key declaration, paired targets or runner URLs. Existing team homes, pinned VPN policies, database leases and owner-scoped workspaces stay with the [protected launcher](native-executor.md). No accounts, workspaces or credentials are merged or rewritten. There is no automatic conversion of paired homes. Do not remove protections from a shared installation to make it work in personal mode.
+Personal mode only needs a local `config.json`, for example `{"envs":{"local":{}}}`. The `dt --config` launcher ignores inherited server keys, security profiles, network trust and runner credentials or URLs. The shipped template works with the explicitly blank `DT_API_KEY=` in its sibling `.env`.
+
+Use the [protected launcher](native-executor.md) for homes with a team profile, configured access tokens or API keys, paired targets or runner URLs. Existing team homes, pinned VPN policies, database leases and owner-scoped workspaces stay separate. No accounts, workspaces or credentials are merged or rewritten. Do not remove protections from a shared installation to make it work in personal mode.
 
 Worker routing supports the managed Linux build network and individual supported connectors. It cannot redirect arbitrary native processes, change OS routes or establish a VPN. The worker service uses fixed loopback ports 4101 and 4102 and accepts SSH reverse forwards on 14000 and 14200. Use one session per worker host. Laptop-side ports for peer connections are allocated dynamically.
 

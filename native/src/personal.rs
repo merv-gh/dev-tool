@@ -32,7 +32,15 @@ pub async fn start(input: PathBuf) -> Result<()> {
     ensure!(port > 0, "invalid laptop port");
     let catalog = crate::catalog::Service::new(home, false).await?;
     catalog.configure(&mut node)?;
+    // A personal MCP process never joins an inherited server or runner.
+    // Credentials explicitly configured in this home are still checked.
     for key in [
+        "DT_API_KEY",
+        "DT_SECURITY_PROFILE",
+        "DT_TRUST_NETWORK",
+        "DT_RUNNER_URL",
+        "DT_RUNNER_TOKEN",
+        "DT_NATIVE_ADMISSION",
         "DT_NATIVE_URL",
         "DT_NATIVE_TOKEN",
         "DT_NATIVE_SEMANTIC",
