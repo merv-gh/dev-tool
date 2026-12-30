@@ -181,3 +181,18 @@ npm run build:check
 ```
 
 The [independent suite](../test/independent/README.md) uses disposable homes, protocol fixtures and local OpenSSH. A synthetic worker confirms dispatch and return traffic. A real Linux build with VPN, an installed systemd service and the Open WebUI container still need host-level verification.
+
+## Verification on Intel macOS
+
+The six stages were checked separately on this branch. Counts overlap because later runs repeated earlier checks.
+
+| Stage | Observed result |
+| --- | --- |
+| 1 | 17 placement, Node target, native runner and workspace checks passed. Config's mutually reachable group returned to 3 modules. |
+| 2 | 5 checks passed, including startup from an isolated home, actual Node execution and retained result reads after restart. |
+| 3 | 12 checks passed including the worker fixture and legacy protected launcher tests. |
+| 4 | 61 Rust tests passed. The two-worker and disconnected-peer cases passed with synthetic provider endpoints. |
+| 5 | The embedded development executable passed 5 end-to-end checks. The installer lifecycle test passed with mocked Linux services. |
+| 6 | The full local JS run across 228 files passed 1,690 tests with 16 skipped. Rust passed 61 tests. The optimized standalone binary, placement and installer run passed 11 checks including empty PATH startup and SIGTERM cleanup. Formatting, Clippy, documentation links and bundle freshness passed. |
+
+The protected-mode comparison was rerun against `525b331` using the implementation at `3818e27`. All case outcomes matched the earlier recorded results, including the known failures. Baseline and laptop each passed 84/87, and the worker passed 93/99. See [the earlier review](executor-comparison.md) for individual failures. This rerun compared behavior only. The coverage figures in the review are historical.

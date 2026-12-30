@@ -41,16 +41,16 @@ async function fixture(t,extra={},env={}) {
     if(result.isError)throw Error(text);
     try{return JSON.parse(text);}catch{return text;}
   }
-  async function stop(){
+  async function stop(signal='SIGINT'){
     if(child && child.exitCode===null && !child.signalCode){
       const ended=once(child,'exit');
-      child.kill('SIGINT');
+      child.kill(signal);
       await ended;
     }
   }
   t.after(async()=>{await stop();fs.rmSync(home,{recursive:true,force:true});});
   async function start(){
-    const clean={PATH:process.env.PATH,HOME:home,DT_PORT:String(port),DT_LOG:'quiet',...env};
+    const clean={PATH:process.env.PATH,HOME:home,TMPDIR:home,DT_PORT:String(port),DT_LOG:'quiet',...env};
     if(process.platform==='win32')Object.assign(clean,{SystemRoot:process.env.SystemRoot,TEMP:os.tmpdir()});
     child=spawn(binary,['--config',file],{cwd:home,env:clean,stdio:['ignore','ignore','pipe']});
     child.stderr.on('data',d=>{log+=d;});
@@ -219,3 +219,12 @@ test('actual OpenSSH verifies a disposable host, probes and reverse forwards MCP
   for await(const data of channel)reply+=data;
   assert.match(reply,/"name":"dt"/);
 });
+
+test('embedded MCP needs no tools on PATH and cleans up on SIGTERM',
+  {skip:!process.env.DT_BINARY || process.platform==='win32'},async t=>{
+    const f=await fixture(t,{}, {PATH:''});
+    await f.start();
+    assert.deepEqual((await f.rpc('tools/list')).tools.map(v=>v.name),['dt']);
+    await f.stop('SIGTERM');
+    assert.equal(fs.readdirSync(f.home).some(name=>name.startsWith('dt-runtime-')),false);
+  });
