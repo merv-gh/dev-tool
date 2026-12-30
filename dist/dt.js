@@ -3482,7 +3482,7 @@ var require_package = __commonJS({
   "package.json"(exports2, module2) {
     module2.exports = {
       name: "dev-tool",
-      version: "0.3.1",
+      version: "0.3.2",
       description: "Read-only, agent-friendly tools for a microservice environment: Postgres/ES/Kafka/Consul index with usages, service passports, logs, PRs. OpenAPI + MCP + admin UI.",
       bin: {
         dt: "cli.js"

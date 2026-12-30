@@ -43,12 +43,12 @@ async function fixture(t,extra={},env={}) {
   }
   async function stop(signal='SIGINT'){
     if(child && child.exitCode===null && !child.signalCode){
-      const ended=once(child,'exit');
+      const ended=once(child,'close');
       child.kill(signal);
       await ended;
     }
   }
-  t.after(async()=>{await stop();fs.rmSync(home,{recursive:true,force:true});});
+  t.after(async()=>{await stop();await fs.promises.rm(home,{recursive:true,force:true,maxRetries:10,retryDelay:100});});
   async function start(config=file){
     const clean={PATH:process.env.PATH,HOME:home,TMPDIR:home,DT_PORT:String(port),DT_LOG:'quiet',...env};
     if(process.platform==='win32')Object.assign(clean,{SystemRoot:process.env.SystemRoot,TEMP:os.tmpdir()});
@@ -68,7 +68,7 @@ test('config directory and config.json share the same home and sibling .env',asy
   for(const name of [f.home,'config.json']){
     await f.start(name);
     const home=(await f.rpc('dev-tool/ide',{action:'configHome'})).value;
-    assert.equal(fs.realpathSync(home),fs.realpathSync(f.home));
+    assert.equal(fs.realpathSync.native(home),fs.realpathSync.native(f.home));
     assert.match(JSON.stringify(await f.call('files_list',{store:'receipts'})),/from-dotenv.txt/);
     await f.stop();
   }
