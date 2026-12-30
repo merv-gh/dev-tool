@@ -8,7 +8,7 @@ Use your existing desktop VS Code and one running `dt` process. The extension an
 2. Run **F1 → Dev-tool: Set Up Local dt…**. Enter the absolute path to your trusted config folder, use the folder button, or paste the path to `config.json`. Press Enter.
 3. Open the Dev-tool sidebar. **Switch Workspace…** opens a registered checkout.
 
-You only need to run setup once. A tagged release VSIX downloads the matching executable for macOS (Intel or Apple silicon), Linux x64 or Windows x64 from that same GitHub release. The offline VSIX carries the binary for the machine it was built on. Both verify the size and SHA-256 digest pinned in the extension before installing to VS Code's global storage. A verified cached copy works offline. No administrator access, shell startup scripts or PATH changes are needed.
+You only need to run setup once. A tagged release VSIX downloads the matching executable for macOS (Intel or Apple silicon), Linux x64 or Windows x64 from that same GitHub release. The offline VSIX carries the binary for its target platform. Both verify the size and SHA-256 digest pinned in the extension before installing to VS Code's global storage. A verified cached copy works offline. No administrator access, shell startup scripts or PATH changes are needed.
 
 Choose a folder that already contains `config.json`. For example, enter `~/dev-tool` for this layout.
 
@@ -24,6 +24,38 @@ Choose a folder that already contains `config.json`. For example, enter `~/dev-t
 The extension remembers the folder in its local VS Code profile. The existing dt config loader reads variable references from the sibling `.env` and resolves per-environment files, including `envFile` and `envFiles`, relative to that folder. The extension leaves those files in place. Only choose a trusted home because it can contain executable plugins.
 
 On later launches the extension starts dt automatically, or reuses the process serving that home. It reports a conflict if another config is already using the port. **Stop Local dt** turns off automatic startup and stops only the process this window started. Closing the owning window also stops that process. For multiple windows or agents that need to stay connected independently of the editor, use a separately managed process.
+
+### Windows x64
+
+Install `dev-tool-workspaces-win32-x64.vsix` in desktop VS Code for a fully offline installation of dt. The small release VSIX also supports downloading the Windows executable on first use. Choose a folder such as `C:\Users\me\dev-tool`. Spaces are fine. You can paste the path without quotes. Install Git for Windows if you need to create or open Git checkouts. You do not need WSL, Docker, Node or a separate web UI to run dt.
+
+### Use Kilo Code for chat
+
+1. Install the Kilo Code extension and select a model in Kilo. Start dt using the instructions above.
+2. Run **F1 → Dev-tool: Connect Kilo Code…**. Check the displayed config path and port, then choose **Connect**. The setup notification also offers this action when Kilo is installed.
+3. In **Kilo Code → Settings → Agent Behaviour → MCP Servers**, check that `devtool` is connected. If needed, reload the window. Ask Kilo to "Use devtool_dt with name workspace_list and arguments {} to list my checkouts. Do not edit anything."
+
+![Kilo Code showing devtool connected after switching workspaces in VS Code](screenshots/workspace-kilo.png)
+
+Both extensions use the same local process. Kilo handles the model, chat and tool permissions. Dev-tool provides the sidebar, playbooks, visualizations and one MCP tool. You can omit Open WebUI entirely. A worker remains optional. Install it without `--webui` if you want remote execution or network access.
+
+The command adds the following entry to the user-level [Kilo MCP config](https://kilo.ai/docs/automate/mcp/using-in-kilo-code) in `~/.config/kilo/kilo.jsonc` or the existing `kilo.json`. It respects `XDG_CONFIG_HOME`. A project config can override this setting. The command keeps existing providers, permission rules, comments and other servers. It refuses to overwrite an unrelated or disabled `devtool` server. If both global config filenames exist, edit the active file yourself.
+
+```json
+{
+  "mcp": {
+    "devtool": {
+      "type": "remote",
+      "url": "http://127.0.0.1:4000/mcp",
+      "enabled": true,
+      "oauth": false,
+      "timeout": 150000
+    }
+  }
+}
+```
+
+The Kilo entry applies across projects and uses the port configured in VS Code. Only connect a trusted model and review tool calls. Results can enter the model's context. Rerun the command if you change the MCP port. Remove the entry or disable the server in Kilo to disconnect. Stopping dt leaves the Kilo setting in place. Code-server uses its private dt socket and omits the desktop connector.
 
 ### Use a running server
 
@@ -97,7 +129,8 @@ flowchart LR
   Extension -->|first setup| Cache[Verified executable]
   Cache -->|start with config folder| MCP
   Extension -->|dev-tool/ide| MCP[dt on loopback /mcp]
-  Agent[MCP client] -->|one dt tool| MCP
+  Agent[Kilo Code or other MCP client] -->|one dt tool| MCP
+  Agent --> Model[Configured model]
   MCP --> Config[config.json and .env files]
   MCP --> Checkout
   MCP --> Registry[Existing tools and renderers]
@@ -121,3 +154,15 @@ node extensions/vscode/desktop-smoke.cjs
 Local packaging defaults to offline mode. The first run tests installation, automatic startup and shutdown. The second attaches to an existing server and verifies it stays running. The package is written to `extensions/vscode/out/dev-tool-workspaces.vsix`. The test uses the installed `code` CLI, a fresh VS Code profile and a temporary dt config. It needs a graphical desktop and a free port. Pass `DT_PORT=24882` to test a custom port. Set `DT_BINARY` or `VSCODE_CLI` to override the executable paths.
 
 The test seeds two checkouts via MCP, checks native and virtual file saves, runs a deliberate mismatch and a passing comparison against retained receipts, switches folders and verifies a saved visualization. It checks all eleven panel headers, switches environments, rebuilds a cached index, opens a declared TLA+ path and creates and edits playbooks from a topic. It uses no external services. The [container integration test](code-server.md#reproduce-the-integration-test) exercises HTTP, PostgreSQL, Kafka, Elasticsearch, Consul and optionally Joern.
+
+To build a Windows offline package on a different host, supply the matching standalone Windows x64 binary.
+
+```sh
+./extensions/vscode/package.sh --offline win32-x64 /path/to/dt.exe
+```
+
+To test with an installed Kilo extension, set `DT_KILO_EXTENSION` to its installation directory for the managed desktop test. For a tool call through the Kilo runtime, run the following against a disposable dt fixture with a local file store named `test` containing `from-dotenv.txt`. This uses a temporary Kilo home and a local model fixture that requests `files_list` and checks the result.
+
+```sh
+node extensions/vscode/kilo-smoke.cjs /path/to/kilocode.kilo-code/bin/kilo 4000 from-dotenv.txt
+```

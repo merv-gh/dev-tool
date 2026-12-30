@@ -3521,6 +3521,7 @@ var require_package = __commonJS({
       devDependencies: {
         "@headless-tree/core": "1.8.0",
         esbuild: "^0.25.10",
+        "jsonc-parser": "3.3.1",
         "monaco-editor": "0.57.0",
         playwright: "1.64.1"
       }
@@ -18474,7 +18475,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "b38f297b8da26f3906c0123d11be65c47a288fa478f4697f01c557f910999058",
+      sourceDigest: "2f198417fc7bfd11f9d178ef933d32becb982ae476235c67521292913499c3e7",
       machines: [
         {
           id: "IO.atomic-file",
@@ -95166,7 +95167,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "b38f297b8da26f3906c0123d11be65c47a288fa478f4697f01c557f910999058";
+      if (true) return "2f198417fc7bfd11f9d178ef933d32becb982ae476235c67521292913499c3e7";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -109646,8 +109647,8 @@ var require_ide = __commonJS({
     }
     function checkout(id) {
       const meta = W.checkId(id, { recordUse: false });
-      const folder = fs3.realpathSync(meta.path);
-      if (meta.id !== id || path3.dirname(folder) !== fs3.realpathSync(W.WORK) || path3.basename(folder) !== id || !fs3.statSync(folder).isDirectory())
+      const folder = fs3.realpathSync.native(meta.path);
+      if (meta.id !== id || path3.dirname(folder) !== fs3.realpathSync.native(W.WORK) || path3.basename(folder) !== id || !fs3.statSync(folder).isDirectory())
         throw Error("Workspace directory does not match its saved identity");
       return { folder, repo: meta.project + "/" + meta.repo, service: meta.service };
     }
@@ -109755,7 +109756,7 @@ var require_ide = __commonJS({
     async function request(input, signal) {
       localOnly();
       const { action, workspace, context: id, file, revision, content } = input;
-      if (action === "configHome") return fs3.realpathSync(require_config().CONFIG_DIR);
+      if (action === "configHome") return fs3.realpathSync.native(require_config().CONFIG_DIR);
       if (action === "workspaces") return workspaces(signal);
       if (["environments", "storage", "catalog", "inspect", "compare", "panelTool"].includes(action))
         return require_ide_panels().request(input, tool, render, signal);

@@ -38,13 +38,14 @@ async function build(target) {
   }
   const manifest = {
     name: preview?'view-preview':'workspaces', displayName: preview?'Dev-tool Visualization Preview':'Dev-tool Workspaces',
-    publisher: 'dev-tool', version: preview?'0.0.1':'0.0.3', engines: {vscode: '^1.85.0'},
+    publisher: 'dev-tool', version: preview?'0.0.1':'0.0.4', engines: {vscode: '^1.85.0'},
     capabilities: { untrustedWorkspaces: { supported: false } },
     main: './extension.js', extensionKind: ['workspace'], contributes: {commands}
   }
   if (preview) manifest.devToolPreview = preview
   else commands.push(
     {command:'devTool.setup',category:'Dev-tool',title:'Set Up Local dt…'},
+    {command:'devTool.connectKilo',category:'Dev-tool',title:'Connect Kilo Code…'},
     {command:'devTool.stop',category:'Dev-tool',title:'Stop Local dt'},
     {command:'devTool.selectContext',category:'Dev-tool',title:'Select Task Context…'},
     {command:'devTool.refresh',category:'Dev-tool',title:'Refresh Task Context',icon:'$(refresh)'},
@@ -73,10 +74,12 @@ async function build(target) {
   )
   if(!preview){
     require('./panels.cjs').contribute(manifest)
-    manifest.contributes.menus.commandPalette=['devTool.setup','devTool.stop'].map(command=>({command,when:'devTool.desktop'}))
+    manifest.contributes.menus.commandPalette=['devTool.setup','devTool.stop','devTool.connectKilo'].map(command=>({command,when:'devTool.desktop'}))
   }
   fs.writeFileSync(path.join(target, 'package.json'), JSON.stringify(manifest,null,2))
   esbuild.buildSync({entryPoints:[path.join(__dirname,'extension.ts')], bundle:true, define:{__PREVIEW__:String(!!preview)},
+    // jsonc-parser's UMD entry hides its relative requires from the bundler.
+    mainFields:['module','main'],
     outfile:path.join(target,'extension.js'), platform:'node', external:['vscode']})
 }
 if (!process.argv[2]) throw Error('Pass the output extension directory')

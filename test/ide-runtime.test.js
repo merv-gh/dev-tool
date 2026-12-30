@@ -57,3 +57,13 @@ test('offline VSIX verifies the packaged binary without contacting GitHub',{skip
   t.mock.method(global,'fetch',()=>assert.fail('unexpected download'));
   assert.equal(fs.readFileSync(await install(options),'utf8'),asset);
 });
+test('Windows offline packaging embeds the selected x64 executable even on a different build host',async t=>{
+  const {storage}=await fixture(t);
+  const asset=assets['win32-x64'];
+  await prepare(storage,'--offline','win32-x64',path.join(storage,asset));
+  const pkg=JSON.parse(fs.readFileSync(path.join(storage,'package.json')));
+  assert.equal(pkg.devToolRuntime.offline,true);
+  assert.deepEqual(Object.keys(pkg.devToolRuntime.assets),[asset]);
+  assert.equal(fs.readFileSync(path.join(storage,'runtime',asset),'utf8'),asset);
+  await assert.rejects(prepare(storage,'--offline','win32-arm64',path.join(storage,asset)),/PLATFORM/);
+});

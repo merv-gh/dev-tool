@@ -8,6 +8,7 @@ const {chromium}=require('playwright')
 const binary=process.env.DT_BINARY||path.resolve(__dirname,'../../native/target/release/dt')
 const code=process.env.VSCODE_CLI||'code'
 const managed=process.env.DT_SETUP_TEST==='1'
+const kilo=process.env.DT_KILO_EXTENSION
 const vsix=path.join(__dirname,'out/dev-tool-workspaces.vsix')
 const artifacts=process.argv[2]
 if(artifacts)fs.mkdirSync(artifacts,{recursive:true})
@@ -16,7 +17,12 @@ const profile=path.join(root,'profile')
 const config=path.join(root,'config.json')
 const env={...process.env}
 for(const key of Object.keys(env))if(/^(DT_|VSCODE_|ELECTRON_)/.test(key))delete env[key]
-const options=['--user-data-dir',profile,'--extensions-dir',path.join(root,'extensions')]
+if(kilo){
+  for(const key of Object.keys(env))if(/^(KILO|OPENCODE|XDG_|OPENAI_|ANTHROPIC_)/.test(key))delete env[key]
+  Object.assign(env,{HOME:root,USERPROFILE:root,XDG_CONFIG_HOME:path.join(root,'.config'),KILO_DISABLE_SHARE:'1'})
+}
+const options=['--user-data-dir',profile,'--extensions-dir',path.join(root,'extensions'),
+  ...(kilo?['--password-store=basic','--use-mock-keychain']:[])]
 const port=Number(process.env.DT_PORT||4000)
 let seq=0,dt,editor,browser,page
 async function rpc(method,params={}){
@@ -85,6 +91,7 @@ async function main(){
     'update.mode':'none','extensions.autoUpdate':false,'chat.disableAIFeatures':true,
     ...(port!==4000&&{'devTool.mcpPort':port})
   }))
+  if(kilo)fs.cpSync(kilo,path.join(root,'extensions',path.basename(kilo)),{recursive:true})
   execFileSync(code,[...options,'--install-extension',vsix],{env,stdio:'inherit',timeout:60000})
   const debug=path.join(profile,'DevToolsActivePort')
   editor=spawn(code,[...options,'--new-window','--wait','--disable-workspace-trust','--disable-updates',
@@ -93,7 +100,7 @@ async function main(){
   const [debugPort,ws]=fs.readFileSync(debug,'utf8').trim().split(/\r?\n/)
   browser=await chromium.connectOverCDP('ws://127.0.0.1:'+Number(debugPort)+ws)
   page=await waitFor(()=>browser.contexts().flatMap(c=>c.pages()).find(p=>p.url().includes('workbench.html')),'workbench')
-  page.setDefaultTimeout(13000)
+  page.setDefaultTimeout(kilo?35000:13000)
   await page.locator('.monaco-workbench').waitFor()
   console.log('VS Code desktop ready')
   await verify(first,second)
@@ -118,7 +125,7 @@ async function close(){
 }
 main().catch(async e=>{
   console.error(e)
-  await capture('error').catch(()=>{})
+  await Promise.race([capture('error').catch(()=>{}),delay(5000)])
   process.exitCode=1
 }).finally(close)
 async function verify(first,second){
@@ -166,6 +173,19 @@ async function verify(first,second){
     assert.match(JSON.stringify(await tool('files_list',{store:'test'})),/local-refunds.json/)
     console.log('Verified managed installation, config folder and .env')
     await command('Show Explorer','View')
+  }
+  if(kilo){
+    const config=path.join(env.XDG_CONFIG_HOME,'kilo','kilo.jsonc')
+    await page.locator('.activitybar [aria-label*="Kilo Code"]').first().waitFor()
+    await command('Connect Kilo Code')
+    // Never confirm unless the dialog points into this disposable test home.
+    await page.getByText(config,{exact:false}).first().waitFor()
+    await page.getByText('Connect',{exact:true}).first().click()
+    await waitFor(()=>fs.existsSync(config)&&fs.readFileSync(config,'utf8').includes('127.0.0.1:'+port+'/mcp'),'Kilo config')
+    const cli=path.join(kilo,'bin',process.platform==='win32'?'kilo.exe':'kilo')
+    const report=execFileSync(cli,['mcp','list'],{env,cwd:root,encoding:'utf8',timeout:45000})
+    assert.match(require('node:util').stripVTControlCharacters(report),/devtool\s+connected\b/)
+    console.log('Verified Kilo Code MCP connection from extension settings')
   }
   await page.locator('.explorer-folders-view').getByText('receipt.md',{exact:true}).first().click()
   await line('Order '+first.id).click()
@@ -215,6 +235,22 @@ async function verify(first,second){
   await page.locator('.tabs-container').getByText('Receipt '+second.id).first().waitFor()
   await frame.getByText(/4200/).first().waitFor()
   await require('./panel-smoke.cjs')({page,command,row,frame,capture,tool,script:second.script})
+  if(kilo){
+    await page.locator('.activitybar [aria-label*="Kilo Code"]').first().click()
+    await page.locator('.sidebar .title-actions [aria-label*="Settings"]').first().click()
+    const settings=await waitFor(async()=>{
+      for(const f of page.frames()){
+        if(f===page.mainFrame())continue
+        if(await f.getByText('Agent Behaviour',{exact:true}).first().isVisible().catch(()=>false))return f
+      }
+    },'Kilo settings webview')
+    await settings.getByText('Agent Behaviour',{exact:true}).first().click()
+    await settings.getByText('MCP Servers',{exact:true}).first().click()
+    await settings.getByText('devtool',{exact:true}).first().waitFor()
+    await settings.getByText('connected',{exact:true}).first().waitFor()
+    await capture('kilo-status')
+    console.log('Kilo MCP Servers shows devtool connected after workspace switch')
+  }
   await command('Stop Local dt')
   await page.getByText('Automatic startup is off.',{exact:false}).first().waitFor()
   console.log('Desktop VSIX verified with one standalone local dt')

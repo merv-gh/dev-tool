@@ -84,6 +84,7 @@ module.exports=async({page,command,row,frame,capture,tool,script,remote=false})=
   await choose('Compare Resource Across Environments')
   await picker.getByText('empty',{exact:true}).first().click()
   await tab(topic+' ·').waitFor()
+  await frame.locator('#cols li').filter({hasText:topic}).first().waitFor()
   await choose('Attach Resource to Task')
   await page.locator('.view-line').filter({hasText:topic}).first().waitFor()
   await choose('Add Resource to Playbook')

@@ -225,6 +225,8 @@ jobs:
           npm ci --ignore-scripts
           ./extensions/vscode/package.sh --release assets "$GITHUB_REF_NAME"
           cp extensions/vscode/out/dev-tool-workspaces.vsix assets/
+          ./extensions/vscode/package.sh --offline win32-x64 assets/dt-x86_64-pc-windows-msvc.exe
+          cp extensions/vscode/out/dev-tool-workspaces-win32-x64.vsix assets/
       - name: Publish personal binaries and the pinned Linux installer
         working-directory: assets
         env:

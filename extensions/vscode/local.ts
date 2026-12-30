@@ -120,7 +120,23 @@ export function desktop(context:vscode.ExtensionContext,port:number):Action {
     current=Promise.resolve(next)
     await context.globalState.update(key,home)
     await vscode.commands.executeCommand('devTool.refresh')
-    void w.showInformationMessage('Local dt ready on port '+port+' · '+home)
+    const buttons=vscode.extensions.getExtension('kilocode.kilo-code')?['Connect Kilo Code…']:[]
+    void w.showInformationMessage('Local dt ready on port '+port+' · '+home,...buttons)
+      .then(choice=>{if(choice)void vscode.commands.executeCommand('devTool.connectKilo')})
+  })
+  register('connectKilo',async()=>{
+    await (await current)('environments')
+    const dir=join(process.env.XDG_CONFIG_HOME||join(homedir(),'.config'),'kilo')
+    const change=await require('./kilo.cjs').plan(dir,port)
+    if(change.changed){
+      const answer=await w.showInformationMessage('Connect Kilo Code to local dt?',{modal:true,
+        detail:'Add http://127.0.0.1:'+port+'/mcp to '+change.file+' for all Kilo projects. Kilo can call dt tools and send their results to your selected model. Existing provider and permission settings stay in place.'},'Connect')
+      if(!answer)return
+      if(vscode.workspace.textDocuments.some(doc=>doc.uri.fsPath===change.file&&doc.isDirty))
+        throw Error('Save your Kilo config edits before connecting.')
+      await change.save()
+    }
+    void w.showInformationMessage('Kilo MCP configured. Check devtool in Kilo Code → Settings → Agent Behaviour → MCP Servers. Reload the window if needed.')
   })
   register('stop',async()=>{
     await context.globalState.update(key,undefined)
