@@ -714,6 +714,688 @@ var require_java_env = __commonJS({
   }
 });
 
+// lib/security.js
+var require_security = __commonJS({
+  "lib/security.js"(exports2, module2) {
+    var crypto = require("node:crypto");
+    var fs3 = require("node:fs");
+    function settings(server = {}) {
+      const profile = process.env.DT_SECURITY_PROFILE || server.securityProfile || "local";
+      if (!["local", "team"].includes(profile)) throw Error("server.securityProfile must be local or team");
+      const origins = server.allowedOrigins || ["*"], proxies = server.trustedProxies || [];
+      if (!Array.isArray(origins) || !Array.isArray(proxies) || origins.length > 100 || proxies.length > 100) throw Error("Origin and proxy policies must be bounded lists");
+      for (const origin of origins) {
+        if (origin === "*" || origin === "null") continue;
+        const u = new URL(origin);
+        if (!["http:", "https:"].includes(u.protocol) || u.origin !== origin || u.username) throw Error("allowedOrigins must contain exact HTTP(S) origins, null, or *");
+      }
+      for (const proxy of proxies) if (typeof proxy !== "string" || !require("node:net").isIP(proxy)) throw Error("trustedProxies must contain exact proxy IP addresses");
+      return { profile, allowedOrigins: origins, trustedProxies: proxies };
+    }
+    function originAllowed(origin, config) {
+      if (!origin) return false;
+      return !config.allowedOrigins.length || config.allowedOrigins.includes("*") || config.allowedOrigins.includes(origin) || origin === new URL(config.publicUrl).origin;
+    }
+    function enforce(req) {
+      const c = require_config().getServer();
+      if (c.securityProfile !== "team") return;
+      const deny = (message) => {
+        throw Object.assign(Error(message), { code: "DT_SECURITY_POLICY", statusCode: 403 });
+      };
+      const origin = req.headers.origin;
+      if (origin && !originAllowed(origin, c)) deny("Browser origin is not allowed");
+      if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && !req.headers.authorization && /(?:^|;\s*)dt_key=/.test(req.headers.cookie || "") && !originAllowed(origin, c)) deny("Cookie mutations require an allowed Origin");
+      const remote = req.socket.remoteAddress || "";
+      const forwarded = req.headers["x-forwarded-proto"];
+      if (forwarded && !c.trustedProxies.includes(remote)) deny("Forwarded transport headers require a configured trusted proxy");
+    }
+    function verifyPlugin(file, spec) {
+      const team = require_config().getServer().securityProfile === "team";
+      if (team && spec.remote && (!/^https:\/\//.test(spec.url) || !/^[a-f0-9]{64}$/i.test(spec.sha256 || ""))) throw Error("Team mode requires HTTPS and an approved sha256 for remote plugins");
+      if (spec.sha256) {
+        const actual = crypto.createHash("sha256").update(fs3.readFileSync(file)).digest("hex");
+        if (actual !== spec.sha256.toLowerCase()) throw Error("Plugin sha256 mismatch; cached code was not loaded");
+      }
+    }
+    function report() {
+      const C = require_config(), c = C.getServer(), checks = [];
+      const add = (check, status, detail) => checks.push({ group: "security", check, status, detail });
+      add("deployment profile", c.securityProfile === "team" ? "ok" : "warn", c.securityProfile === "team" ? "Authenticated team service" : "Local compatibility mode; select team before network exposure");
+      add("authentication", c.accessTokens.some((t) => !t.revoked && (!t.expiresAt || Date.parse(t.expiresAt) > Date.now())) || c.apiKey ? "ok" : "fail", "Team mode requires an active token or API key; credentials are never returned");
+      add("TLS gateway", c.publicUrl.startsWith("https:") ? "ok" : "warn", "Use HTTPS publicUrl behind a TLS gateway; keep the application port private");
+      for (const spec of C.getTools().plugins) {
+        const s = typeof spec === "string" ? { url: spec } : spec;
+        if (/^(https?:|github:)/.test(s.url || "")) add("remote plugin", /^[a-f0-9]{64}$/i.test(s.sha256 || "") ? "ok" : "fail", "Remote plugin needs an approved content hash before team activation");
+      }
+      add("trusted plugin boundary", "warn", "In-process plugins inherit server access; use authenticated external adapters for a separate trust boundary");
+      return { profile: c.securityProfile, checks, counts: Object.fromEntries(["ok", "warn", "fail"].map((s) => [s, checks.filter((c2) => c2.status === s).length])) };
+    }
+    module2.exports = { settings, originAllowed, enforce, verifyPlugin, report };
+  }
+});
+
+// lib/config.js
+var require_config = __commonJS({
+  "lib/config.js"(exports2, module2) {
+    var fs3 = require("fs");
+    var path3 = require("path");
+    var { AsyncLocalStorage } = require("async_hooks");
+    var configContext = new AsyncLocalStorage();
+    var lastGood = null;
+    var lastError = null;
+    var activeRevision = null;
+    var BUNDLED = path3.basename(__dirname) !== "lib";
+    var ROOT = BUNDLED ? __dirname : path3.join(__dirname, "..");
+    var session = process[Symbol.for("dt.native.session")];
+    delete process[Symbol.for("dt.native.session")];
+    var CONFIG_DIR = path3.resolve(process.env.DT_HOME || process.env.DT_CONFIG_DIR || (BUNDLED ? path3.join(ROOT, "..") : ROOT));
+    var workers = require("node:worker_threads");
+    if (session) {
+      workers.setEnvironmentData("dt.native.data", session.data);
+      workers.setEnvironmentData("dt.native.config", session.config);
+    }
+    var connection = workers.getEnvironmentData("dt.native.config");
+    var HOME = workers.getEnvironmentData("dt.native.data") || CONFIG_DIR;
+    var CONFIG_FILE = path3.join(CONFIG_DIR, "config.json");
+    var SECRETS_FILE = path3.join(CONFIG_DIR, ".env");
+    var LINK = path3.join(CONFIG_DIR, "source-home");
+    var ENVS_FILE = path3.join(CONFIG_DIR, "envs.json");
+    var NOT_ENVS = /* @__PURE__ */ new Set(["personal", "browser", "example"]);
+    var PATHS = {
+      cache: path3.resolve(process.env.DT_CACHE_DIR || path3.join(HOME, "cache")),
+      repos: path3.resolve(process.env.DT_REPOS_DIR || path3.join(HOME, "repos")),
+      passports: path3.resolve(process.env.DT_PASSPORTS_DIR || path3.join(HOME, "passports")),
+      plugins: path3.resolve(process.env.DT_PLUGINS_DIR || path3.join(CONFIG_DIR, "plugins")),
+      scripts: path3.resolve(process.env.DT_SCRIPTS_DIR || path3.join(CONFIG_DIR, "scripts")),
+      views: path3.resolve(process.env.DT_VIEWS_DIR || path3.join(CONFIG_DIR, "views")),
+      work: path3.resolve(process.env.DT_WORK_DIR || path3.join(HOME, "work")),
+      // build helpers the runner needs too (dt's JUnit launcher); a volume shared with it in compose
+      build: path3.resolve(process.env.DT_BUILD_DIR || path3.join(process.env.DT_CACHE_DIR || path3.join(HOME, "cache"), "build"))
+    };
+    var LOG_FIELDS = { time: "@timestamp", message: "message", service: "service.name", level: "log.level", trace: "trace.id" };
+    function parseEnvFile(file) {
+      const vars = {};
+      if (!fs3.existsSync(file)) return vars;
+      for (const line of fs3.readFileSync(file, "utf8").split(/\r?\n/)) {
+        const m = line.match(/^\s*(?:export\s+)?([\w.]+)\s*=\s*(.*)\s*$/);
+        if (!m) continue;
+        let v = m[2];
+        if (/^(['"]).*\1$/.test(v)) v = v.slice(1, -1);
+        else v = v.replace(/\s+#.*$/, "");
+        vars[m[1]] = v;
+      }
+      return vars;
+    }
+    function interpolate(value, vars) {
+      if (Array.isArray(value)) return value.map((v) => interpolate(v, vars));
+      if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, interpolate(v, vars)]));
+      if (typeof value !== "string" || !value.includes("${")) return value;
+      const lone = /^\$\{[^}]*\}$/.test(value) || /^\$\{\w+:-\$\{.*\}\}$/.test(value);
+      let out2 = "", i = 0;
+      while (i < value.length) {
+        const start = value.indexOf("${", i);
+        if (start < 0) {
+          out2 += value.slice(i);
+          break;
+        }
+        out2 += value.slice(i, start);
+        let depth = 0, end = start;
+        for (let j = start; j < value.length; j++) {
+          if (value.startsWith("${", j)) {
+            depth++;
+            j++;
+          } else if (value[j] === "}" && --depth === 0) {
+            end = j;
+            break;
+          }
+        }
+        if (depth !== 0) {
+          out2 += value.slice(start);
+          break;
+        }
+        const inner = value.slice(start + 2, end);
+        const m = inner.match(/^(\w+)(?::-([\s\S]*))?$/);
+        if (m) {
+          const v = vars(m[1]);
+          out2 += v !== void 0 && v !== "" ? v : m[2] !== void 0 ? interpolate(m[2], vars) ?? "" : "";
+        } else out2 += value.slice(start, end + 1);
+        i = end + 1;
+      }
+      return lone && out2 === "" ? null : out2;
+    }
+    var state = null;
+    var lifecycle = require_state_machine2().create(require_lifecycles().config);
+    function secretsVars() {
+      return { ...parseEnvFile(path3.join(CONFIG_DIR, ".env.browser")), ...parseEnvFile(path3.join(CONFIG_DIR, ".env.personal")), ...parseEnvFile(SECRETS_FILE) };
+    }
+    var checkedAt = 0;
+    var sig = null;
+    function signature(active = state) {
+      const files = [CONFIG_FILE, SECRETS_FILE, ENVS_FILE, path3.join(CONFIG_DIR, ".env.personal"), path3.join(CONFIG_DIR, ".env.browser")];
+      if (active?.linkedRoot && !connection) {
+        const root = active.linkedRoot;
+        files.push(LINK, ...["config.json", ".env", ".env.personal", ".env.browser"].map((f) => path3.join(root, f)));
+      }
+      if (active?.format === "config.json") {
+        const root = active.linkedRoot || CONFIG_DIR;
+        for (const [name, def] of Object.entries(active.raw.envs || {})) {
+          if (!/^[\w-]+$/.test(name)) continue;
+          const selected = def?.envFiles ?? (def?.envFile ? [def.envFile] : require_home_env().candidates(name));
+          if (Array.isArray(selected)) {
+            for (const file of selected)
+              if (typeof file === "string" && !file.split(/[\\/]/).includes("..")) files.push(path3.join(root, file));
+          }
+        }
+      }
+      try {
+        for (const f of fs3.readdirSync(CONFIG_DIR)) if (/^\.env\.[\w-]+$/.test(f)) files.push(path3.join(CONFIG_DIR, f));
+      } catch {
+      }
+      return files.map((f) => {
+        try {
+          const s = fs3.statSync(f);
+          return `${f}:${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`;
+        } catch {
+          return "";
+        }
+      }).join("|");
+    }
+    function checkFresh() {
+      const now = Date.now();
+      if (now - checkedAt < 1e3) return;
+      checkedAt = now;
+      const s = signature();
+      if (sig !== null && s !== sig) {
+        lifecycle.to("stale");
+        state = null;
+        for (const k of Object.keys(envCache)) delete envCache[k];
+      }
+      sig = s;
+    }
+    function load() {
+      if (configContext.getStore()) return configContext.getStore();
+      checkFresh();
+      if (state) return state;
+      lifecycle.to("validating");
+      try {
+        const secrets = connection ? {} : secretsVars();
+        const lookup = (extra = {}) => (k) => extra[k] ?? secrets[k] ?? process.env[k];
+        let candidate;
+        if (connection || fs3.existsSync(CONFIG_FILE)) {
+          let raw = connection || JSON.parse(fs3.readFileSync(CONFIG_FILE, "utf8").replace(/^\uFEFF/, ""));
+          let linkedRoot, envVars;
+          if (connection || raw?.execution?.workers?.lab && fs3.existsSync(LINK)) {
+            linkedRoot = connection ? CONFIG_DIR : fs3.realpathSync(fs3.readFileSync(LINK, "utf8").trim());
+            const source = require_home_env().linked(linkedRoot, raw, parseEnvFile, { session: !!connection, interpolate });
+            for (const k of Object.keys(secrets)) if (!source.credentials.includes(k)) delete secrets[k];
+            Object.assign(secrets, source.secrets);
+            raw = source.raw;
+            envVars = source.envVars;
+          } else if (workers.getEnvironmentData("dt.operatorCommand") && raw?.server?.accessTokens !== void 0) {
+            raw.server.accessTokens = require_home_env().applicationTokens(raw.server.accessTokens, (value) => interpolate(value, lookup()));
+          }
+          if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Config must be an object");
+          if (raw.envs !== void 0 && (!raw.envs || typeof raw.envs !== "object" || Array.isArray(raw.envs))) throw new Error("envs must be an object");
+          validateCandidate(raw, lookup());
+          candidate = { format: "config.json", raw, secrets, lookup, linkedRoot, envVars };
+        } else candidate = { format: "legacy", raw: legacyRaw(), secrets, lookup };
+        candidate.envCache = {};
+        sig = signature(candidate);
+        candidate.revision = require("crypto").createHash("sha256").update(sig).digest("hex").slice(0, 24);
+        lifecycle.to("ready");
+        state = lastGood = candidate;
+        lastError = null;
+        activeRevision = candidate.revision;
+        return state;
+      } catch (error) {
+        lifecycle.to("rejected");
+        lastError = { at: (/* @__PURE__ */ new Date()).toISOString(), message: "Invalid configuration: " + (error instanceof SyntaxError ? "invalid JSON" : error.message) };
+        if (lastGood) {
+          state = lastGood;
+          return state;
+        }
+        throw new Error(lastError.message);
+      }
+    }
+    function pin(snapshot2, fn) {
+      return configContext.run(snapshot2, fn);
+    }
+    function live(fn) {
+      return configContext.run(null, fn);
+    }
+    function snapshot() {
+      const s = load();
+      for (const env of envNames2()) getEnv2(env);
+      return s;
+    }
+    function serializeSnapshot(value = load()) {
+      return { format: value.format, raw: value.raw, secrets: value.secrets, revision: value.revision, envCache: value.envCache, linkedRoot: value.linkedRoot, envVars: value.envVars };
+    }
+    function restoreSnapshot(value) {
+      const secrets = value.secrets || {};
+      return { ...value, lookup: (extra = {}) => (k) => extra[k] ?? secrets[k] ?? process.env[k], envCache: value.envCache || {} };
+    }
+    function generation() {
+      try {
+        load();
+      } catch {
+      }
+      return { revision: activeRevision, state: lifecycle.state, lastError };
+    }
+    function reload() {
+      lifecycle.to("stale");
+      state = null;
+      checkedAt = 0;
+      sig = null;
+      for (const k of Object.keys(envCache)) delete envCache[k];
+    }
+    function legacyRaw() {
+      let envs = null;
+      if (fs3.existsSync(ENVS_FILE)) envs = JSON.parse(fs3.readFileSync(ENVS_FILE, "utf8"));
+      else {
+        envs = {};
+        let files = [];
+        try {
+          files = fs3.readdirSync(HOME);
+        } catch {
+        }
+        for (const f of files) {
+          const m = f.match(/^\.env\.([\w-]+)$/);
+          if (m && !NOT_ENVS.has(m[1])) envs[m[1]] = {};
+        }
+        if (!Object.keys(envs).length) envs.dev = {};
+      }
+      const ref = (name, def) => name ? `\${${name}${def ? `:-${def}` : ""}}` : def ?? null;
+      const out2 = { envs: {} };
+      for (const [name, def] of Object.entries(envs)) {
+        const es = { hostsVar: "ELASTICSEARCH_HOSTS", userVar: "ELASTICSEARCH_USER", passVar: "ELASTICSEARCH_PASS", hosts: [], ...def.es || {} };
+        const ep = (k, v) => {
+          const e = { var: v, url: null, ...def[k] || {} };
+          return ref(e.var, e.url);
+        };
+        const L = { hostsVar: "LOGS_ES_HOSTS", userVar: "LOGS_ES_USER", passVar: "LOGS_ES_PASS", index: "logs-*", indexVar: "LOGS_INDEX", kibanaVar: "LOGS_KIBANA_URL", kibana: null, ...def.logs || {} };
+        const fields = {};
+        for (const [k, d] of Object.entries({ ...LOG_FIELDS, ...L.fields || {} })) fields[k] = ref(`LOGS_FIELD_${k.toUpperCase()}`, d);
+        const hostsRef = ref(es.hostsVar, es.hosts.join(","));
+        let postgres = "auto";
+        if (def.pg && typeof def.pg === "object") {
+          postgres = {};
+          for (const [db, keys] of Object.entries(def.pg)) postgres[db] = [].concat(keys).reduceRight((acc, k) => `\${${k}${acc ? `:-${acc}` : ""}}`, "");
+        }
+        out2.envs[name] = {
+          envFile: def.envFile || `.env.${name}`,
+          postgres,
+          defaultDb: def.defaultDb,
+          elasticsearch: { hosts: hostsRef, user: ref(es.userVar), password: ref(es.passVar) },
+          kafkaUi: ep("kafkaUi", "KAFKA_UI_URL"),
+          schemaRegistry: ep("schemaRegistry", "SCHEMA_REGISTRY_URL"),
+          consul: ep("consul", "CONSUL_URL"),
+          logs: {
+            hosts: ref(L.hostsVar),
+            user: ref(L.userVar),
+            password: ref(L.passVar),
+            index: ref(L.indexVar, L.index),
+            fields,
+            kibana: ref(L.kibanaVar, L.kibana || "")
+          }
+        };
+      }
+      out2.bitbucket = { url: "${BITBUCKET_URL}", token: "${BITBUCKET_HTTP_TOKEN}" };
+      out2.jira = { url: "${JIRA_URL}", token: "${JIRA_TOKEN}", user: "${JIRA_USER}" };
+      out2.confluence = { url: "${CONFLUENCE_URL}", user: "${CONFLUENCE_USERNAME}", token: "${CONFLUENCE_API_TOKEN}" };
+      out2.passports = { internalGroups: "${INTERNAL_GROUPS}" };
+      out2.graph = { url: "${GRAPH_URL}" };
+      out2.tools = { enable: ["all"], disable: [], plugins: [], custom: [] };
+      const b = parseEnvFile(path3.join(CONFIG_DIR, ".env.browser"));
+      out2.browser = { sites: {} };
+      for (const k of Object.keys(b).filter((k2) => k2.endsWith("_URL"))) {
+        const n = k.slice(0, -4);
+        out2.browser.sites[n.toLowerCase()] = { url: `\${${k}}`, secrets: Object.keys(b).filter((s) => s.startsWith(n + "_") && s !== k) };
+      }
+      return out2;
+    }
+    var envCache = {};
+    var list = (s) => (Array.isArray(s) ? s : String(s || "").split(",")).map((x) => String(x).trim()).filter(Boolean);
+    var dbNameOf = (url) => {
+      try {
+        return decodeURIComponent(new URL(url).pathname.slice(1)) || "postgres";
+      } catch {
+        return "postgres";
+      }
+    };
+    var trimUrl = (u) => (u ? String(u).replace(/\/$/, "") : null) || null;
+    function getEnv2(name) {
+      name = name || envNames2()[0];
+      require_access().checkEnv(name);
+      checkFresh();
+      const s = load();
+      const cache = s.envCache || (s.envCache = {});
+      if (cache[name]) return cache[name];
+      const def = (s.raw.envs || {})[name];
+      if (!def) throw new Error(`Unknown env "${name}". Known: ${envNames2().join(", ")}`);
+      const envFile = def.envFile || null;
+      const discover = !envFile && s.format === "config.json" && /^[\w-]+$/.test(name);
+      const fileVars = s.envVars?.[name] ?? (def.envFiles || discover ? require_home_env().readSelected(CONFIG_DIR, name, def, parseEnvFile) : envFile ? parseEnvFile(path3.join(CONFIG_DIR, envFile)) : {});
+      const d = interpolate(def, s.lookup(fileVars));
+      const pg = {};
+      if (d.postgres && typeof d.postgres === "object") for (const [db, url] of Object.entries(d.postgres)) pg[db] = url || null;
+      else if (d.postgres === "auto" || d.postgres === void 0) {
+        for (const [k, url] of Object.entries(fileVars)) {
+          const m = k.match(/^DATABASE_URL(?:_(\w+))?$/);
+          if (m && url) pg[m[1] ? m[1].toLowerCase() : dbNameOf(url)] = url;
+        }
+      }
+      const clickhouse = Object.fromEntries(Object.entries(d.clickhouse || {}).map(([db, entry]) => {
+        const target = typeof entry === "string" ? { url: entry } : entry;
+        return [db, target?.url ? target : null];
+      }));
+      const es = d.elasticsearch || {};
+      const L = d.logs || {};
+      const esHosts = list(es.hosts);
+      const ownLogs = list(L.hosts);
+      return cache[name] = {
+        name,
+        envFile: envFile || path3.basename(CONFIG_FILE),
+        envFileFound: s.envVars ? true : envFile ? fs3.existsSync(path3.join(CONFIG_DIR, envFile)) : s.format === "config.json",
+        pg,
+        clickhouse,
+        defaultClickhouseDb: d.defaultClickhouseDb || Object.keys(clickhouse).find((k) => clickhouse[k]) || null,
+        defaultDb: d.defaultDb || Object.keys(pg).find((k) => pg[k]) || null,
+        es: { hosts: esHosts, user: es.user || void 0, pass: es.password || void 0 },
+        kafkaUi: trimUrl(d.kafkaUi),
+        schemaRegistry: trimUrl(d.schemaRegistry),
+        consul: trimUrl(d.consul),
+        // ELK: its own cluster if logs.hosts is set, else the data ES cluster and login
+        logs: {
+          hosts: ownLogs.length ? ownLogs : esHosts,
+          user: ownLogs.length ? L.user || void 0 : es.user || void 0,
+          pass: ownLogs.length ? L.password || void 0 : es.password || void 0,
+          index: L.index || "logs-*",
+          fields: { ...LOG_FIELDS, ...Object.fromEntries(Object.entries(L.fields || {}).filter(([, v]) => v)) },
+          kibana: trimUrl(L.kibana)
+        }
+      };
+    }
+    var envNames2 = () => Object.keys(load().raw.envs || {}).filter((name) => require_access().allowsEnv(name));
+    var resolved = (key) => {
+      const s = load();
+      return interpolate(s.raw[key] || {}, s.lookup());
+    };
+    function getPersonal() {
+      const s = load();
+      const bb = resolved("bitbucket"), jira = resolved("jira"), cf = resolved("confluence"), pp = resolved("passports"), g = resolved("graph"), llm = resolved("llm");
+      const v = s.lookup();
+      return {
+        found: s.format === "config.json" ? fs3.existsSync(SECRETS_FILE) : fs3.existsSync(path3.join(CONFIG_DIR, ".env.personal")),
+        bitbucket: { url: trimUrl(bb.url), token: bb.token || void 0 },
+        jira: { url: trimUrl(jira.url || v("JIRA_URL")), token: jira.token || v("JIRA_TOKEN"), user: jira.user || v("JIRA_USER"), type: jira.type },
+        confluence: { ...cf, url: trimUrl(cf.url) || "", user: cf.user || void 0, token: cf.token || void 0 },
+        llm: { ...llm, baseUrl: trimUrl(llm.baseUrl || v("LLM_BASE_URL")) || "", key: llm.key || v("LLM_API_KEY"), model: llm.model || v("LLM_MODEL"), contextWindow: llm.contextWindow ?? v("LLM_CONTEXT_WINDOW"), compactAt: llm.compactAt ?? v("LLM_COMPACT_AT"), contextReserve: llm.contextReserve ?? v("LLM_CONTEXT_RESERVE"), compaction: llm.compaction ?? v("ENABLE_CONTEXT_COMPACTION"), compactionMode: llm.compactionMode ?? v("LLM_COMPACTION_MODE"), compactionModel: llm.compactionModel ?? v("LLM_COMPACTION_MODEL") },
+        // Maven/Gradle group prefixes of your own libraries, for passports
+        internalGroups: list(pp.internalGroups),
+        // artifactId (glob) or groupId:artifactId (glob) -> "PROJECT/repo", for libraries that are modules of a bigger repo
+        libraryRepos: pp.libraryRepos && typeof pp.libraryRepos === "object" ? pp.libraryRepos : {},
+        // requests per second while indexing every Bitbucket repo (catalog_sync what=bitbucket)
+        indexRatePerSec: Number(pp.indexRatePerSec) || 8,
+        libraryVersionTimeoutMs: Math.max(10, Math.min(3e4, Number(pp.libraryVersionTimeoutMs) || 1e4)),
+        libraryVersionMaxBranches: Math.max(1, Math.min(20, Number(pp.libraryVersionMaxBranches) || 8)),
+        libraryVersionMaxRequests: Math.max(1, Math.min(80, Number(pp.libraryVersionMaxRequests) || 32)),
+        sourceTimeoutMs: Math.max(100, Math.min(9e5, Number(pp.sourceTimeoutMs) || 18e4)),
+        libraryResolutionTimeoutMs: Math.max(100, Math.min(18e4, Number(pp.libraryResolutionTimeoutMs) || 6e4)),
+        libraryGraphTimeoutMs: Math.max(100, Math.min(6e5, Number(pp.libraryGraphTimeoutMs) || 12e4)),
+        libraryFetchTimeoutMs: Math.max(100, Math.min(12e4, Number(pp.libraryFetchTimeoutMs) || 6e4)),
+        graphUrl: trimUrl(g.url)
+      };
+    }
+    function getTools() {
+      const t = resolved("tools");
+      const overrides = process.env.DT_NATIVE_URL || load().linkedRoot ? load().secrets : {};
+      const spec = process.env.DT_TOOLS ?? overrides.DT_TOOLS;
+      const parts = spec ? list(spec) : null;
+      return {
+        enable: parts ? parts.filter((p) => !p.startsWith("-")) : list(t.enable && t.enable.length ? t.enable : ["all"]),
+        disable: parts ? parts.filter((p) => p.startsWith("-")).map((p) => p.slice(1)) : list(t.disable),
+        plugins: [].concat(t.plugins || []),
+        custom: [].concat(t.custom || []),
+        profile: (process.env.DT_TOOL_PROFILE ?? overrides.DT_TOOL_PROFILE) || t.profile || "qwen",
+        // the tools a chat model gets (lib/tool-profiles.js)
+        profiles: t.profiles && typeof t.profiles === "object" ? t.profiles : {},
+        discoveryRanker: t.discoveryRanker === "bm25" ? "bm25" : "legacy",
+        backends: t.backends && typeof t.backends === "object" ? t.backends : {},
+        catalogReadConcurrency: Number.isInteger(t.catalogReadConcurrency) && t.catalogReadConcurrency > 0 && t.catalogReadConcurrency <= 8 ? t.catalogReadConcurrency : 4,
+        catalogReaderHeapMb: Number.isInteger(t.catalogReaderHeapMb) && t.catalogReaderHeapMb >= 32 && t.catalogReaderHeapMb <= 256 ? t.catalogReaderHeapMb : 64,
+        workerConcurrency: Number.isInteger(t.workerConcurrency) && t.workerConcurrency > 0 && t.workerConcurrency <= 8 ? t.workerConcurrency : 1,
+        workerMemoryMb: Number.isInteger(t.workerMemoryMb) && t.workerMemoryMb > 0 ? t.workerMemoryMb : void 0,
+        codeConcurrency: Number.isInteger(t.codeConcurrency) && t.codeConcurrency > 0 && t.codeConcurrency <= 8 ? t.codeConcurrency : 2,
+        buildConcurrency: Number.isInteger(t.buildConcurrency) && t.buildConcurrency > 0 && t.buildConcurrency <= 8 ? t.buildConcurrency : 2,
+        maxQueued: Number.isInteger(t.maxQueued) && t.maxQueued > 0 ? t.maxQueued : 100,
+        workerHeapMb: Number.isInteger(t.workerHeapMb) && t.workerHeapMb >= 0 ? t.workerHeapMb : void 0,
+        // lib/isolate.js
+        maxInputBytes: Number.isInteger(t.maxInputBytes) && t.maxInputBytes > 0 && t.maxInputBytes <= 50 * 1024 * 1024 ? t.maxInputBytes : 2 * 1024 * 1024,
+        modelResultBytes: t.modelResultBytes === 0 ? 0 : Number.isInteger(t.modelResultBytes) && t.modelResultBytes >= 4096 && t.modelResultBytes <= 65536 ? t.modelResultBytes : 12288
+      };
+    }
+    function siteLinks(base, links = {}) {
+      return Object.entries(links).map(([name, l]) => {
+        const x = typeof l === "string" ? { path: l } : { ...l };
+        let url = x.url || x.path || "";
+        if (!/^https?:\/\//.test(url) && base) {
+          const origin = (base.match(/^https?:\/\/[^/]+/) || [""])[0];
+          url = url.startsWith("/") ? origin + url : base.replace(/\/[^/]*$/, "/") + url;
+        }
+        return { link: name, url, params: [...new Set([...url.matchAll(/<(\w+)>/g)].map((m) => m[1]))], ...x.description ? { description: x.description } : {} };
+      });
+    }
+    function getBrowser() {
+      const s = load();
+      const b = s.raw.browser || {};
+      const sites = b.sites || {};
+      const v = s.lookup();
+      return {
+        sites: Object.entries(sites).map(([site, x]) => {
+          const url = interpolate(x.url, v);
+          return { site, url, secrets: [].concat(x.secrets || []), ...x.description ? { description: x.description } : {}, links: siteLinks(url, interpolate(x.links || {}, v)) };
+        }),
+        mcp: process.env.DT_BROWSER_MCP || interpolate(b.mcp, v) || null,
+        secretValues: () => Object.fromEntries(Object.values(sites).flatMap((x) => [].concat(x.secrets || [])).map((k) => [k, v(k)]).filter(([, val]) => val !== void 0))
+      };
+    }
+    function siteUrl(ref, params = {}) {
+      const [site, link] = String(ref).split(/[./]/, 2);
+      const s = getBrowser().sites.find((x) => x.site === site);
+      if (!s) throw new Error(`no browser site "${site}" (browser.sites in config.json)`);
+      if (!link) return s.url;
+      const l = s.links.find((x) => x.link === link);
+      if (!l) throw new Error(`site ${site} has no link "${link}"; links: ${s.links.map((x) => x.link).join(", ") || "none"}`);
+      const missing = l.params.filter((p) => params[p] === void 0 || params[p] === "");
+      if (missing.length) throw new Error(`${site}.${link} needs ${missing.join(", ")} (${l.url})`);
+      return l.url.replace(/<(\w+)>/g, (m, k) => encodeURIComponent(params[k]));
+    }
+    function getScripts() {
+      const c = resolved("scripts");
+      return { js: c.js !== false, starters: c.starters !== false, jsTimeoutMs: Number(c.jsTimeoutMs) || 5e3, codeTimeoutMs: Number(c.codeTimeoutMs) || 6e4 };
+    }
+    function getFiles() {
+      const c = resolved("files");
+      return Object.fromEntries(Object.entries(c).map(([name, x]) => [name, { name, ...x, type: x.type || (x.host ? "sftp" : "local"), write: x.write === true }]));
+    }
+    function getTimeouts() {
+      const c = resolved("timeouts"), e = process.env;
+      const n = (env, cfg, def) => Number(e[env] || cfg || def);
+      return {
+        clickhouseQueryMs: n("DT_CLICKHOUSE_QUERY_TIMEOUT_MS", c.clickhouseQueryMs, 6e4),
+        pgQueryMs: n("DT_PG_QUERY_TIMEOUT_MS", c.pgQueryMs, 6e4),
+        pgIndexMs: n("DT_PG_INDEX_TIMEOUT_MS", c.pgIndexMs, 12e4),
+        catalogSyncWaitMs: n("DT_CATALOG_SYNC_WAIT_MS", c.catalogSyncWaitMs, 5e4)
+      };
+    }
+    function getTests(vars) {
+      const c = vars ? interpolate(load().raw.tests || {}, load().lookup(vars)) : resolved("tests"), e = process.env;
+      const os = require("os");
+      const m2 = path3.join(os.homedir(), ".m2", "repository");
+      const at = (p) => p ? path3.resolve(CONFIG_DIR, p) : null;
+      const there = (...ps) => ps.map(at).find((p) => p && fs3.existsSync(p)) || null;
+      return {
+        javaHome: there(c.javaHome, e.DT_JAVA_HOME, e.JAVA_HOME) || (c.runnerUrl ?? e.DT_RUNNER_URL ? null : require_java_env().discover()),
+        maven: there(c.maven, e.DT_MAVEN, e.MAVEN_HOME && path3.join(e.MAVEN_HOME, "bin", "mvn")),
+        gradle: there(c.gradle, e.DT_GRADLE),
+        mavenRepo: at(c.mavenRepo || e.DT_MAVEN_REPO) || (fs3.existsSync(m2) ? m2 : path3.join(PATHS.cache, "m2")),
+        // a settings.xml for the company repository: tests.mavenSettings, or maven-settings.xml in the config folder
+        mavenSettings: at(c.mavenSettings || e.DT_MAVEN_SETTINGS) || (fs3.existsSync(path3.join(CONFIG_DIR, "maven-settings.xml")) ? path3.join(CONFIG_DIR, "maven-settings.xml") : null),
+        gradleProperties: [].concat(c.gradleProperties || []),
+        env: c.env && typeof c.env === "object" ? c.env : {},
+        // environment variables of dt passed to builds besides PATH, HOME, locale, proxies and JAVA_HOME
+        passEnv: [].concat(c.passEnv || []),
+        workspaceDays: Number(e.DT_WORKSPACE_DAYS || (c.workspaceDays ?? 7)),
+        gradleBuildCache: c.gradleBuildCache !== false,
+        gradleHome: at(c.gradleUserHome || e.DT_GRADLE_USER_HOME),
+        offline: String(e.DT_TESTS_OFFLINE || c.offline || "") === "true" || c.offline === true,
+        timeoutMs: Number(e.DT_TESTS_TIMEOUT_MS || c.timeoutMs || 9e5),
+        waitMs: Number(e.DT_TESTS_WAIT_MS || c.waitMs || 5e4),
+        scenarioConcurrency: Number(c.scenarioConcurrency ?? 2),
+        node: there(c.node) || process.execPath,
+        targets: c.targets || {},
+        coverage: c.coverage || {},
+        differentialProfiles: c.differentialProfiles || {},
+        // compile checks after each write (workspace_write, test_run files): on unless false; how long a write waits for the first classpath
+        compileCheck: c.compileCheck !== false && e.DT_COMPILE_CHECK !== "0",
+        compileFix: c.compileFix !== false && e.DT_COMPILE_FIX !== "0",
+        compileWaitMs: Number(e.DT_COMPILE_WAIT_MS || c.compileWaitMs || 45e3),
+        pgUrl: c.pgUrl || e.DT_TEST_DB_URL || null,
+        javaToolOptions: c.javaToolOptions !== void 0 ? c.javaToolOptions : "-Dnet.bytebuddy.experimental=true",
+        javaToolOptionsGradle: c.javaToolOptionsGradle === true,
+        // the runner container that runs builds (compose: http://runner:4100); empty: builds run in dt itself
+        runnerUrl: (c.runnerUrl !== void 0 ? c.runnerUrl : e.DT_RUNNER_URL) || null,
+        runnerToken: c.runnerToken || e.DT_RUNNER_TOKEN || null,
+        args: [].concat(c.args || [])
+      };
+    }
+    function accessTokens(value) {
+      if (value === void 0) return [];
+      if (!Array.isArray(value) || value.length > 1e3) throw new Error("server.accessTokens must be a bounded list");
+      const ids = /* @__PURE__ */ new Set(), tokens = /* @__PURE__ */ new Set(), ident = /^[a-zA-Z0-9][\w.:-]{0,159}$/;
+      return value.map((v) => {
+        if (!v || !ident.test(v.id || "") || typeof v.token !== "string" || v.token.length < 16 || v.token.includes("${") || !["admin", "user"].includes(v.role || "user") || v.story !== void 0 && !ident.test(v.story) || v.principal !== void 0 && !ident.test(v.principal) || ids.has(v.id) || tokens.has(v.token)) throw new Error("Each access token needs a unique id, resolved token (at least 16 characters), and role admin/user");
+        for (const k of ["envs", "tools"]) if (v[k] !== void 0 && (!Array.isArray(v[k]) || v[k].length > 1e3 || v[k].some((x) => typeof x !== "string" || !(k === "envs" ? /^[\w-]+$/ : /^[a-z][a-z0-9_]*\*?$/).test(x)))) throw Error("Token " + k + " must be a bounded allowlist");
+        if (v.expiresAt !== void 0 && (typeof v.expiresAt !== "string" || !Number.isFinite(Date.parse(v.expiresAt)))) throw Error("Token expiresAt must be an ISO date");
+        if (v.modelOnly !== void 0 && (typeof v.modelOnly !== "boolean" || v.modelOnly && v.role === "admin")) throw Error("Use a non-admin modelOnly credential");
+        ids.add(v.id);
+        tokens.add(v.token);
+        return { ...Object.fromEntries(["principal", "story", "expiresAt", "envs", "tools", "modelOnly"].filter((k) => v[k] !== void 0).map((k) => [k, v[k]])), id: v.id, token: v.token, role: v.role || "user", revoked: v.revoked === true };
+      });
+    }
+    function validateCandidate(raw, lookup = load().lookup()) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Config must be an object");
+      if (raw.envs !== void 0 && (!raw.envs || typeof raw.envs !== "object" || Array.isArray(raw.envs))) throw new Error("envs must be an object");
+      for (const [name, def] of Object.entries(raw.envs || {})) {
+        if (!/^[\w-]+$/.test(name) || !def || typeof def !== "object" || Array.isArray(def)) throw new Error("Invalid environment definition");
+        if (def.clickhouse !== void 0) {
+          if (!def.clickhouse || typeof def.clickhouse !== "object" || Array.isArray(def.clickhouse)) throw Error("clickhouse must be a database mapping");
+          for (const [db, entry] of Object.entries(def.clickhouse)) {
+            if (!db || !(typeof entry === "string" || entry && typeof entry.url === "string" && Object.keys(entry).every((key) => ["url", "database", "user", "password"].includes(key) && typeof entry[key] === "string")))
+              throw Error("Each ClickHouse database needs a URL or {url, database?, user?, password?}");
+          }
+        }
+        if (def.postgres !== void 0 && def.postgres !== "auto" && (!def.postgres || typeof def.postgres !== "object" || Array.isArray(def.postgres))) throw new Error("postgres must be auto or a database mapping");
+      }
+      accessTokens(interpolate(raw.server?.accessTokens, lookup));
+      require_security().settings(interpolate(raw.server || {}, lookup));
+      for (const [key, b] of Object.entries(raw.server?.networkBudgets || {})) {
+        if (!/^[a-z][\w:-]*\*?$/.test(key) || !b || typeof b !== "object" || b.ratePerSec !== void 0 && (!Number.isFinite(b.ratePerSec) || b.ratePerSec < 0) || ["concurrency", "maxQueued", "maxWaitMs"].some((k) => b[k] !== void 0 && (!Number.isInteger(b[k]) || b[k] < 1 || b[k] > 12e4))) throw Error("Invalid server.networkBudgets entry");
+      }
+      return raw;
+    }
+    function getServer() {
+      const c = resolved("server");
+      const e = process.env;
+      const tokens = accessTokens(session ? [
+        ...require_home_env().applicationTokens(c.accessTokens),
+        ...session.config.server.accessTokens.map((t) => ({ ...t, token: t.id === "lab-ui" ? session.ui : session.model }))
+      ] : c.accessTokens);
+      if (e.DT_NATIVE_URL && load().raw.execution?.workers?.lab) {
+        const shared = tokens.find((t) => t.id === "lab-ui");
+        if (shared) shared.role = "user";
+      }
+      return {
+        ...(() => {
+          const s = require_security().settings(c);
+          return { securityProfile: s.profile, allowedOrigins: s.allowedOrigins, trustedProxies: s.trustedProxies };
+        })(),
+        networkBudgets: c.networkBudgets || {},
+        publicUrl: trimUrl(e.DT_PUBLIC_URL || c.publicUrl) || `http://127.0.0.1:${e.DT_PUBLISHED_PORT || e.PORT || 4e3}`,
+        apiKey: e.DT_API_KEY || c.apiKey || null,
+        trustNetwork: e.DT_TRUST_NETWORK !== void 0 ? e.DT_TRUST_NETWORK === "1" : !!c.trustNetwork,
+        accessTokens: tokens,
+        ratePerSec: Number(e.DT_RATE_PER_SEC !== void 0 && e.DT_RATE_PER_SEC !== "" ? e.DT_RATE_PER_SEC : c.ratePerSec ?? 4)
+      };
+    }
+    function endpoint(name, kind) {
+      const e = getEnv2(name);
+      if (!e[kind]) throw new Error(`${kind} not configured for ${e.name}: set envs.${e.name}.${kind} in ${path3.basename(CONFIG_FILE)}`);
+      return e[kind];
+    }
+    var NEVER_PUSH = ["main", "master", "release/*"];
+    function getSemantic() {
+      const c = resolved("semantic");
+      return {
+        ...c,
+        url: process.env.DT_SEMANTIC_URL || c.url || null,
+        token: process.env.DT_SEMANTIC_TOKEN || c.token || null,
+        timeoutMs: Number(c.timeoutMs || 30 * 6e4),
+        waitMs: Number(c.waitMs ?? 1e3)
+      };
+    }
+    function getPush() {
+      const c = resolved("push");
+      return {
+        enabled: c.enabled === true || c.enabled === "true",
+        protect: [.../* @__PURE__ */ new Set([...NEVER_PUSH, ...list(c.protect || [])])],
+        author: c.author || null
+      };
+    }
+    function getGrafana() {
+      const g = resolved("grafana");
+      return { ...g, url: process.env.DT_GRAFANA_URL || g.url || "", publicUrl: process.env.DT_GRAFANA_PUBLIC_URL || g.publicUrl || "", token: process.env.DT_GRAFANA_TOKEN || g.token || "", user: process.env.DT_GRAFANA_USER || g.user || "admin", password: process.env.DT_GRAFANA_PASSWORD || g.password || "", orgId: g.orgId || 1, gcx: process.env.DT_GCX || g.gcx || "gcx", timeoutMs: Math.min(12e4, Math.max(1e3, g.timeoutMs || 3e4)), embed: process.env.DT_GRAFANA_EMBED ? process.env.DT_GRAFANA_EMBED === "true" : g.embed === true };
+    }
+    module2.exports = {
+      ROOT,
+      HOME,
+      CONFIG_DIR,
+      CONFIG_FILE,
+      SECRETS_FILE,
+      ENVS_FILE,
+      PATHS,
+      NEVER_PUSH,
+      getGrafana,
+      envNames: envNames2,
+      getEnv: getEnv2,
+      getPersonal,
+      getTools,
+      getBrowser,
+      siteUrl,
+      getScripts,
+      getFiles,
+      getTimeouts,
+      getTests,
+      getPush,
+      getSemantic,
+      getServer,
+      endpoint,
+      reload,
+      load,
+      pin,
+      live,
+      snapshot,
+      generation,
+      serializeSnapshot,
+      restoreSnapshot,
+      validateCandidate,
+      parseEnvFile,
+      interpolate
+    };
+  }
+});
+
 // lib/redaction-context.js
 var require_redaction_context = __commonJS({
   "lib/redaction-context.js"(exports2, module2) {
@@ -790,144 +1472,382 @@ var require_redact = __commonJS({
   }
 });
 
-// lib/telemetry-store.js
-var require_telemetry_store = __commonJS({
-  "lib/telemetry-store.js"(exports2, module2) {
-    var fs3 = require("node:fs");
-    var path3 = require("node:path");
-    var { Worker } = require("node:worker_threads");
-    var TraceStore = class {
-      constructor(file, { maxQueued = 2048, maxBytes = 8 * 1048576, maxRows = 25e3, workerFile = "telemetry-worker.js" } = {}) {
-        Object.assign(this, { file, maxQueued, maxBytes, maxRows, workerFile });
-        this.phase = "cold";
-        this.queue = [];
-        this.bytes = 0;
-        this.dropped = 0;
-        this.seq = 0;
-        this.pending = /* @__PURE__ */ new Map();
-        require_state_machine2().bind(this, require_lifecycles().diagnosticStore, "phase");
+// lib/state-store.js
+var require_state_store = __commonJS({
+  "lib/state-store.js"(exports2, module2) {
+    var fs3 = require("fs");
+    var path3 = require("path");
+    var crypto = require("crypto");
+    var { Worker } = require("worker_threads");
+    var { create } = require_state_machine2();
+    var lifecycles = require_lifecycles();
+    var LEGACY_OWNER = Object.freeze({ principalId: "local", storyId: "default", role: "admin", scopeKey: "legacy", multiUser: false });
+    var KINDS = /* @__PURE__ */ new Set(["calls", "jobs", "executions"]);
+    function currentOwner() {
+      try {
+        return require_access().owner();
+      } catch {
+        return { ...LEGACY_OWNER };
       }
-      put(row) {
-        const bytes = Buffer.byteLength(JSON.stringify(row));
-        if (this.phase === "closed" || this.phase === "failed" || this.queue.length >= this.maxQueued || this.bytes + bytes > this.maxBytes) {
-          this.dropped++;
-          return;
-        }
-        this.queue.push({ row, bytes });
-        this.bytes += bytes;
-        this.pump();
-      }
-      start() {
-        if (this.starting) return this.starting;
-        if (this.phase === "closed" || this.phase === "failed") return Promise.reject(Error("Diagnostic storage unavailable"));
-        this.phase = "starting";
-        fs3.mkdirSync(path3.dirname(this.file), { recursive: true });
-        const worker = this.worker = new Worker(path3.join(__dirname, this.workerFile), { workerData: { file: this.file, maxRows: this.maxRows }, resourceLimits: { maxOldGenerationSizeMb: 64 } });
-        this.starting = new Promise((resolve2, reject) => {
-          const timer = setTimeout(() => fail(Error("Diagnostic storage startup timed out")), 5e3);
-          const fail = () => {
-            clearTimeout(timer);
-            if (this.phase === "closed") return;
-            this.phase = "failed";
-            this.dropped += this.queue.length;
-            this.queue = [];
-            this.bytes = 0;
-            reject(Error("Diagnostic storage unavailable"));
-            for (const p of this.pending.values()) {
-              clearTimeout(p.timer);
-              p.reject(Error("Diagnostic storage unavailable"));
-            }
-            this.pending.clear();
-            worker.terminate().catch(() => {
-            });
-          };
-          worker.on("error", fail);
-          worker.on("exit", () => {
-            if (this.phase !== "closed") fail();
-          });
-          worker.on("message", (message) => {
-            if (message.ready) {
-              if (this.phase !== "starting") return;
-              clearTimeout(timer);
-              this.phase = "ready";
-              worker.unref();
-              resolve2();
-              return;
-            }
-            const p = this.pending.get(message.id);
-            if (!p) return;
-            this.pending.delete(message.id);
-            clearTimeout(p.timer);
-            if (!this.pending.size) worker.unref();
-            message.error ? p.reject(Error(message.error)) : p.resolve(message.result);
-          });
-        });
-        return this.starting;
-      }
-      async request(op, data = {}) {
-        await this.start();
-        if (this.pending.size >= 64) throw Error("Diagnostic storage busy");
-        return new Promise((resolve2, reject) => {
-          const id = ++this.seq, timer = setTimeout(() => {
-            this.pending.delete(id);
-            if (!this.pending.size) this.worker.unref();
-            reject(Error("Diagnostic storage timed out"));
-          }, 5e3);
-          this.pending.set(id, { resolve: resolve2, reject, timer });
-          this.worker.ref();
-          this.worker.postMessage({ id, op, ...data });
-        });
-      }
-      pump() {
-        if (this.pumping || !this.queue.length || ["closed", "failed"].includes(this.phase)) return;
-        this.pumping = (async () => {
-          await this.start();
-          while (this.queue.length) {
-            const batch = this.queue.splice(0, 128);
-            this.bytes -= batch.reduce((n, x) => n + x.bytes, 0);
-            try {
-              await this.request("write", { rows: batch.map((x) => x.row) });
-            } catch {
-              this.dropped += batch.length;
-              throw Error("Diagnostic write failed");
-            }
-          }
-        })().catch(() => {
-          this.phase = "failed";
-          this.dropped += this.queue.length;
-          this.queue = [];
-          this.bytes = 0;
-        }).finally(() => {
-          this.pumping = null;
-          if (this.queue.length) this.pump();
-        });
-      }
-      async flush() {
-        await this.pumping;
-      }
-      async read(scope, { traceId, limit = 1e3 } = {}) {
-        await this.flush();
-        if (this.phase === "cold" && !fs3.existsSync(this.file)) return [];
-        try {
-          return await this.request("read", { scope, traceId, limit: Math.max(1, Math.min(2e3, Number(limit) || 1e3)) });
-        } catch {
-          return [];
-        }
-      }
-      status() {
-        return { state: this.phase, queued: this.queue.length, queuedBytes: this.bytes, dropped: this.dropped, maxQueued: this.maxQueued, maxRows: this.maxRows, persistence: this.phase === "ready" ? "sqlite" : this.phase === "failed" ? "unavailable" : "idle" };
-      }
-      async close() {
-        await this.flush();
-        if (this.phase === "ready") try {
-          await this.request("close");
-        } catch {
-        }
-        this.phase = "closed";
-        await this.worker?.terminate();
+    }
+    var keyOf = (record) => `${record.kind}\0${record.owner.scopeKey}\0${record.id}`;
+    var cleanOwner = (owner) => ({ principalId: String(owner.principalId), storyId: String(owner.storyId), role: owner.role || "user", scopeKey: String(owner.scopeKey), multiUser: owner.multiUser === true });
+    var sqliteAvailable = () => {
+      try {
+        return typeof require("node:sqlite").DatabaseSync === "function";
+      } catch {
+        return false;
       }
     };
-    module2.exports = { TraceStore };
+    var clone = (value) => JSON.parse(JSON.stringify(value));
+    function operationalValue(kind, value) {
+      const input = { ...value };
+      for (const key of ["promise", "controller", "signal", "token"]) delete input[key];
+      if (kind === "calls") return clone(input);
+      let remaining = 96 * 1024, truncated = false;
+      const seen = /* @__PURE__ */ new WeakSet();
+      function bounded(item, depth = 0) {
+        if (typeof item === "string") {
+          const limit = Math.max(0, Math.min(4e3, Math.floor(remaining / 4)));
+          remaining -= Math.min(item.length, limit) * 4;
+          if (item.length > limit) {
+            truncated = true;
+            return `${item.slice(0, limit)}\u2026`;
+          }
+          return item;
+        }
+        if (item === null || typeof item !== "object") return typeof item === "bigint" ? String(item) : item;
+        if (seen.has(item) || depth > 8 || remaining < 100) {
+          truncated = true;
+          return Array.isArray(item) ? [] : { metadataOmitted: true };
+        }
+        seen.add(item);
+        remaining -= 100;
+        if (Array.isArray(item)) {
+          if (item.length > 100) truncated = true;
+          return item.slice(0, 100).map((child) => bounded(child, depth + 1));
+        }
+        const entries = Object.entries(item);
+        if (entries.length > 100) truncated = true;
+        return Object.fromEntries(entries.slice(0, 100).map(([key, child]) => [key, bounded(child, depth + 1)]));
+      }
+      if (Array.isArray(input.log) && input.log.length > 100) {
+        input.log = input.log.slice(-100);
+        truncated = true;
+      }
+      if (input.result && typeof input.result === "object") {
+        const preferred = ["outcome", "counts", "ok", "status", "view", "job", "workspace", "runId", "artifacts"];
+        input.result = { ...Object.fromEntries(preferred.filter((key) => input.result[key] !== void 0).map((key) => [key, input.result[key]])), ...input.result };
+      }
+      const priority = ["id", "state", "tool", "kind", "title", "owner", "processId", "parentId", "startedAt", "endedAt", "ms", "error", "result"];
+      const result = bounded({ ...Object.fromEntries(priority.filter((key) => input[key] !== void 0).map((key) => [key, input[key]])), ...input });
+      if (truncated) result.metadataProjection = { truncated: true, reason: "operational metadata budget; full output belongs in result artifacts" };
+      return result;
+    }
+    var newestFirst = (a, b) => {
+      if (a.cursor?.startsWith("pending:") && b.cursor?.startsWith("pending:")) return Number(b.cursor.slice(8)) - Number(a.cursor.slice(8));
+      if (a.cursor?.startsWith("pending:")) return -1;
+      if (b.cursor?.startsWith("pending:")) return 1;
+      return Number(b.cursor || 0) - Number(a.cursor || 0) || String(b.value.at || b.value.startedAt || b.updatedAt).localeCompare(String(a.value.at || a.value.startedAt || a.updatedAt));
+    };
+    function createStore(settings = {}) {
+      const cache = settings.cache || require_util2().CACHE;
+      const directory = settings.directory || process.env.DT_STATE_DIR || path3.join(cache, "state");
+      const requested = settings.backend || process.env.DT_STATE_BACKEND || "auto";
+      if (!["auto", "sqlite", "legacy"].includes(requested)) throw new Error("DT_STATE_BACKEND must be auto, sqlite, or legacy");
+      const backend = requested === "legacy" || requested === "auto" && !sqliteAvailable() ? "legacy" : "sqlite";
+      const options = {
+        file: path3.join(directory, "operational.sqlite"),
+        projection: path3.join(directory, "projection.json"),
+        legacyCalls: settings.legacyCalls || path3.join(cache, "_calls.jsonl"),
+        legacyJobs: settings.legacyJobs || path3.join(cache, "_jobs.json"),
+        legacyScopes: path3.join(cache, "_stories"),
+        legacyOwner: LEGACY_OWNER,
+        retention: { calls: 5e3, jobs: 100, executions: 1e3, ...settings.retention },
+        projectionLimit: settings.projectionLimit || 5e3,
+        projectionBytes: settings.projectionBytes || 8 * 1048576,
+        batchSize: settings.batchSize || 64,
+        maxRecordBytes: settings.maxRecordBytes || 262144,
+        callBytes: settings.callBytes || 50 * 1048576
+      };
+      const maxQueue = settings.maxQueue || 1024, maxQueueBytes = settings.maxQueueBytes || 8 * 1048576;
+      const ownerProvider = settings.ownerProvider || currentOwner;
+      const callByteLimit = () => {
+        if (settings.callBytes) return settings.callBytes;
+        let configured;
+        try {
+          configured = require_config().load().raw.log?.maxMb;
+        } catch {
+        }
+        return Math.max(1, Number(process.env.DT_LOG_MAX_MB || configured || 50) * 1048576);
+      };
+      const lifecycle = create(lifecycles.store), shutdown = create(lifecycles.storeClose), writer = create(lifecycles.writer);
+      let worker, starting, pumping, closingPromise, seq = 0, queuedBytes = 0, durable = false;
+      let records = /* @__PURE__ */ new Map(), queue = [], scheduled = false;
+      const pending = /* @__PURE__ */ new Map();
+      let acceptedSequence = 0;
+      const info = { backend, requestedBackend: requested, schemaVersion: backend === "sqlite" ? 1 : null, durability: backend === "sqlite" ? "FULL" : "legacy synchronous JSON", queued: 0, rejected: 0, failedWrites: 0, lastError: null, lastCommitAt: null, ready: false };
+      if (backend === "legacy" && requested !== "legacy") info.fallbackReason = "node:sqlite is unavailable (early Node 22 needs --experimental-sqlite); set DT_STATE_BACKEND=sqlite to require SQLite";
+      const owner = (supplied) => cleanOwner(supplied || ownerProvider());
+      const visible = (record, supplied) => record.owner.scopeKey === owner(supplied).scopeKey;
+      function warn(error) {
+        const next = { at: (/* @__PURE__ */ new Date()).toISOString(), message: error.message, code: error.code || "STATE_ERROR" };
+        if (info.lastError?.message !== next.message) process.stderr.write(`dt metadata: ${next.code}: ${next.message}
+`);
+        info.lastError = next;
+      }
+      function hydrate(rows) {
+        const fresh = new Map(rows.map((row) => [keyOf(row), row]));
+        for (const item of queue) fresh.set(keyOf(item.record), item.record);
+        records = fresh;
+      }
+      function loadProjection() {
+        if (backend !== "sqlite") return;
+        try {
+          if (fs3.statSync(options.projection).size > 32 * 1048576) return;
+          const document2 = JSON.parse(fs3.readFileSync(options.projection, "utf8"));
+          if (document2.version === 1 && Array.isArray(document2.records)) hydrate(document2.records.filter((row) => KINDS.has(row.kind) && row.owner?.scopeKey));
+        } catch {
+        }
+      }
+      loadProjection();
+      function status() {
+        const selected = owner(), counts = {};
+        for (const row of records.values()) if (row.owner.scopeKey === selected.scopeKey) counts[row.kind] = (counts[row.kind] || 0) + 1;
+        return { ...info, state: lifecycle.state, closeState: shutdown.state, writeState: writer.state, counts, countsAreProjection: true, scopeKey: selected.scopeKey, queued: queue.length, queuedBytes, pendingRequests: pending.size, queueLimit: maxQueue, queueBytesLimit: maxQueueBytes, maxRecordBytes: options.maxRecordBytes, retention: { ...options.retention }, projection: "bounded read cache; SQLite is authoritative", durable: backend === "sqlite" && durable && !queue.length && !info.lastError };
+      }
+      function request(op, data, supplied) {
+        if (!worker) return Promise.reject(new Error("state worker is not running"));
+        if (pending.size >= 128) return Promise.reject(Object.assign(new Error("metadata query queue is full"), { code: "STATE_QUEUE_FULL" }));
+        return new Promise((resolve2, reject) => {
+          const id = ++seq;
+          pending.set(id, { resolve: resolve2, reject });
+          worker.ref();
+          worker.postMessage({ id, op, data, owner: owner(supplied) });
+        });
+      }
+      function start() {
+        if (shutdown.is("closed", "closing")) return Promise.reject(new Error("state store is closed"));
+        if (starting) return starting;
+        if (backend !== "sqlite") {
+          lifecycle.to("ready");
+          info.ready = true;
+          return Promise.resolve(status());
+        }
+        lifecycle.to("starting");
+        starting = (async () => {
+          const source = path3.join(__dirname, "state-worker.js");
+          options.callBytes = callByteLimit();
+          worker = new Worker(source, { workerData: options, resourceLimits: { maxOldGenerationSizeMb: 128 } });
+          const target = worker;
+          target.on("message", (message) => {
+            const call = pending.get(message.id);
+            if (!call) return;
+            pending.delete(message.id);
+            if (message.ok) call.resolve(message.value);
+            else call.reject(Object.assign(new Error(message.error.message), { code: message.error.code }));
+            if (!pending.size) target.unref();
+          });
+          const fail = (error) => {
+            if (worker !== target || lifecycle.terminal) return;
+            lifecycle.to("failed");
+            warn(error);
+            durable = false;
+            info.ready = false;
+            starting = null;
+            for (const call of pending.values()) call.reject(error);
+            pending.clear();
+          };
+          target.on("error", fail);
+          target.on("exit", (code) => {
+            if (worker === target) {
+              if (!shutdown.is("closed", "closing")) fail(Object.assign(new Error(`metadata worker stopped (${code})`), { code: "STATE_WORKER_EXIT" }));
+              worker = null;
+            }
+          });
+          const result = await request("init");
+          lifecycle.to("ready");
+          hydrate(result.records);
+          Object.assign(info, result.status, { ready: true });
+          durable = true;
+          return status();
+        })().catch(async (error) => {
+          if (!lifecycle.terminal) lifecycle.to("failed");
+          warn(error);
+          info.lastInitializationError = info.lastError;
+          const failed = worker;
+          worker = null;
+          await failed?.terminate();
+          starting = null;
+          throw error;
+        });
+        return starting;
+      }
+      function trimProjection(kind) {
+        const matching = [...records.values()].filter((row) => row.kind === kind).sort(newestFirst);
+        for (const row of matching.slice(options.projectionLimit)) records.delete(keyOf(row));
+      }
+      function enqueue(kind, value, supplied) {
+        if (!shutdown.is("open")) {
+          warn(new Error("metadata write rejected: store is closed"));
+          return false;
+        }
+        if (!KINDS.has(kind)) throw new Error("invalid metadata kind");
+        const own = owner(supplied), copy = operationalValue(kind, value);
+        const id = String(copy.id || crypto.randomUUID());
+        copy.id = id;
+        const bytes = Buffer.byteLength(JSON.stringify(copy));
+        if (bytes > options.maxRecordBytes || queue.length >= maxQueue || queuedBytes + bytes > maxQueueBytes) {
+          info.rejected++;
+          warn(Object.assign(new Error(bytes > options.maxRecordBytes ? "metadata record exceeds byte budget" : "metadata write queue is full"), { code: bytes > options.maxRecordBytes ? "STATE_RECORD_TOO_LARGE" : "STATE_QUEUE_FULL" }));
+          info.lastRejected = info.lastError;
+          return false;
+        }
+        const old = records.get(`${kind}\0${own.scopeKey}\0${id}`);
+        const record = { kind, id, cursor: `pending:${++acceptedSequence}`, revision: (old?.revision || 0) + 1, updatedAt: (/* @__PURE__ */ new Date()).toISOString(), owner: own, value: { ...copy, ...old?.value.metadata ? { metadata: old.value.metadata } : {} }, editable: ["label", "notes", "tags"] };
+        records.set(keyOf(record), record);
+        trimProjection(kind);
+        if (backend === "legacy") return true;
+        queue.push({ record, bytes });
+        queuedBytes += bytes;
+        durable = false;
+        if (!scheduled) {
+          scheduled = true;
+          setImmediate(() => {
+            scheduled = false;
+            pump().catch(warn);
+          });
+        }
+        return true;
+      }
+      async function pump() {
+        if (pumping) return pumping;
+        writer.to("writing");
+        pumping = (async () => {
+          await start();
+          while (queue.length) {
+            const batch = queue.slice(0, options.batchSize);
+            try {
+              const result = await request("batch", { records: batch.map((item) => ({ kind: item.record.kind, id: item.record.id, owner: item.record.owner, value: item.record.value })), callBytes: callByteLimit() });
+              queue.splice(0, batch.length);
+              queuedBytes -= batch.reduce((n, item) => n + item.bytes, 0);
+              hydrate(result.records);
+              Object.assign(info, result.status);
+              durable = !queue.length;
+            } catch (error) {
+              info.failedWrites += batch.length;
+              warn(error);
+              info.lastWriteError = info.lastError;
+              throw error;
+            }
+          }
+        })().catch((error) => {
+          writer.to("failed");
+          throw error;
+        }).finally(() => {
+          if (writer.is("writing")) writer.to("idle");
+          pumping = null;
+        });
+        return pumping;
+      }
+      function snapshot(kind, supplied) {
+        return [...records.values()].filter((row) => row.kind === kind && visible(row, supplied)).sort(newestFirst).map((row) => ({ ...clone(row.value), owner: clone(row.owner), metadataRevision: row.revision }));
+      }
+      async function flush() {
+        if (backend !== "sqlite") return status();
+        await pump();
+        const result = await request("flush");
+        hydrate(result.records);
+        Object.assign(info, result.status);
+        durable = !queue.length;
+        return status();
+      }
+      async function list(query = {}, supplied) {
+        const kind = query.kind || "calls";
+        if (!KINDS.has(kind)) throw new Error("metadata kind must be calls, jobs, or executions");
+        if (backend !== "sqlite") {
+          const rows = [...records.values()].filter((row) => row.kind === kind && visible(row, supplied));
+          return { records: clone(rows.slice(0, Math.min(500, query.limit || 100))), total: rows.length, nextCursor: null, backend: "legacy" };
+        }
+        await flush();
+        return request("list", { ...query, kind }, supplied);
+      }
+      async function get(kind, id, supplied) {
+        if (!KINDS.has(kind)) throw new Error("invalid metadata kind");
+        if (backend !== "sqlite") return clone(records.get(`${kind}\0${owner(supplied).scopeKey}\0${id}`) || null);
+        await flush();
+        return request("get", { kind, id }, supplied);
+      }
+      async function edit(kind, id, update, supplied) {
+        const expectedRevision = update.expectedRevision ?? update.expected_revision, patch = update.patch;
+        if (!Number.isInteger(expectedRevision) || expectedRevision < 1) throw new Error("expected_revision is required");
+        if (!patch || typeof patch !== "object" || Array.isArray(patch) || Object.keys(patch).some((key) => !["label", "notes", "tags"].includes(key))) throw new Error("only label, notes and tags can be edited");
+        if (patch.label !== void 0 && (typeof patch.label !== "string" || patch.label.length > 200)) throw new Error("label must be at most 200 characters");
+        if (patch.notes !== void 0 && (typeof patch.notes !== "string" || Buffer.byteLength(patch.notes) > 8192)) throw new Error("notes must be at most 8192 bytes");
+        if (patch.tags !== void 0 && (!Array.isArray(patch.tags) || patch.tags.length > 32 || patch.tags.some((tag) => typeof tag !== "string" || tag.length > 80))) throw new Error("tags must be at most 32 strings of 80 characters");
+        if (backend !== "sqlite") throw Object.assign(new Error("editable metadata requires the SQLite backend"), { code: "STATE_BACKEND_REQUIRED" });
+        await flush();
+        const record = await request("edit", { kind, id, expectedRevision, patch }, supplied);
+        records.set(keyOf(record), record);
+        return record;
+      }
+      async function exportRecords(query = {}, supplied) {
+        const page = await list({ ...query, before: query.before || query.cursor, limit: Math.min(500, query.limit || 500) }, supplied);
+        return { version: 1, exportedAt: (/* @__PURE__ */ new Date()).toISOString(), backend, ...page };
+      }
+      async function clear(kind, supplied) {
+        if (!KINDS.has(kind)) throw new Error("invalid metadata kind");
+        if (backend === "sqlite") {
+          await flush();
+          await request("clear", { kind }, supplied);
+        }
+        for (const [key, row] of records) if (row.kind === kind && visible(row, supplied)) records.delete(key);
+        return { ok: true };
+      }
+      function close() {
+        if (closingPromise) return closingPromise;
+        if (shutdown.is("closed")) return Promise.resolve();
+        shutdown.to("flushing");
+        return closingPromise = (async () => {
+          try {
+            if (backend === "sqlite" && (worker || queue.length)) {
+              await flush();
+              shutdown.to("closing");
+              await request("close");
+              await worker?.terminate();
+            }
+            lifecycle.to("closed");
+            info.ready = false;
+            shutdown.to("closed");
+          } catch (error) {
+            shutdown.to("open");
+            closingPromise = null;
+            throw error;
+          }
+        })();
+      }
+      return {
+        enabled: () => backend === "sqlite",
+        storageEnabled: () => backend === "sqlite",
+        ready: start,
+        status,
+        snapshot,
+        flush,
+        list,
+        get,
+        edit,
+        export: exportRecords,
+        clear,
+        close,
+        recordCall: (value, supplied) => enqueue("calls", value, supplied),
+        putJob: (value, supplied) => enqueue("jobs", value, supplied),
+        persistJob: (value, supplied) => enqueue("jobs", value, supplied),
+        putExecution: (value, supplied) => enqueue("executions", value, supplied)
+      };
+    }
+    var defaultStore;
+    var instance = () => defaultStore ||= createStore();
+    module2.exports = { createStore, LEGACY_OWNER, sqliteAvailable, ...Object.fromEntries(["enabled", "storageEnabled", "ready", "status", "snapshot", "flush", "list", "get", "edit", "export", "clear", "close", "recordCall", "putJob", "persistJob", "putExecution"].map((method) => [method, (...args) => instance()[method](...args)])) };
   }
 });
 
@@ -2632,6 +3552,147 @@ var require_atomic_file = __commonJS({
       }
     }
     module2.exports = { atomicFile, model };
+  }
+});
+
+// lib/telemetry-store.js
+var require_telemetry_store = __commonJS({
+  "lib/telemetry-store.js"(exports2, module2) {
+    var fs3 = require("node:fs");
+    var path3 = require("node:path");
+    var { Worker } = require("node:worker_threads");
+    var TraceStore = class {
+      constructor(file, { maxQueued = 2048, maxBytes = 8 * 1048576, maxRows = 25e3, workerFile = "telemetry-worker.js" } = {}) {
+        Object.assign(this, { file, maxQueued, maxBytes, maxRows, workerFile });
+        this.phase = "cold";
+        this.queue = [];
+        this.bytes = 0;
+        this.dropped = 0;
+        this.seq = 0;
+        this.pending = /* @__PURE__ */ new Map();
+        require_state_machine2().bind(this, require_lifecycles().diagnosticStore, "phase");
+      }
+      put(row) {
+        const bytes = Buffer.byteLength(JSON.stringify(row));
+        if (this.phase === "closed" || this.phase === "failed" || this.queue.length >= this.maxQueued || this.bytes + bytes > this.maxBytes) {
+          this.dropped++;
+          return;
+        }
+        this.queue.push({ row, bytes });
+        this.bytes += bytes;
+        this.pump();
+      }
+      start() {
+        if (this.starting) return this.starting;
+        if (this.phase === "closed" || this.phase === "failed") return Promise.reject(Error("Diagnostic storage unavailable"));
+        this.phase = "starting";
+        fs3.mkdirSync(path3.dirname(this.file), { recursive: true });
+        const worker = this.worker = new Worker(path3.join(__dirname, this.workerFile), { workerData: { file: this.file, maxRows: this.maxRows }, resourceLimits: { maxOldGenerationSizeMb: 64 } });
+        this.starting = new Promise((resolve2, reject) => {
+          const timer = setTimeout(() => fail(Error("Diagnostic storage startup timed out")), 5e3);
+          const fail = () => {
+            clearTimeout(timer);
+            if (this.phase === "closed") return;
+            this.phase = "failed";
+            this.dropped += this.queue.length;
+            this.queue = [];
+            this.bytes = 0;
+            reject(Error("Diagnostic storage unavailable"));
+            for (const p of this.pending.values()) {
+              clearTimeout(p.timer);
+              p.reject(Error("Diagnostic storage unavailable"));
+            }
+            this.pending.clear();
+            worker.terminate().catch(() => {
+            });
+          };
+          worker.on("error", fail);
+          worker.on("exit", () => {
+            if (this.phase !== "closed") fail();
+          });
+          worker.on("message", (message) => {
+            if (message.ready) {
+              if (this.phase !== "starting") return;
+              clearTimeout(timer);
+              this.phase = "ready";
+              worker.unref();
+              resolve2();
+              return;
+            }
+            const p = this.pending.get(message.id);
+            if (!p) return;
+            this.pending.delete(message.id);
+            clearTimeout(p.timer);
+            if (!this.pending.size) worker.unref();
+            message.error ? p.reject(Error(message.error)) : p.resolve(message.result);
+          });
+        });
+        return this.starting;
+      }
+      async request(op, data = {}) {
+        await this.start();
+        if (this.pending.size >= 64) throw Error("Diagnostic storage busy");
+        return new Promise((resolve2, reject) => {
+          const id = ++this.seq, timer = setTimeout(() => {
+            this.pending.delete(id);
+            if (!this.pending.size) this.worker.unref();
+            reject(Error("Diagnostic storage timed out"));
+          }, 5e3);
+          this.pending.set(id, { resolve: resolve2, reject, timer });
+          this.worker.ref();
+          this.worker.postMessage({ id, op, ...data });
+        });
+      }
+      pump() {
+        if (this.pumping || !this.queue.length || ["closed", "failed"].includes(this.phase)) return;
+        this.pumping = (async () => {
+          await this.start();
+          while (this.queue.length) {
+            const batch = this.queue.splice(0, 128);
+            this.bytes -= batch.reduce((n, x) => n + x.bytes, 0);
+            try {
+              await this.request("write", { rows: batch.map((x) => x.row) });
+            } catch {
+              this.dropped += batch.length;
+              throw Error("Diagnostic write failed");
+            }
+          }
+        })().catch(() => {
+          this.phase = "failed";
+          this.dropped += this.queue.length;
+          this.queue = [];
+          this.bytes = 0;
+        }).finally(() => {
+          this.pumping = null;
+          if (this.queue.length) this.pump();
+        });
+      }
+      async flush() {
+        await this.pumping;
+      }
+      async read(scope, { traceId, limit = 1e3 } = {}) {
+        await this.flush();
+        if (this.phase === "cold" && !fs3.existsSync(this.file)) return [];
+        try {
+          return await this.request("read", { scope, traceId, limit: Math.max(1, Math.min(2e3, Number(limit) || 1e3)) });
+        } catch {
+          return [];
+        }
+      }
+      status() {
+        return { state: this.phase, queued: this.queue.length, queuedBytes: this.bytes, dropped: this.dropped, maxQueued: this.maxQueued, maxRows: this.maxRows, persistence: this.phase === "ready" ? "sqlite" : this.phase === "failed" ? "unavailable" : "idle" };
+      }
+      async close() {
+        await this.flush();
+        if (this.phase === "ready") try {
+          await this.request("close");
+        } catch {
+        }
+        this.phase = "closed";
+        await this.worker?.terminate();
+      }
+    };
+    module2.exports = { TraceStore };
   }
 });
 
@@ -17413,7 +18474,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "655f924eedaf7aaf82dc8b81aaee352c368b3e31bcbc5989b3ba78944bb3dfdd",
+      sourceDigest: "21158653fcf616dc378f6305a25a80ba87fbeac87cbc0aea8b60b21524841cd7",
       machines: [
         {
           id: "IO.atomic-file",
@@ -19169,7 +20230,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/pg.js",
-              line: 31,
+              line: 35,
               snippet: "const lifecycle=require('./state-machine').create(require('./lifecycles').transaction);"
             }
           ],
@@ -26456,1155 +27517,449 @@ var require_src10 = __commonJS({
   }
 });
 
-// lib/pgstore.js
-var require_pgstore = __commonJS({
-  "lib/pgstore.js"(exports2, module2) {
+// lib/placement.js
+var require_placement = __commonJS({
+  "lib/placement.js"(exports2, module2) {
+    var reserved = /* @__PURE__ */ new Set(["local", "direct", "offline"]);
+    function validate(execution = {}) {
+      const { workers = {} } = execution ?? {};
+      if (!execution || typeof execution !== "object" || Array.isArray(execution) || Object.keys(execution).some((k) => !["workers", "runOn", "networkVia"].includes(k)) || !workers || typeof workers !== "object" || Array.isArray(workers))
+        throw Error("Expected execution with workers, runOn and networkVia");
+      const hosts = /* @__PURE__ */ new Set();
+      for (const [id, worker] of Object.entries(workers)) {
+        if (!/^[a-z][a-z0-9_-]{0,23}$/.test(id) || id.includes("--") || reserved.has(id)) throw Error("Invalid worker name: " + id);
+        if (!worker || typeof worker.ssh !== "string" || Object.keys(worker).length !== 1 || !/^(?:[a-zA-Z0-9_][\w.-]*@)?[a-zA-Z0-9][\w.-]*$/.test(worker.ssh) || hosts.has(worker.ssh))
+          throw Error("Expected a unique SSH destination for " + id);
+        hosts.add(worker.ssh);
+      }
+      resolve2(execution);
+      return execution;
+    }
+    function resolve2({ workers = {}, runOn = "local", networkVia = "direct" } = {}, override = {}) {
+      const run = override.runOn === void 0 ? runOn : override.runOn;
+      const via = override.networkVia === void 0 ? networkVia : override.networkVia;
+      const known = (id) => typeof id === "string" && (id === "local" || Object.hasOwn(workers, id));
+      if (!known(run)) throw Error("Unknown runOn machine");
+      if (!known(via) && via !== "direct" && via !== "offline") throw Error("Unknown networkVia machine");
+      const network = via === run ? "direct" : via;
+      return { runOn: run, networkVia: network };
+    }
+    function build(settings, override) {
+      const p = resolve2(settings, override);
+      if (p.runOn === "local" && p.networkVia !== "direct")
+        throw Error("Native laptop builds require direct networking. Select a Linux worker for isolated networking.");
+      return { ...p, id: p.runOn === "local" ? "local" : p.runOn + "--via--" + p.networkVia };
+    }
+    module2.exports = { validate, resolve: resolve2, build };
+  }
+});
+
+// lib/git.js
+var require_git = __commonJS({
+  "lib/git.js"(exports2, module2) {
     var fs3 = require("fs");
+    var os = require("os");
     var path3 = require("path");
-    var crypto = require("crypto");
-    var zlib2 = require("zlib");
-    var { fileStamp, writeJson } = require_util2();
-    var { create } = require_state_machine2();
-    var lifecycles = require_lifecycles();
-    var JSON_MODE = Object.freeze({ VALUE: 0, STRING: 1, ESCAPE: 2 });
-    var FORMAT = "dt.pg.catalog/v2";
-    var LIMIT = 8 * 1024 * 1024;
-    var PAGE_BYTES = 128 * 1024;
-    var cache = /* @__PURE__ */ new Map();
-    var held = 0;
-    var opened = /* @__PURE__ */ new Map();
-    function failure(message) {
-      return Object.assign(new Error(`Postgres catalog: ${message}`), { code: "DT_PG_CATALOG" });
+    var { execFile } = require("child_process");
+    var { getPersonal } = require_config();
+    var REPOS = require_config().PATHS.repos;
+    var LOCAL_GIT = process.env.DT_GIT_DIR || path3.join(os.tmpdir(), "dt-git");
+    function git(args, cwd, extra = [], { timeoutMs = 6e5, signal = require_execution().signal(), env = {} } = {}) {
+      return new Promise((resolve2, reject) => {
+        require_trace4().child(execFile("git", ["-c", "safe.directory=*", ...extra, ...args], { cwd, env: { ...process.env, ...env, GIT_TERMINAL_PROMPT: "0" }, maxBuffer: 64 << 20, timeout: timeoutMs, signal }, (err, stdout, stderr) => {
+          const cmd = args.find((a, i) => !a.startsWith("-") && args[i - 1] !== "-c") || args[0];
+          if (signal?.aborted) return reject(require_execution().abortError(signal.reason));
+          if (err?.killed) return reject(new Error(`git ${cmd} timed out after ${timeoutMs} ms`));
+          if (err) reject(new Error(`git ${cmd}: ${(stderr || err.message).trim().split("\n").slice(-3).join(" | ")}`));
+          else resolve2(args.includes("-z") ? stdout : stdout.trim());
+        }));
+      });
     }
-    function remember(key, bytes, read) {
-      const hit = cache.get(key);
-      if (hit) {
-        cache.delete(key);
-        cache.set(key, hit);
-        return hit.value;
-      }
-      const value = read(), cost = bytes * 4;
-      if (cost <= LIMIT) {
-        while (held + cost > LIMIT && cache.size) {
-          const first = cache.keys().next().value;
-          held -= cache.get(first).cost;
-          cache.delete(first);
-        }
-        cache.set(key, { value, cost });
-        held += cost;
-      }
-      return value;
+    var isSha = (ref) => /^[0-9a-f]{7,40}$/i.test(ref || "");
+    function validateRepo(project, repo) {
+      const segment = (v) => typeof v === "string" && /^[a-zA-Z0-9_~][\w.~\-]{0,199}$/.test(v) && v !== "." && v !== ".." && v.toLowerCase() !== "_stories";
+      if (!segment(project) || !segment(repo) || project.toLowerCase() === "work") throw Object.assign(new Error("Project and repository must be safe single path segments"), { code: "DT_ARGUMENT_INVALID" });
     }
-    function encode(value) {
-      let size = 0, nodes = 0;
-      const string = (s) => {
-        size += Buffer.byteLength(s) + 2;
-        for (let i = 0; i < s.length; i++) {
-          const c = s.charCodeAt(i);
-          if (c < 32) size += 5;
-          else if (c === 34 || c === 92) size++;
-        }
-      };
-      const visit = (v, depth) => {
-        if (++nodes > 5e5) throw failure("one record exceeds 500000 values");
-        if (depth > 128) throw failure("record nesting exceeds 128 levels");
-        if (typeof v === "string") string(v);
-        else if (v && typeof v === "object") {
-          size += 2;
-          for (const k of Object.keys(v)) {
-            if (!Array.isArray(v)) string(k);
-            size += 2;
-            visit(v[k], depth + 1);
-          }
-        } else size += 24;
-        if (size > LIMIT) throw failure("one record exceeds 8 MiB; narrow the catalog object rather than increasing the process heap");
-      };
-      visit(value, 0);
-      const data = Buffer.from(JSON.stringify(value));
-      if (data.length > LIMIT) throw failure("one record exceeds 8 MiB");
-      return data;
+    function validateRef(ref) {
+      if (ref !== void 0 && ref !== null && (typeof ref !== "string" || ref.length > 512 || /^-|[\x00-\x20]/.test(ref))) throw Object.assign(new Error("Invalid Git ref"), { code: "DT_ARGUMENT_INVALID" });
     }
-    var Reader = class {
-      constructor(file) {
-        this.fd = fs3.openSync(file, "r");
-        this.lifecycle = create(lifecycles.descriptor);
-        this.buf = Buffer.alloc(0);
-        this.pos = 0;
-      }
-      close() {
-        if (this.lifecycle.terminal) return;
-        fs3.closeSync(this.fd);
-        this.lifecycle.to("closed");
-      }
-      peek() {
-        if (this.lifecycle.terminal) throw failure("reader is closed");
-        if (this.pos === this.buf.length) {
-          const b = Buffer.allocUnsafe(64 * 1024);
-          const n = fs3.readSync(this.fd, b, 0, b.length, null);
-          this.buf = b.subarray(0, n);
-          this.pos = 0;
-        }
-        return this.buf[this.pos];
-      }
-      space() {
-        while ([32, 9, 10, 13].includes(this.peek())) this.pos++;
-      }
-      expect(b) {
-        this.space();
-        if (this.peek() !== b) throw failure(`malformed JSON (expected ${String.fromCharCode(b)})`);
-        this.pos++;
-      }
-      value() {
-        this.space();
-        this.peek();
-        let source = this.buf, start = this.pos, depth = 0, mode = JSON_MODE.VALUE, bytes = 0, nodes = 0, values = 0;
-        const safeBytes = Math.min(LIMIT, require("v8").getHeapStatistics().heap_size_limit / 32);
-        const chunks = [], first = this.peek(), container = first === 123 || first === 91;
-        if (first === void 0) throw failure("unexpected end of JSON");
-        while (true) {
-          const b = this.peek();
-          if (this.buf !== source) {
-            chunks.push(source.subarray(start));
-            source = this.buf;
-            start = this.pos;
-          }
-          if (b === void 0) {
-            if (mode !== JSON_MODE.VALUE || depth) throw failure("truncated JSON record");
-            break;
-          }
-          if (mode === JSON_MODE.VALUE && !container && first !== 34 && [44, 93, 125, 32, 9, 10, 13].includes(b)) break;
-          this.pos++;
-          bytes++;
-          if (bytes > safeBytes) throw failure("one legacy record exceeds the safe read budget (up to 8 MiB); original cache was preserved");
-          if (mode === JSON_MODE.ESCAPE) mode = JSON_MODE.STRING;
-          else if (mode === JSON_MODE.STRING) {
-            if (b === 92) mode = JSON_MODE.ESCAPE;
-            else if (b === 34) {
-              mode = JSON_MODE.VALUE;
-              if (!container && first === 34) break;
-            }
-          } else if (b === 34) mode = JSON_MODE.STRING;
-          else if (b === 123 || b === 91) {
-            if (++nodes > 5e4) throw failure("one record exceeds 50000 containers");
-            if (++depth > 128) throw failure("record nesting exceeds 128 levels");
-          } else if (b === 125 || b === 93) {
-            if (--depth === 0 && container) break;
-          } else if (b === 44 && ++values > 5e5) throw failure("one record exceeds 500000 values");
-        }
-        chunks.push(source.subarray(start, this.pos));
-        try {
-          return JSON.parse(Buffer.concat(chunks, bytes).toString("utf8"));
-        } catch {
-          throw failure("malformed JSON record; original cache was preserved");
-        }
-      }
-      object(each) {
-        this.expect(123);
-        this.space();
-        if (this.peek() === 125) {
-          this.pos++;
-          return;
-        }
-        while (true) {
-          const key = this.value();
-          if (typeof key !== "string") throw failure("object key must be a string");
-          this.expect(58);
-          each(key);
-          this.space();
-          if (this.peek() === 125) {
-            this.pos++;
-            break;
-          }
-          this.expect(44);
-        }
-      }
-      // Discard unrelated large values without retaining their bytes or constructing an object graph.
-      skip() {
-        this.space();
-        const first = this.peek();
-        if (first !== 34 && first !== 123 && first !== 91) {
-          this.value();
-          return;
-        }
-        let depth = 0, mode = JSON_MODE.VALUE;
-        for (; ; ) {
-          const b = this.peek();
-          if (b === void 0) throw failure("truncated skipped JSON value");
-          this.pos++;
-          if (mode === JSON_MODE.ESCAPE) mode = JSON_MODE.STRING;
-          else if (mode === JSON_MODE.STRING) {
-            if (b === 92) mode = JSON_MODE.ESCAPE;
-            else if (b === 34) {
-              mode = JSON_MODE.VALUE;
-              if (first === 34) return;
-            }
-          } else if (b === 34) mode = JSON_MODE.STRING;
-          else if (b === 123 || b === 91) {
-            if (++depth > 128) throw failure("record nesting exceeds 128 levels");
-          } else if (b === 125 || b === 93) {
-            if (--depth === 0) return;
-          }
-        }
-      }
-      array(each) {
-        this.expect(91);
-        this.space();
-        if (this.peek() === 93) {
-          this.pos++;
-          return;
-        }
-        while (true) {
-          each(this.value());
-          this.space();
-          if (this.peek() === 93) {
-            this.pos++;
-            break;
-          }
-          this.expect(44);
-        }
-      }
+    var repoDir = (project, repo) => {
+      validateRepo(project, repo);
+      return path3.join(REPOS, project.toUpperCase(), repo);
     };
-    var DEFER = /* @__PURE__ */ new Set(["body", "definition", "def", "comment"]);
-    function writer(file) {
-      const lifecycle = create(lifecycles.catalogWriter);
-      fs3.mkdirSync(path3.dirname(file), { recursive: true });
-      const prefix = `${path3.basename(file)}.${crypto.randomBytes(8).toString("hex")}`;
-      const dataFile = path3.join(path3.dirname(file), prefix + ".data"), headerFile = path3.join(path3.dirname(file), prefix + ".headers");
-      let dataFd = null, headerFd = null, dataAt = 0, headerAt = 0;
+    function remote(project, repo) {
+      validateRepo(project, repo);
+      const { url } = getPersonal().bitbucket;
+      return `${url}/scm/${project.toLowerCase()}/${repo}.git`;
+    }
+    function authArgs(remoteUrl) {
+      const { token } = getPersonal().bitbucket;
+      return token && /^https?:/.test(remoteUrl) ? ["-c", `http.extraHeader=Authorization: Bearer ${token}`] : [];
+    }
+    async function fetchRef(project, repo, ref, opts = {}) {
+      validateRepo(project, repo);
+      validateRef(ref);
+      const lifecycle = require_state_machine2().create(require_lifecycles().gitFetch);
       try {
-        dataFd = fs3.openSync(dataFile, "wx");
-        headerFd = fs3.openSync(headerFile, "wx");
-      } catch (error) {
-        lifecycle.to("aborted");
-        if (dataFd !== null) {
-          fs3.closeSync(dataFd);
-          fs3.rmSync(dataFile, { force: true });
+        const T = require_trace4();
+        const dir = opts.dir || repoDir(project, repo);
+        const url = opts.url || remote(project, repo);
+        const auth = authArgs(url);
+        const where = `${project}/${repo}@${ref || "default branch"}`;
+        if (/^https?:/.test(url) && !auth.length) T.note(`no Bitbucket token: fetching ${url} without one`);
+        fs3.mkdirSync(dir, { recursive: true });
+        await T.step("git init", () => ensureRepo(dir, url, opts.gitKey || `${project.toUpperCase()}/${repo}`), dir);
+        const want = ref || "HEAD";
+        lifecycle.to("fetching");
+        let fallback = null;
+        const fetchHead = () => T.step("git fetch", () => git(["fetch", "-q", "--depth", "1", "--no-tags", "origin", want], dir, auth, { timeoutMs: opts.timeoutMs || 6e5 }), where);
+        try {
+          try {
+            await fetchHead();
+          } catch (e) {
+            require_execution().check();
+            if (/couldn't find remote ref|not our ref|Authentication|403|401|Could not resolve|unable to access|timed out|Connection refused/i.test(e.message)) throw e;
+            T.note(`the local copy of ${project}/${repo} did not match the remote any more (${e.message.split("\n")[0].slice(0, 100)}): fetched fresh`);
+            lifecycle.to("repairing");
+            const gitDir = await git(["rev-parse", "--absolute-git-dir"], dir).catch(() => path3.join(dir, ".git"));
+            require_execution().check();
+            fs3.rmSync(gitDir, { recursive: true, force: true });
+            fs3.rmSync(path3.join(dir, ".git"), { recursive: true, force: true });
+            await ensureRepo(dir, url, opts.gitKey || `${project.toUpperCase()}/${repo}`);
+            lifecycle.to("fetching");
+            await fetchHead();
+          }
+          lifecycle.to("checking-out");
+          await T.step("git checkout", () => git(["checkout", "-q", "--detach", "--force", "FETCH_HEAD"], dir));
+        } catch (e) {
+          require_execution().check();
+          if (!isSha(want)) throw new Error(`${e.message} (${where} from ${url.replace(/\/\/[^@/]*@/, "//***@")})`);
+          lifecycle.to("fallback");
+          T.note(`fetching ${want} by sha was refused: looking for it in the last 300 commits of the default branch`);
+          await T.step("git fetch (300 commits)", () => git(["fetch", "-q", "--depth", "300", "--no-tags", "origin", "HEAD"], dir, auth, { timeoutMs: opts.timeoutMs || 6e5 }), where);
+          try {
+            await git(["checkout", "-q", "--detach", "--force", want], dir);
+            fallback = "found in last 300 commits of default branch";
+          } catch {
+            await git(["checkout", "-q", "--detach", "--force", "FETCH_HEAD"], dir);
+            fallback = `sha ${want} not fetchable; using default branch head`;
+            T.note(fallback);
+          }
         }
+        if (lifecycle.is("fallback")) lifecycle.to("checking-out");
+        lifecycle.to("recording");
+        const sha = await git(["rev-parse", "HEAD"], dir);
+        const date = await git(["log", "-1", "--format=%cI"], dir).catch(() => null);
+        const info = { project: project.toUpperCase(), repo, ref: want, sha, commitDate: date, fetchedAt: (/* @__PURE__ */ new Date()).toISOString(), path: dir, fallback };
+        fs3.writeFileSync(path3.join(await git(["rev-parse", "--absolute-git-dir"], dir), "dt-ref.json"), JSON.stringify(info, null, 2));
+        lifecycle.to("ready");
+        return info;
+      } catch (error) {
+        if (!lifecycle.terminal) lifecycle.to("failed");
         throw error;
       }
-      const sections = /* @__PURE__ */ Object.create(null), pending = /* @__PURE__ */ new Map();
-      const flush = (name) => {
-        const p = pending.get(name);
-        if (!p?.rows.length) return;
-        const s = sections[name], buf = encode(p.rows);
-        fs3.writeFileSync(headerFd, buf);
-        fs3.writeSync(headerFd, "\n");
-        s.pages.push([s.count - p.rows.length, p.rows.length, headerAt, buf.length]);
-        headerAt += buf.length + 1;
-        p.rows = [];
-        p.bytes = 0;
-      };
-      const ensure = (name) => {
-        sections[name] ||= { keys: [], count: 0, pages: [] };
-      };
-      const add = (name, value) => {
-        if (!lifecycle.is("open")) throw failure(`writer is ${lifecycle.state}`);
-        if (!value || typeof value !== "object" || Array.isArray(value)) throw failure(`${name} must contain objects`);
-        const s = sections[name] ||= { keys: [], count: 0, pages: [] };
-        let p = pending.get(name);
-        if (!p) pending.set(name, p = { rows: [], bytes: 0, keys: /* @__PURE__ */ new Map() });
-        const head = [], lazy = [];
-        for (const [key, v] of Object.entries(value)) {
-          if (v === void 0) continue;
-          if (!p.keys.has(key)) {
-            p.keys.set(key, s.keys.length);
-            s.keys.push(key);
-          }
-          const k = p.keys.get(key);
-          if (DEFER.has(key) || v && typeof v === "object" || typeof v === "string" && v.length > 512) {
-            const raw = encode(v), packed = raw.length >= 1024 ? zlib2.deflateRawSync(raw, { level: 1 }) : raw;
-            const b = packed.length < raw.length * 0.9 ? packed : raw;
-            lazy.push(k, dataAt, b.length, raw.length);
-            fs3.writeFileSync(dataFd, b);
-            fs3.writeSync(dataFd, "\n");
-            dataAt += b.length + 1;
-          } else head.push(k, v);
-        }
-        const row = [head, lazy], size = encode(row).length;
-        if (p.bytes + size > PAGE_BYTES) flush(name);
-        p.rows.push(row);
-        p.bytes += size;
-        s.count++;
-        if (p.rows.length >= 128) flush(name);
-      };
-      const abort = () => {
-        lifecycle.to("aborted");
-        if (dataFd !== null) fs3.closeSync(dataFd);
-        if (headerFd !== null) fs3.closeSync(headerFd);
-        dataFd = headerFd = null;
-        fs3.rmSync(dataFile, { force: true });
-        fs3.rmSync(headerFile, { force: true });
-      };
-      return { add, ensure, abort, commit(metadata, expectedStamp) {
-        lifecycle.to("flushing");
-        for (const name of pending.keys()) flush(name);
-        fs3.fsyncSync(dataFd);
-        fs3.fsyncSync(headerFd);
-        fs3.closeSync(dataFd);
-        fs3.closeSync(headerFd);
-        dataFd = headerFd = null;
-        lifecycle.to("synced");
-        if (expectedStamp && fileStamp(file) !== expectedStamp) throw failure("catalog changed during migration; retry the lookup");
-        const manifest = { format: FORMAT, data: path3.basename(dataFile), headers: path3.basename(headerFile), metadata, sections };
-        let previous;
+    }
+    var NO_CHMOD = /core\.filemode|operation not permitted|chmod on|permission denied|could not (lock|write|set)|unable to (create|write)/i;
+    var chmodWorks = /* @__PURE__ */ new Map();
+    function canChmod(dir) {
+      const parent = path3.dirname(path3.resolve(dir));
+      if (chmodWorks.has(parent)) return chmodWorks.get(parent);
+      let ok = true;
+      try {
+        fs3.mkdirSync(parent, { recursive: true });
+        const f = path3.join(parent, `.dt-chmod-${process.pid}`);
+        fs3.writeFileSync(f, "x", { mode: 420 });
         try {
-          if (fs3.statSync(file).size <= LIMIT) {
-            const fd = fs3.openSync(file, "r"), b = Buffer.alloc(128);
-            let n;
-            try {
-              n = fs3.readSync(fd, b, 0, b.length, 0);
-            } finally {
-              fs3.closeSync(fd);
-            }
-            if (b.toString("utf8", 0, n).includes(FORMAT)) previous = JSON.parse(fs3.readFileSync(file, "utf8"));
+          fs3.chmodSync(f, 493);
+          ok = (fs3.statSync(f).mode & 511) === 493;
+        } catch {
+          ok = false;
+        }
+        fs3.rmSync(f, { force: true });
+      } catch {
+        ok = false;
+      }
+      chmodWorks.set(parent, ok);
+      if (!ok) require_trace4().note(`git cannot chmod in ${parent}: git data of its repos goes to ${LOCAL_GIT} (said once; set DT_GIT_DIR to a lasting place, compose uses a volume)`);
+      return ok;
+    }
+    async function initSeparate(dir, url, gitKey) {
+      if (gitKey.split("/").some((s) => !s || s === "." || s === ".." || s.toLowerCase() === "_stories")) throw Error("Invalid Git storage key");
+      const gitDir = path3.join(gitKey.startsWith("work/") ? require_access().scopedDirectory(LOCAL_GIT) : LOCAL_GIT, ...gitKey.split("/"));
+      fs3.rmSync(path3.join(dir, ".git"), { recursive: true, force: true });
+      fs3.rmSync(gitDir, { recursive: true, force: true });
+      fs3.mkdirSync(path3.dirname(gitDir), { recursive: true });
+      try {
+        await git(["init", "-q", `--separate-git-dir=${gitDir}`], dir);
+        await git(["config", "core.filemode", "false"], dir);
+        await git(["remote", "add", "origin", url], dir);
+      } catch (e) {
+        throw new Error(`git cannot set up ${dir} with its data in ${gitDir}: ${e.message}. Run the containers as your user (run.sh sets DT_UID/DT_GID), make DT_GIT_DIR writable, or put the config folder on a local disk`);
+      }
+    }
+    async function ensureRepo(dir, url, gitKey) {
+      const dotgit = path3.join(dir, ".git");
+      if (fs3.existsSync(dotgit)) {
+        try {
+          if (await git(["rev-parse", "--show-toplevel"], dir).then((t) => path3.resolve(t) === path3.resolve(fs3.realpathSync(dir)))) {
+            await git(["remote", "set-url", "origin", url], dir).catch(() => git(["remote", "add", "origin", url], dir));
+            return;
           }
         } catch {
         }
-        writeJson(file, manifest);
-        lifecycle.to("published");
-        for (const name of [previous?.data, previous?.headers]) if (typeof name === "string" && path3.basename(name) === name && name.startsWith(path3.basename(file) + ".") && /\.(data|headers)$/.test(name)) {
-          try {
-            fs3.unlinkSync(path3.join(path3.dirname(file), name));
-          } catch {
-          }
-        }
-        return manifest;
-      } };
-    }
-    function migrate(file) {
-      const stamp = fileStamp(file), r = new Reader(file), w = writer(file), metadata = /* @__PURE__ */ Object.create(null);
+        const pointer = fs3.statSync(dotgit).isFile();
+        if (!pointer) require_trace4().note(`${dir}: a broken .git was replaced`);
+        fs3.rmSync(dotgit, { recursive: true, force: true });
+      }
+      if (!canChmod(dir)) return initSeparate(dir, url, gitKey);
       try {
-        r.object((key) => {
-          r.space();
-          if (r.peek() === 91 && ["tables", "functions", "viewDeps", "triggers", "types", "sequences", "extensions", "edges", "columns", "gaps"].includes(key)) {
-            w.ensure(key);
-            r.array((value) => w.add(key, value));
-          } else if (key === "dictionaries") {
-            w.ensure(key);
-            r.object((name) => {
-              const d = r.value();
-              w.add(key, { ...d, ...Array.isArray(d.rows) ? { count: d.rows.length } : {}, $key: name });
-            });
-          } else metadata[key] = r.value();
-        });
-        r.space();
-        if (r.peek() !== void 0) throw failure("trailing data in JSON");
-        w.commit(metadata, stamp);
+        await git(["init", "-q"], dir);
+        await git(["remote", "add", "origin", url], dir);
       } catch (e) {
-        w.abort();
-        throw e;
-      } finally {
-        r.close();
+        if (!NO_CHMOD.test(e.message)) throw e;
+        chmodWorks.set(path3.dirname(path3.resolve(dir)), false);
+        require_trace4().note(`git cannot chmod in ${dir} (${e.message.slice(0, 120)}): its git data goes to ${LOCAL_GIT}`);
+        await initSeparate(dir, url, gitKey);
       }
     }
-    var finalize = new FinalizationRegistry((fds) => {
-      for (const fd of fds) try {
-        fs3.closeSync(fd);
+    async function remoteSha(url, ref) {
+      validateRef(ref);
+      if (isSha(ref)) return ref;
+      const out2 = await git(["ls-remote", url, ref || "HEAD"], os.tmpdir(), authArgs(url));
+      const lines = out2.split("\n").filter(Boolean).map((l) => l.split("	"));
+      const hit = lines.find(([, r]) => r === (ref ? `refs/heads/${ref}` : "HEAD")) || lines.find(([, r]) => r === `refs/tags/${ref}^{}`) || lines.find(([, r]) => r === `refs/tags/${ref}`) || lines[0];
+      if (!hit) throw new Error(`git ls-remote: no ${ref || "HEAD"} in ${url.replace(/\/\/[^@/]*@/, "//***@")}`);
+      return hit[0];
+    }
+    async function headOf(dir, url) {
+      try {
+        const top = await git(["rev-parse", "--show-toplevel"], dir);
+        if (path3.resolve(top) !== path3.resolve(fs3.realpathSync(dir))) return null;
+        const origin = await git(["remote", "get-url", "origin"], dir).catch(() => "");
+        const same = (u) => String(u).replace(/\/\/[^@/]*@/, "//").replace(/\.git$/, "").replace(/\/+$/, "").toLowerCase();
+        if (url && origin && same(origin) !== same(url)) return null;
+        return await git(["rev-parse", "HEAD"], dir);
       } catch {
+        return null;
       }
-    });
-    function open(file, manifest, revision) {
-      const resolve2 = (name) => {
-        if (typeof name !== "string" || path3.basename(name) !== name || !name.startsWith(path3.basename(file) + ".")) throw failure("invalid record file");
-        return path3.join(path3.dirname(file), name);
-      };
-      const fd = fs3.openSync(resolve2(manifest.data), "r");
-      let hd;
+    }
+    async function fetchReusing(project, repo, ref, opts = {}) {
+      validateRepo(project, repo);
+      validateRef(ref);
+      const T = require_trace4();
+      const url = opts.url || remote(project, repo);
+      const sources = (opts.sources || []).filter((d) => d && d !== opts.dir && fs3.existsSync(d));
+      if (!sources.length) return fetchRef(project, repo, ref, opts);
+      let want = null, offline = null;
       try {
-        hd = fs3.openSync(resolve2(manifest.headers), "r");
+        want = await T.step("git ls-remote", () => remoteSha(url, ref), `${project}/${repo}@${ref || "default branch"}`);
       } catch (e) {
-        fs3.closeSync(fd);
-        throw e;
+        offline = e;
       }
-      const stampFd = (n) => {
-        const s = fs3.fstatSync(n);
-        return `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}`;
-      };
-      const store = { fd, hd, manifest, revision };
-      const dataStamp = stampFd(fd), headerStamp = stampFd(hd);
-      finalize.register(store, [fd, hd]);
-      const read = (which, at, length, rawLength = length) => {
-        if (stampFd(which === "data" ? store.fd : store.hd) !== (which === "data" ? dataStamp : headerStamp)) throw failure("record file changed without a new manifest; refresh the catalog");
-        if (!Number.isSafeInteger(at) || at < 0 || !Number.isSafeInteger(length) || length < 0 || length > LIMIT || !Number.isSafeInteger(rawLength) || rawLength < length || rawLength > LIMIT) throw failure("invalid or oversized record span");
-        return remember(`${path3.dirname(file)}:${manifest.data}:${which}:${at}:${length}:${rawLength}`, rawLength, () => {
-          let buf = Buffer.allocUnsafe(length);
-          let n = 0;
-          while (n < length) {
-            const got = fs3.readSync(which === "data" ? store.fd : store.hd, buf, n, length - n, at + n);
-            if (!got) throw failure("truncated record file");
-            n += got;
-          }
-          if (rawLength !== length) {
-            try {
-              buf = zlib2.inflateRawSync(buf, { maxOutputLength: rawLength });
-            } catch {
-              throw failure("invalid or oversized compressed record");
-            }
-            if (buf.length !== rawLength) throw failure("compressed record size mismatch");
-          }
-          if ((buf[0] === 123 || buf[0] === 91) && buf.length > require("v8").getHeapStatistics().heap_size_limit / 32) throw failure("record exceeds the safe object read budget");
-          let quoted = false, escaped = false, values = 0, depth = 0;
-          for (let i = 0; (buf[0] === 123 || buf[0] === 91) && i < buf.length; i++) {
-            const b = buf[i];
-            if (quoted) {
-              if (escaped) escaped = false;
-              else if (b === 92) escaped = true;
-              else if (b === 34) quoted = false;
-            } else if (b === 34) quoted = true;
-            else if (b === 123 || b === 91) {
-              if (++depth > 128) throw failure("record nesting exceeds 128 levels");
-            } else if (b === 125 || b === 93) depth--;
-            else if (b === 44 && ++values > 5e5) throw failure("record contains too many values");
-          }
-          try {
-            return JSON.parse(buf.toString("utf8"));
-          } catch {
-            throw failure("invalid JSON record");
-          }
-        });
-      };
-      const array = (section) => {
-        const s = manifest.sections[section];
-        if (!s) return [];
-        const item = (i) => {
-          let lo = 0, hi = s.pages.length - 1, page;
-          while (lo <= hi) {
-            const m = lo + hi >>> 1, p = s.pages[m];
-            if (i < p[0]) hi = m - 1;
-            else if (i >= p[0] + p[1]) lo = m + 1;
-            else {
-              page = p;
-              break;
-            }
-          }
-          if (!page) throw failure("missing header page");
-          const [head, lazy] = read("headers", page[2], page[3])[i - page[0]], out3 = {};
-          for (let j = 0; j < head.length; j += 2) Object.defineProperty(out3, s.keys[head[j]], { enumerable: true, configurable: true, writable: true, value: head[j + 1] });
-          for (let j = 0; j < lazy.length; j += 4) {
-            const key = s.keys[lazy[j]], at = lazy[j + 1], length = lazy[j + 2], raw = lazy[j + 3];
-            Object.defineProperty(out3, key, { enumerable: key !== "rows", configurable: true, get: () => read("data", at, length, raw) });
-          }
-          return out3;
-        };
-        const index = (k) => typeof k === "string" && /^(0|[1-9]\d*)$/.test(k) && Number(k) < s.count;
-        return new Proxy([], {
-          get: (target, k, receiver) => k === "length" ? s.count : index(k) ? item(Number(k)) : Reflect.get(target, k, receiver),
-          has: (target, k) => index(k) || Reflect.has(target, k),
-          ownKeys: () => [...Array.from({ length: s.count }, (_, i) => String(i)), "length"],
-          getOwnPropertyDescriptor: (target, k) => k === "length" ? { ...Reflect.getOwnPropertyDescriptor(target, k), value: s.count } : index(k) ? { enumerable: true, configurable: true, writable: false, value: item(Number(k)) } : Reflect.getOwnPropertyDescriptor(target, k),
-          set: () => {
-            throw failure("catalog arrays are read-only; refresh the cache to change them");
-          }
-        });
-      };
-      const out2 = { ...manifest.metadata };
-      for (const section of Object.keys(manifest.sections)) if (section !== "dictionaries") out2[section] = array(section);
-      if (manifest.sections.dictionaries) {
-        out2.dictionaries = {};
-        for (const d of array("dictionaries")) {
-          const key = d.$key;
-          delete d.$key;
-          Object.defineProperty(out2.dictionaries, key, { enumerable: true, configurable: true, value: d });
+      let source = null;
+      for (const d of sources) {
+        const h = await headOf(d, url);
+        if (h && (want ? h === want : true)) {
+          source = { dir: d, sha: h };
+          break;
         }
       }
-      Object.defineProperty(out2, "_revision", { value: store.revision });
-      return out2;
-    }
-    function load(file, retries = 0) {
-      const sourceStamp = fileStamp(file);
-      let stat;
+      if (!source) {
+        if (offline) throw offline;
+        return fetchRef(project, repo, ref, opts);
+      }
+      if (offline) T.note(`Bitbucket did not answer (${offline.message.slice(0, 160)}): using the copy in ${source.dir} (${source.sha.slice(0, 10)}), which may be behind`);
+      else T.note(`reusing ${source.sha.slice(0, 10)} from ${source.dir}: nothing downloaded`);
+      const dir = opts.dir || repoDir(project, repo);
+      fs3.mkdirSync(dir, { recursive: true });
+      await T.step("git init", () => ensureRepo(dir, url, opts.gitKey || `${project.toUpperCase()}/${repo}`), dir);
       try {
-        stat = fs3.statSync(file);
+        await T.step("git fetch (local)", () => git(["-c", "protocol.file.allow=always", "fetch", "-q", "--depth", "1", "--no-tags", path3.resolve(source.dir), "HEAD"], dir), source.dir);
+        await T.step("git checkout", () => git(["checkout", "-q", "--detach", "--force", "FETCH_HEAD"], dir));
       } catch (e) {
-        if (e.code === "ENOENT") return null;
-        throw e;
+        if (offline) throw new Error(`Bitbucket did not answer (${offline.message.slice(0, 200)}) and the local copy in ${source.dir} cannot be read (${e.message.slice(0, 200)})`);
+        T.note(`the local copy in ${source.dir} cannot be read (${e.message.slice(0, 160)}): fetching from Bitbucket`);
+        return fetchRef(project, repo, ref, opts);
       }
-      const fd = fs3.openSync(file, "r"), prefix = Buffer.alloc(128);
-      let n;
-      try {
-        n = fs3.readSync(fd, prefix, 0, prefix.length, 0);
-      } finally {
-        fs3.closeSync(fd);
+      const sha = await git(["rev-parse", "HEAD"], dir);
+      const date = await git(["log", "-1", "--format=%cI"], dir).catch(() => null);
+      const info = { project: project.toUpperCase(), repo, ref: ref || "HEAD", sha, commitDate: date, fetchedAt: (/* @__PURE__ */ new Date()).toISOString(), path: dir, fallback: offline ? `Bitbucket unreachable: local copy ${source.dir}` : null, reusedFrom: source.dir };
+      fs3.writeFileSync(path3.join(await git(["rev-parse", "--absolute-git-dir"], dir), "dt-ref.json"), JSON.stringify(info, null, 2));
+      return info;
+    }
+    async function remoteRefs(project, repo, opts = {}) {
+      const url = opts.url || remote(project, repo);
+      const out2 = await git(["ls-remote", "--tags", "--heads", url], os.tmpdir(), authArgs(url), { timeoutMs: opts.timeoutMs || 15e3 });
+      const tags = /* @__PURE__ */ new Set(), heads = /* @__PURE__ */ new Set();
+      for (const l of out2.split("\n")) {
+        const r = (l.split("	")[1] || "").trim();
+        if (r.startsWith("refs/tags/")) tags.add(r.slice(10).replace(/\^\{\}$/, ""));
+        else if (r.startsWith("refs/heads/")) heads.add(r.slice(11));
       }
-      const modern = /^\s*\{\s*"format"\s*:\s*"dt\.pg\.catalog\/v2"/.test(prefix.toString("utf8", 0, n));
-      const configured = Number(process.env.DT_PG_SLIM_BYTES || LIMIT);
-      const threshold = Math.min(Number.isFinite(configured) && configured > 0 ? configured : LIMIT, require("v8").getHeapStatistics().heap_size_limit / 32);
-      if (!modern && stat.size > threshold) {
-        migrate(file);
-        return load(file);
-      }
-      if (modern && stat.size > Math.min(LIMIT, require("v8").getHeapStatistics().heap_size_limit / 32)) throw failure("manifest exceeds the safe read budget; rebuild the catalog");
-      let value;
-      try {
-        value = JSON.parse(fs3.readFileSync(file, "utf8"));
-      } catch {
-        throw failure("invalid catalog JSON");
-      }
-      if (modern) {
-        const stamp = fileStamp(file);
-        if (stamp !== sourceStamp && retries < 2) return load(file, retries + 1);
-        const hit = opened.get(file);
-        if (hit?.stamp === stamp) return hit.value;
-        let catalog;
+      return { tags, heads };
+    }
+    async function fetchFirst(project, repo, refs, opts = {}) {
+      let last;
+      for (const ref of refs) {
+        require_execution().check();
         try {
-          catalog = open(file, value, sourceStamp);
+          return await fetchRef(project, repo, ref, opts);
         } catch (e) {
-          if (fileStamp(file) !== sourceStamp && retries < 2) return load(file, retries + 1);
-          throw e;
+          last = e;
         }
-        opened.delete(file);
-        opened.set(file, { stamp: sourceStamp, value: catalog });
-        while (opened.size > 8) opened.delete(opened.keys().next().value);
-        return catalog;
       }
-      Object.defineProperty(value, "_revision", { value: fileStamp(file) });
+      throw last;
+    }
+    module2.exports = { validateRepo, fetchRef, fetchReusing, remoteSha, remoteRefs, fetchFirst, repoDir, REPOS, isSha, git, remote, authArgs };
+  }
+});
+
+// lib/durable-private-store.js
+var require_durable_private_store = __commonJS({
+  "lib/durable-private-store.js"(exports2, module2) {
+    var fs3 = require("node:fs");
+    var path3 = require("node:path");
+    var crypto = require("node:crypto");
+    var invalid = (message, code = "DT_ARGUMENT_INVALID", statusCode = 400) => Object.assign(Error(message), { code, statusCode });
+    var hash = (value) => crypto.createHash("sha256").update(value).digest("hex");
+    var key = (value) => {
+      if (typeof value !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$/.test(value) || value === "..") throw invalid("Invalid durable record id");
       return value;
-    }
-    function loadDictionary(file) {
-      let stat;
-      try {
-        stat = fs3.statSync(file);
-      } catch (e) {
-        if (e.code === "ENOENT") return {};
-        throw e;
-      }
-      const fd = fs3.openSync(file, "r"), prefix = Buffer.alloc(128);
-      let n;
-      try {
-        n = fs3.readSync(fd, prefix, 0, prefix.length, 0);
-      } finally {
-        fs3.closeSync(fd);
-      }
-      if (prefix.toString("utf8", 0, n).includes(FORMAT)) return load(file).dictionaries || {};
-      if (stat.size > Math.min(LIMIT, require("v8").getHeapStatistics().heap_size_limit / 32)) {
-        const stamp = fileStamp(file), r = new Reader(file), w = writer(file);
-        try {
-          w.ensure("dictionaries");
-          r.object((key) => w.add("dictionaries", { ...r.value(), $key: key }));
-          r.space();
-          if (r.peek() !== void 0) throw failure("trailing dictionary data");
-          w.commit({}, stamp);
-        } catch (e) {
-          w.abort();
-          throw e;
-        } finally {
-          r.close();
-        }
-        return load(file).dictionaries;
-      }
-      return JSON.parse(fs3.readFileSync(file, "utf8"));
-    }
-    module2.exports = { JSON_MODE, load, loadDictionary, writer, migrate, Reader, FORMAT, LIMIT, stats: () => ({ entries: cache.size, bytes: held }) };
-  }
-});
-
-// lib/pg.js
-var require_pg = __commonJS({
-  "lib/pg.js"(exports2, module2) {
-    var path3 = require("path");
-    var postgres = require_src10();
-    var { getEnv: getEnv2, getTimeouts } = require_config();
-    var { CACHE: CACHE2, pool, writeJson, readJson } = require_util2();
-    var conns = /* @__PURE__ */ new Map();
-    function connect(url) {
-      if (!conns.has(url)) {
-        conns.set(url, postgres(url, {
-          max: 4,
-          idle_timeout: 30,
-          connect_timeout: 10,
-          onnotice: () => {
-          },
-          connection: {
-            application_name: "dev-tool",
-            statement_timeout: getTimeouts().pgQueryMs,
-            default_transaction_read_only: "on"
-          }
-        }));
-      }
-      return conns.get(url);
-    }
-    async function guarded(sql, ms, kind, run) {
-      return require_telemetry().run("postgres.transaction", { "dt.kind": "database" }, () => guardedOperation(sql, ms, kind, run));
-    }
-    async function guardedOperation(sql, ms, kind, run) {
-      const lifecycle = require_state_machine2().create(require_lifecycles().transaction);
-      const E = require_execution();
-      E.check();
-      const signal = E.signal(), queries = /* @__PURE__ */ new Set(), cancelled = /* @__PURE__ */ new WeakSet();
-      const cancel = () => {
-        for (const q of queries) if (typeof q?.cancel === "function" && !cancelled.has(q)) try {
-          cancelled.add(q);
-          Promise.resolve(q.cancel()).catch(() => {
-          });
-        } catch {
-        }
-      };
-      const release = E.resource(cancel);
-      signal?.addEventListener("abort", cancel, { once: true });
-      const remember = (q) => {
-        queries.add(q);
-        return q;
-      };
-      try {
-        const result = await sql.begin("read only", async (t) => {
-          lifecycle.to("reading");
-          E.check();
-          const guarded2 = new Proxy(t, { apply: (fn, self2, args) => remember(Reflect.apply(fn, self2, args)), get: (target, key) => key === "unsafe" ? (...args) => remember(target.unsafe(...args)) : Reflect.get(target, key) });
-          await guarded2.unsafe(`set local statement_timeout = ${Math.max(1e3, Math.floor(ms))}`);
-          E.check();
-          const value = await run(guarded2);
-          E.check();
-          return value;
-        });
-        lifecycle.to("committed");
-        return result;
-      } catch (e) {
-        lifecycle.to(signal?.aborted ? "cancelled" : "rolled-back");
-        if (e.code === "57014") e.message = `${e.message} (the ${kind} limit is ${Math.round(ms / 1e3)} s: raise timeouts.${kind === "index" ? "pgIndexMs" : "pgQueryMs"} in config.json, or DT_PG_${kind === "index" ? "INDEX" : "QUERY"}_TIMEOUT_MS)`;
-        throw e;
-      } finally {
-        release();
-        signal?.removeEventListener("abort", cancel);
-      }
-    }
-    async function closeAll() {
-      await Promise.all([...conns.values()].map((c) => c.end({ timeout: 2 })));
-      conns.clear();
-    }
-    function databases(envName) {
-      const env = getEnv2(envName);
-      const byUrl = /* @__PURE__ */ new Map();
-      for (const [name, url] of Object.entries(env.pg)) {
-        if (!url) continue;
-        const dbInUrl = url.replace(/\?.*$/, "").split("/").pop();
-        if (!byUrl.has(url) || name === dbInUrl) byUrl.set(url, name);
-      }
-      return [...byUrl].map(([url, name]) => ({ name, url }));
-    }
-    var indexFile = (env) => path3.join(CACHE2, env, "pg", "_index.json");
-    function resolveDb(envName, sql, db) {
-      const env = getEnv2(envName);
-      if (db) {
-        if (!env.pg[db]) throw new Error(`No URL for db "${db}" in ${env.envFile}. Known: ${Object.keys(env.pg).filter((k) => env.pg[k]).join(", ")}`);
-        return { db, reason: "explicit" };
-      }
-      const index = readJson(indexFile(envName), {});
-      const schemas = [...sql.matchAll(/\b([a-z_][a-z0-9_]*)\s*\.\s*"?[a-z_]/gi)].map((m) => m[1].toLowerCase());
-      for (const s of schemas) {
-        const dbs = (index.schemas || {})[s];
-        if (dbs && dbs.length) return { db: dbs[0], reason: `schema ${s}` + (dbs.length > 1 ? ` (also in ${dbs.slice(1).join(", ")})` : "") };
-        if (env.pg[s]) return { db: s, reason: `db named ${s}` };
-      }
-      return { db: env.defaultDb, reason: "default" };
-    }
-    async function query(envName, sql, { db, params, maxRows } = {}) {
-      const env = getEnv2(envName);
-      const target = resolveDb(envName, sql, db);
-      const url = env.pg[target.db];
-      if (!url) throw new Error(`No URL for db "${target.db}" (${env.envFile} missing or incomplete)`);
-      const started = Date.now();
-      let truncated = false;
-      const rows = await guarded(connect(url), getTimeouts().pgQueryMs, "query", async (t) => {
-        if (maxRows === void 0) return t.unsafe(sql, params || []);
-        if (!Number.isInteger(maxRows) || maxRows < 1 || maxRows > 1e4) throw Error("maxRows must be 1..10000");
-        const result = [];
-        let bytes = 0;
-        for await (const batch of t.unsafe(sql, params || []).cursor(Math.min(100, maxRows + 1))) {
-          for (const row of batch) {
-            bytes += Buffer.byteLength(JSON.stringify(row));
-            if (result.length >= maxRows || bytes > 1048576) {
-              truncated = true;
-              break;
-            }
-            result.push(row);
-          }
-          if (truncated) break;
-        }
-        return result;
-      });
-      return { env: envName, db: target.db, route: target.reason, ms: Date.now() - started, rowCount: rows.count ?? rows.length, ...maxRows !== void 0 ? { truncated, maxRows } : {}, rows: [...rows] };
-    }
-    var CATALOG_SQL = `
-select n.nspname as schema, c.relname as name,
-  case c.relkind when 'r' then 'table' when 'p' then 'table' when 'v' then 'view'
-                 when 'm' then 'matview' when 'f' then 'foreign' end as kind,
-  obj_description(c.oid, 'pg_class') as comment,
-  greatest(c.reltuples, 0)::bigint as est_rows,
-  (select coalesce(json_agg(json_build_object(
-      'name', a.attname, 'type', format_type(a.atttypid, a.atttypmod),
-      'nullable', not a.attnotnull, 'default', pg_get_expr(d.adbin, d.adrelid),
-      'identity', nullif(a.attidentity, ''), 'generated', nullif(a.attgenerated, ''),
-      'comment', col_description(c.oid, a.attnum)) order by a.attnum), '[]')
-     from pg_attribute a left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
-    where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped) as columns,
-  (select coalesce(json_agg(json_build_object('name', k.conname, 'type', k.contype, 'def', pg_get_constraintdef(k.oid),
-      'ref', (select rn.nspname || '.' || rc.relname from pg_class rc join pg_namespace rn on rn.oid = rc.relnamespace where rc.oid = k.confrelid)) order by k.conname), '[]')
-     from pg_constraint k where k.conrelid = c.oid) as constraints,
-  (select coalesce(json_agg(pg_get_indexdef(i.indexrelid) order by i.indexrelid::regclass::text), '[]')
-     from pg_index i where i.indrelid = c.oid) as indexes,
-  case when c.relkind in ('v', 'm') then pg_get_viewdef(c.oid) end as definition
-from pg_class c join pg_namespace n on n.oid = c.relnamespace
-where c.relkind in ('r','p','v','m','f') and not c.relispartition
-  and n.nspname not in ('pg_catalog', 'information_schema')
-  and n.nspname not like 'pg\\_toast%' and n.nspname not like 'pg\\_temp%'
-order by 1, 2`;
-    var FUNCTIONS_SQL = `
-select n.nspname as schema, p.proname as name,
-  case p.prokind when 'p' then 'procedure' when 'a' then 'aggregate' when 'w' then 'window' else 'function' end as kind,
-  pg_get_function_identity_arguments(p.oid) as args,
-  pg_get_function_arguments(p.oid) as signature,
-  pg_get_function_result(p.oid) as returns,
-  (select coalesce(json_agg(json_build_object(
-      'name', coalesce(p.proargnames[i], ''),
-      'type', format_type(t, null),
-      'mode', case coalesce(p.proargmodes[i], 'i') when 'i' then 'in' when 'o' then 'out' when 'b' then 'inout' when 'v' then 'variadic' when 't' then 'table' end
-    ) order by i), '[]')
-     from unnest(coalesce(p.proallargtypes, string_to_array(nullif(p.proargtypes::text, ''), ' ')::oid[])) with ordinality as a(t, i)) as arg_list,
-  l.lanname as lang,
-  case p.provolatile when 'i' then 'immutable' when 's' then 'stable' else 'volatile' end as volatility,
-  p.prosecdef as security_definer,
-  obj_description(p.oid, 'pg_proc') as comment,
-  p.prosrc as body
-from pg_proc p join pg_namespace n on n.oid = p.pronamespace join pg_language l on l.oid = p.prolang
-where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\\_%'
-  and l.lanname not in ('c', 'internal')
-  and not exists (select 1 from pg_depend d where d.objid = p.oid and d.deptype = 'e')   -- skip extension functions
-order by 1, 2`;
-    var VIEW_DEPS_SQL = `
-select distinct vn.nspname || '.' || v.relname as view,
-  coalesce(rn.nspname || '.' || rc.relname, pn.nspname || '.' || pp.proname) as ref,
-  case when rc.oid is not null then 'relation' else 'function' end as ref_kind
-from pg_depend d
-join pg_rewrite r on r.oid = d.objid and d.classid = 'pg_rewrite'::regclass
-join pg_class v on v.oid = r.ev_class
-join pg_namespace vn on vn.oid = v.relnamespace
-left join pg_class rc on d.refclassid = 'pg_class'::regclass and rc.oid = d.refobjid
-left join pg_namespace rn on rn.oid = rc.relnamespace
-left join pg_proc pp on d.refclassid = 'pg_proc'::regclass and pp.oid = d.refobjid
-left join pg_namespace pn on pn.oid = pp.pronamespace
-where d.refobjid <> v.oid and (rc.oid is not null or pp.oid is not null)
-  and vn.nspname not in ('pg_catalog', 'information_schema')
-  and coalesce(rn.nspname, pn.nspname) not in ('pg_catalog', 'information_schema')
-order by 1, 2`;
-    var TRIGGERS_SQL = `
-select tn.nspname || '.' || tc.relname as table, t.tgname as name, pn.nspname || '.' || p.proname as function,
-  pg_get_triggerdef(t.oid) as def, t.tgenabled <> 'D' as enabled
-from pg_trigger t
-join pg_class tc on tc.oid = t.tgrelid join pg_namespace tn on tn.oid = tc.relnamespace
-join pg_proc p on p.oid = t.tgfoid join pg_namespace pn on pn.oid = p.pronamespace
-where not t.tgisinternal and tn.nspname not in ('pg_catalog', 'information_schema')
-order by 1, 2`;
-    var TYPES_SQL = `
-select n.nspname as schema, t.typname as name, case t.typtype when 'e' then 'enum' else 'domain' end as kind,
-  (select coalesce(json_agg(e.enumlabel order by e.enumsortorder), '[]') from pg_enum e where e.enumtypid = t.oid) as labels,
-  case when t.typtype = 'd' then format_type(t.typbasetype, t.typtypmod) end as base,
-  t.typnotnull as not_null, t.typdefault as default,
-  (select coalesce(json_agg(pg_get_constraintdef(c.oid)), '[]') from pg_constraint c where c.contypid = t.oid) as checks
-from pg_type t join pg_namespace n on n.oid = t.typnamespace
-where t.typtype in ('e', 'd') and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\\_%'
-  and not exists (select 1 from pg_depend d where d.objid = t.oid and d.deptype = 'e')
-order by 1, 2`;
-    var SEQUENCES_SQL = `
-select schemaname as schema, sequencename as name, data_type::text as type, start_value::text as start, increment_by::text as increment
-from pg_sequences where schemaname not in ('pg_catalog', 'information_schema') order by 1, 2`;
-    var EXTENSIONS_SQL = `select extname as name, extversion as version from pg_extension where extname <> 'plpgsql' order by 1`;
-    var dbFile = (envName, name) => path3.join(CACHE2, envName, "pg", `${name}.json`);
-    async function syncDb(envName, { name, url }) {
-      const sql = connect(url);
-      const started = Date.now();
-      const ms = getTimeouts().pgIndexMs;
-      const q = (text) => guarded(sql, ms, "index", (t) => t.unsafe(text));
-      const store = require_pgstore().writer(dbFile(envName, name));
-      const counts = {}, tables = [];
-      try {
-        const [meta] = await q("select current_database() as database, version() as version");
-        for (const [section, query2, optional] of [
-          ["tables", CATALOG_SQL],
-          ["functions", FUNCTIONS_SQL],
-          ["viewDeps", VIEW_DEPS_SQL],
-          ["triggers", TRIGGERS_SQL],
-          ["types", TYPES_SQL, true],
-          ["sequences", SEQUENCES_SQL, true],
-          ["extensions", EXTENSIONS_SQL, true]
-        ]) {
-          store.ensure(section);
-          counts[section] = 0;
+    };
+    function create(root, maxBytes = 8 * 1048576) {
+      function safe(...parts) {
+        const home = require_config().HOME;
+        const relative = path3.relative(home, root);
+        if (relative.startsWith("..") || path3.isAbsolute(relative)) throw invalid("Durable store must be inside the configured home");
+        let ancestor = home;
+        for (const part of relative.split(path3.sep).filter(Boolean)) {
+          ancestor = path3.join(ancestor, part);
           try {
-            const bounded = `select case when octet_length(row_to_json(dt_row)::text) <= ${require_pgstore().LIMIT} then row_to_json(dt_row) else json_build_object('__dt_catalog_too_large', true) end as object from (${query2}) dt_row`;
-            await guarded(sql, ms, "index", (t) => t.unsafe(bounded).cursor(1, (rows) => {
-              for (const { object: row } of rows) {
-                if (row.__dt_catalog_too_large) throw Object.assign(new Error(`Postgres catalog ${name}: one ${section} object exceeds 8 MiB; previous catalog preserved`), { code: "DT_PG_CATALOG" });
-                store.add(section, row);
-                counts[section]++;
-                if (section === "tables") tables.push({ schema: row.schema, name: row.name, kind: row.kind });
-              }
-            }));
+            if (fs3.lstatSync(ancestor).isSymbolicLink()) throw invalid("Durable state paths cannot be symbolic links");
           } catch (e) {
-            if (!optional || counts[section] || !/^[0-9A-Z]{5}$/.test(e.code || "")) throw e;
+            if (e.code !== "ENOENT") throw e;
           }
         }
-        const dictionaries = await dictionaryRows(q, tables);
-        const fs3 = require("fs"), side = dictFile(envName, name);
-        fs3.mkdirSync(path3.dirname(side), { recursive: true });
-        writeJson(side, Object.fromEntries(Object.entries(dictionaries).filter(([, d]) => d.rows).map(([k, d]) => [k, { columns: d.columns, rows: d.rows }])));
-        store.ensure("dictionaries");
-        for (const [key, { rows, columns, ...d }] of Object.entries(dictionaries)) store.add("dictionaries", { ...d, ...rows ? { count: rows.length } : {}, $key: key });
-        const elapsed = Date.now() - started;
-        store.commit({ db: name, database: meta.database, version: meta.version, syncedAt: (/* @__PURE__ */ new Date()).toISOString(), ms: elapsed });
-        return { ...counts, dictionaries: Object.keys(dictionaries).length, ms: elapsed };
-      } catch (e) {
-        store.abort();
-        throw e;
+        let file = root;
+        for (const part of [null, ...parts]) {
+          if (part !== null) file = path3.join(file, key(part));
+          try {
+            if (fs3.lstatSync(file).isSymbolicLink()) throw invalid("Durable state paths cannot be symbolic links");
+          } catch (e) {
+            if (e.code !== "ENOENT") throw e;
+          }
+        }
+        return file;
       }
-    }
-    function dictionaryConfig() {
-      let c = {};
-      try {
-        c = require_config().load().raw.pg || {};
-      } catch {
+      function read(name) {
+        const file = safe(name + ".json");
+        try {
+          if (fs3.statSync(file).size > maxBytes) throw invalid("Durable record exceeds storage budget");
+          return JSON.parse(fs3.readFileSync(file, "utf8"));
+        } catch (e) {
+          if (e.code === "ENOENT") return null;
+          throw e;
+        }
       }
-      return {
-        re: new RegExp(process.env.DT_PG_DICTIONARIES || c.dictionaries || "^d_", "i"),
-        max: Number(process.env.DT_PG_DICTIONARY_ROWS || c.dictionaryRows || 1e4),
-        bytes: Number(process.env.DT_PG_DICTIONARY_BYTES || c.dictionaryBytes || 32e6)
-      };
-    }
-    async function dictionaryRows(q, tables) {
-      const { re: re2, max, bytes } = dictionaryConfig();
-      const out2 = {};
-      const qi = (n) => `"${String(n).replace(/"/g, '""')}"`;
-      const cell = (v) => v instanceof Date ? v.toISOString() : typeof v === "bigint" ? String(v) : v;
-      let size = 0;
-      for (const t of tables) {
-        if (t.kind !== "table" || !re2.test(t.name)) continue;
-        const k = `${t.schema}.${t.name}`.toLowerCase();
-        if (size >= bytes) {
-          out2[k] = { skipped: `over pg.dictionaryBytes (${bytes})` };
-          continue;
+      function write(name, value) {
+        const data = JSON.stringify(value), file = safe(name + ".json");
+        if (Buffer.byteLength(data) > maxBytes) throw invalid("Durable record exceeds storage budget");
+        fs3.mkdirSync(safe(), { recursive: true, mode: 448 });
+        const temporary = safe("tmp-" + crypto.randomUUID()), fd = fs3.openSync(temporary, "wx", 384);
+        try {
+          fs3.writeFileSync(fd, data);
+          fs3.fsyncSync(fd);
+        } finally {
+          fs3.closeSync(fd);
         }
         try {
-          const rows = [...await q(`select * from ${qi(t.schema)}.${qi(t.name)} order by 1 limit ${max + 1}`)];
-          const columns = rows.length ? Object.keys(rows[0]) : [], values = rows.slice(0, max).map((r) => columns.map((c) => cell(r[c])));
-          size += JSON.stringify(values).length;
-          out2[k] = { columns, rows: values, ...rows.length > max ? { truncated: true } : {} };
-        } catch (e) {
-          out2[k] = { error: e.message };
+          fs3.renameSync(temporary, file);
+          const dir = fs3.openSync(safe(), "r");
+          try {
+            fs3.fsyncSync(dir);
+          } finally {
+            fs3.closeSync(dir);
+          }
+        } finally {
+          fs3.rmSync(temporary, { force: true });
         }
-      }
-      return out2;
-    }
-    var dictFile = (envName, name) => path3.join(CACHE2, envName, "pg", `${name}.dictionaries.json`);
-    var dictMemo = /* @__PURE__ */ new Map();
-    function dictionaryData(envName, name) {
-      const f = dictFile(envName, name), fs3 = require("fs");
-      let stamp;
-      try {
-        const st = fs3.statSync(f);
-        stamp = `${st.mtimeMs}:${st.size}`;
-      } catch {
-        return {};
-      }
-      const m = dictMemo.get(f);
-      if (m?.stamp === stamp) return m.data;
-      const data = require_pgstore().loadDictionary(f);
-      dictMemo.delete(f);
-      dictMemo.set(f, { stamp, data });
-      while (dictMemo.size > 2) dictMemo.delete(dictMemo.keys().next().value);
-      return data;
-    }
-    function loadDb(envName, name) {
-      const file = dbFile(envName, name);
-      const cat = require_pgstore().load(file);
-      if (!cat) return null;
-      for (const [k, d] of Object.entries(cat.dictionaries || {})) {
-        if (!d || Object.hasOwn(d, "rows")) continue;
-        let rows;
-        Object.defineProperty(d, "rows", { enumerable: false, configurable: true, get() {
-          if (rows) return rows;
-          const x = dictionaryData(envName, name)[k];
-          return rows = x ? x.rows.map((r) => Object.fromEntries(x.columns.map((c, i) => [c, r[i]]))) : void 0;
-        } });
-      }
-      return cat;
-    }
-    function loadAll(envName) {
-      return databases(envName).map((d) => loadDb(envName, d.name)).filter(Boolean);
-    }
-    async function sync(envName, { only, log = console.error } = {}) {
-      let dbs = databases(envName);
-      if (only) dbs = dbs.filter((d) => only.includes(d.name));
-      if (!dbs.length) throw new Error(only ? `No configured db named ${only.join(", ")} in ${envName}` : `No Postgres URLs for ${envName}: set DATABASE_URL_<NAME> in ${getEnv2(envName).envFile} (see .env.example)`);
-      const results = await pool(dbs, 8, async (d) => {
-        const r = await syncDb(envName, d);
-        log(`pg ${d.name}: ${r.tables} tables, ${r.functions} functions, ${r.triggers} triggers, ${r.ms}ms`);
-        return r;
-      });
-      for (const r of results) if (r.error) log(`pg ${r.item.name}: ERROR ${r.error.message}`);
-      writeIndex(envName);
-      await closeAll();
-      return results.map((r) => ({ db: r.item.name, ...r.error ? { error: r.error.message } : r.value }));
-    }
-    function writeIndex(envName) {
-      const schemas = {};
-      for (const cat of loadAll(envName)) for (const s of new Set(cat.tables.map((t) => t.schema))) (schemas[s] ??= []).push(cat.db);
-      writeJson(indexFile(envName), { syncedAt: (/* @__PURE__ */ new Date()).toISOString(), schemas });
-    }
-    function loadCached(env, { onError = (db, e) => console.error(`pg cache ${db}: ${e.message}`) } = {}) {
-      let files;
-      try {
-        files = require("fs").readdirSync(path3.join(CACHE2, env, "pg"));
-      } catch {
-        return [];
-      }
-      const out2 = [];
-      for (const f of files.filter((f2) => f2.endsWith(".json") && !f2.startsWith("_") && !f2.endsWith(".dictionaries.json"))) {
-        const db = f.slice(0, -5);
-        try {
-          const cat = loadDb(env, db);
-          if (cat?.db && Array.isArray(cat.tables)) out2.push(cat);
-        } catch (e) {
-          onError(db, e);
-        }
-      }
-      return out2;
-    }
-    function functionCounts(cat) {
-      const counts = /* @__PURE__ */ new Map();
-      for (const f of cat.functions || []) {
-        const key = `${f.schema}\0${f.name}`;
-        counts.set(key, (counts.get(key) || 0) + 1);
-      }
-      return counts;
-    }
-    module2.exports = { loadCached, functionCounts, query, sync, closeAll, resolveDb, databases, loadDb, loadAll, writeIndex };
-  }
-});
-
-// lib/fixture-schema.js
-var require_fixture_schema = __commonJS({
-  "lib/fixture-schema.js"(exports2, module2) {
-    var MAX_DEPTH = 32;
-    var MAX_PATHS = 1e4;
-    var MAX_NODES = 5e4;
-    var validPath = (p) => typeof p === "string" && /^(value|key|headers)(\.[\w-]+|\[\])*$/.test(p);
-    var fieldName = (n) => typeof n === "string" && /^[\w-]+$/.test(n);
-    var normalized = (n) => String(n || "").replace(/[^a-z0-9]/gi, "").toLowerCase();
-    var scalar = (t) => ["string", "integer", "number", "boolean"].includes(t);
-    var PRIMITIVES = new Map(Object.entries({ null: "null", boolean: "boolean", int: "integer", long: "integer", float: "number", double: "number", bytes: "string", string: "string" }));
-    var primitive = (t) => PRIMITIVES.get(t);
-    var jsonType = (v) => v === null ? "null" : Array.isArray(v) ? "array" : typeof v === "number" && Number.isInteger(v) ? "integer" : typeof v;
-    function decoded(value) {
-      if (typeof value !== "string") return value;
-      if (value.length > 1e6) return null;
-      try {
-        return JSON.parse(value);
-      } catch {
         return value;
       }
-    }
-    function schemaOf(definition) {
-      if (!definition) return null;
-      const envelope = typeof definition === "object" && Object.hasOwn(definition, "schema");
-      const schema = decoded(envelope ? definition.schema : definition);
-      const kind = String(envelope ? definition.type || definition.schemaType || "" : "").toUpperCase();
-      if (kind && !["JSON", "JSONSCHEMA", "JSON_SCHEMA", "AVRO"].includes(kind)) return null;
-      const looksAvro = (s) => s && typeof s === "object" && (["record", "enum", "fixed", "int", "long", "float", "double", "bytes"].includes(s.type) || s.type === "array" && (typeof s.items === "string" || Array.isArray(s.items)));
-      const avro = kind === "AVRO" || !kind && (typeof schema === "string" || Array.isArray(schema) || looksAvro(schema));
-      return schema && (typeof schema === "object" || avro) ? { schema, kind: avro ? "avro-schema" : "json-schema" } : null;
-    }
-    function paths(topic = {}) {
-      if (!topic || typeof topic !== "object") return [];
-      const out2 = /* @__PURE__ */ new Map();
-      let work = 0;
-      const add = (p, type, source, detail) => {
-        if (!validPath(p) || out2.size >= MAX_PATHS && !out2.has(p)) return;
-        let entry = out2.get(p);
-        if (!entry) {
-          entry = { path: p, types: /* @__PURE__ */ new Set(), sources: /* @__PURE__ */ new Set(), evidence: /* @__PURE__ */ new Set() };
-          out2.set(p, entry);
+      function list(prefix = "") {
+        let names;
+        try {
+          names = fs3.readdirSync(safe());
+        } catch (e) {
+          if (e.code === "ENOENT") return [];
+          throw e;
         }
-        for (const t of [].concat(type || "unknown")) entry.types.add(t);
-        entry.sources.add(source);
-        entry.evidence.add(detail || `${source}: ${p}`);
-      };
-      const walkSample = (v, p, source, detail, depth = 0, ancestors = /* @__PURE__ */ new Set()) => {
-        if (depth > MAX_DEPTH || ++work > MAX_NODES || ancestors.has(v)) return;
-        if (typeof v === "string" && /^[\s]*[\[{]/.test(v)) {
-          const parsed = decoded(v);
-          if (parsed !== v) v = parsed;
-        }
-        add(p, jsonType(v), source, detail);
-        if (!v || typeof v !== "object") return;
-        const next = new Set(ancestors);
-        next.add(v);
-        if (Array.isArray(v)) for (const x of v) walkSample(x, `${p}[]`, source, detail, depth + 1, next);
-        else for (const [name, x] of Object.entries(v)) if (fieldName(name)) walkSample(x, `${p}.${name}`, source, detail, depth + 1, next);
-      };
-      function jsonSchema(root, prefix) {
-        const resolve2 = (ref) => {
-          if (ref === "#") return root;
-          if (typeof ref !== "string" || !ref.startsWith("#/")) return null;
-          let node = root;
-          for (const part of ref.slice(2).split("/").map((s) => s.replace(/~1/g, "/").replace(/~0/g, "~"))) {
-            if (!node || typeof node !== "object" || !Object.hasOwn(node, part)) return null;
-            node = node[part];
-          }
-          return node;
-        };
-        function visit(node, p, depth = 0, ancestors = /* @__PURE__ */ new Set()) {
-          if (node === true) {
-            add(p, "unknown", "json-schema");
-            return;
-          }
-          if (!node || typeof node !== "object" || Array.isArray(node) || depth > MAX_DEPTH || ++work > MAX_NODES || ancestors.has(node)) return;
-          const next = new Set(ancestors);
-          next.add(node);
-          const types = [].concat(node.type || []).filter((t) => ["object", "array", "null", "string", "number", "integer", "boolean"].includes(t));
-          if (node.properties && typeof node.properties === "object" && !Array.isArray(node.properties)) types.push("object");
-          if (node.items || node.prefixItems) types.push("array");
-          if (Array.isArray(node.enum)) types.push(...node.enum.map(jsonType));
-          if (Object.hasOwn(node, "const")) types.push(jsonType(node.const));
-          if (node.nullable === true) types.push("null");
-          if (types.length) add(p, types, "json-schema");
-          if (node.$ref) visit(resolve2(node.$ref), p, depth + 1, next);
-          for (const keyword of ["allOf", "anyOf", "oneOf"]) if (Array.isArray(node[keyword])) for (const variant of node[keyword]) visit(variant, p, depth + 1, next);
-          if (node.properties && typeof node.properties === "object" && !Array.isArray(node.properties)) {
-            for (const [name, definition] of Object.entries(node.properties)) if (fieldName(name)) visit(definition, `${p}.${name}`, depth + 1, next);
-          }
-          if (Array.isArray(node.items)) for (const item of node.items) visit(item, `${p}[]`, depth + 1, next);
-          else if (node.items) visit(node.items, `${p}[]`, depth + 1, next);
-          if (Array.isArray(node.prefixItems)) for (const item of node.prefixItems) visit(item, `${p}[]`, depth + 1, next);
-          if (!out2.has(p)) add(p, "unknown", "json-schema");
-        }
-        visit(root, prefix);
+        return names.filter((n) => n.endsWith(".json") && n.startsWith(prefix)).sort().map((n) => read(n.slice(0, -5))).filter(Boolean);
       }
-      function avroSchema(root, prefix) {
-        const names = /* @__PURE__ */ new Map(), seen = /* @__PURE__ */ new Set();
-        const fullname = (node, namespace) => node.name?.includes(".") ? node.name : [node.namespace || namespace, node.name].filter(Boolean).join(".");
-        function collect(node, namespace = "", depth = 0) {
-          if (!node || typeof node !== "object" || seen.has(node) || depth > MAX_DEPTH || ++work > MAX_NODES) return;
-          seen.add(node);
-          if (Array.isArray(node)) {
-            for (const branch of node) collect(branch, namespace, depth + 1);
-            return;
-          }
-          if (["record", "enum", "fixed"].includes(node.type) && typeof node.name === "string") {
-            const full = fullname(node, namespace);
-            names.set(full, node);
-            namespace = full.split(".").slice(0, -1).join(".");
-          }
-          for (const f of Array.isArray(node.fields) ? node.fields : []) collect(f?.type, namespace, depth + 1);
-          collect(node.items, namespace, depth + 1);
-          collect(node.values, namespace, depth + 1);
-          if (typeof node.type === "object") collect(node.type, namespace, depth + 1);
-        }
-        collect(root);
-        function visit(node, p, namespace = "", depth = 0, ancestors = /* @__PURE__ */ new Set()) {
-          if (node == null || depth > MAX_DEPTH || ++work > MAX_NODES) return;
-          if (typeof node === "string") {
-            const type = primitive(node);
-            if (type) add(p, type, "avro-schema");
-            else {
-              const target = names.get(node.includes(".") ? node : [namespace, node].filter(Boolean).join("."));
-              if (target) visit(target, p, namespace, depth + 1, ancestors);
-              else add(p, "unknown", "avro-schema");
+      function lock(name) {
+        fs3.mkdirSync(safe(), { recursive: true, mode: 448 });
+        const prefix = key(name) + ".lock-", own = prefix + process.pid + "-" + crypto.randomUUID(), dir = path3.join(safe(), own);
+        fs3.mkdirSync(dir, { mode: 448 });
+        const release = () => fs3.rmSync(dir, { recursive: true, force: true });
+        function contenders() {
+          return fs3.readdirSync(safe()).filter((n) => n.startsWith(prefix)).map((n) => {
+            const suffix = n.slice(prefix.length), match = suffix.match(/^(\d+)-[a-f0-9-]{36}$/);
+            if (!match) throw invalid("Damaged durable writer lock", "STATE_CONFLICT", 409);
+            const candidate = path3.join(safe(), n);
+            let stat;
+            try {
+              stat = fs3.lstatSync(candidate);
+            } catch (e) {
+              if (e.code === "ENOENT") return null;
+              throw e;
             }
-            return;
-          }
-          if (typeof node !== "object" || ancestors.has(node)) return;
-          const next = new Set(ancestors);
-          next.add(node);
-          if (Array.isArray(node)) {
-            for (const branch of node) visit(branch, p, namespace, depth + 1, next);
-            return;
-          }
-          if (node.type === "record") {
-            add(p, "object", "avro-schema");
-            const full = fullname(node, namespace), ns = full.split(".").slice(0, -1).join(".");
-            for (const f of Array.isArray(node.fields) ? node.fields : []) if (f && fieldName(f.name)) visit(f.type, `${p}.${f.name}`, ns, depth + 1, next);
-          } else if (node.type === "array") {
-            add(p, "array", "avro-schema");
-            visit(node.items, `${p}[]`, namespace, depth + 1, next);
-          } else if (node.type === "map") add(p, "object", "avro-schema");
-          else if (node.type === "enum" || node.type === "fixed") add(p, "string", "avro-schema");
-          else visit(node.type, p, namespace, depth + 1, next);
-        }
-        visit(root, prefix);
-      }
-      for (const side of ["key", "value"]) {
-        const definition = schemaOf(topic[`${side}Schema`]);
-        if (definition) {
-          if (definition.kind === "avro-schema") avroSchema(definition.schema, side);
-          else jsonSchema(definition.schema, side);
-        }
-        const shaped = [...out2.values()].some((p) => p.path.startsWith(side) && [...p.types].some(scalar));
-        if (!shaped) {
-          if (side === "value" && topic.fields && typeof topic.fields === "object") {
-            const fields = Array.isArray(topic.fields) ? topic.fields.map((f) => [f?.path || f?.name, f?.type]) : Object.entries(topic.fields);
-            for (const [name, raw] of fields) if (typeof name === "string") {
-              const p = /^(value|key|headers)(\.|\[\])/.test(name) ? name : `value.${name}`;
-              const t = typeof raw === "object" && raw ? raw.type : raw;
-              add(p, [].concat(t || "unknown").map((x) => primitive(x) || (["object", "array", "null", "integer", "number", "boolean", "string"].includes(x) ? x : "unknown")), "cached-fields");
-              const tokens = p.match(/^(?:value|key|headers)|\.[\w-]+|\[\]/g) || [];
-              let parent = "";
-              for (let i = 0; i < tokens.length - 1; i++) {
-                parent += tokens[i];
-                add(parent, tokens[i + 1] === "[]" ? "array" : "object", "cached-fields");
+            if (!stat.isDirectory() || stat.isSymbolicLink()) throw invalid("Invalid durable writer lock");
+            try {
+              process.kill(Number(match[1]), 0);
+            } catch (e) {
+              if (e.code === "ESRCH") {
+                fs3.rmSync(candidate, { recursive: true, force: true });
+                return null;
               }
             }
+            let ticket;
+            try {
+              const f = path3.join(candidate, "ticket.json");
+              if (fs3.lstatSync(f).isSymbolicLink()) throw invalid("Invalid durable writer ticket");
+              ticket = JSON.parse(fs3.readFileSync(f, "utf8")).ticket;
+            } catch (e) {
+              if (e.code !== "ENOENT" && !(e instanceof SyntaxError)) throw e;
+            }
+            return { name: n, ticket: Number.isSafeInteger(ticket) && ticket > 0 ? ticket : null };
+          }).filter(Boolean);
+        }
+        try {
+          const ticket = Math.max(0, ...contenders().map((c) => c.ticket || 0)) + 1;
+          fs3.writeFileSync(path3.join(dir, "ticket.json"), JSON.stringify({ ticket }), { mode: 384, flag: "wx" });
+          let peers = contenders().filter((c) => c.name !== own), wait;
+          for (let attempt = 0; attempt < 8 && peers.some((c) => c.ticket === null); attempt++) {
+            wait ||= new Int32Array(new SharedArrayBuffer(4));
+            Atomics.wait(wait, 0, 0, 2);
+            peers = contenders().filter((c) => c.name !== own);
           }
-          for (const [i, sample] of (Array.isArray(topic.samples) ? topic.samples : []).entries()) if (sample && Object.hasOwn(sample, side)) walkSample(sample[side], side, "cached-sample", `cached sample[${i}]: ${side}`);
+          const blocked = peers.some((c) => c.ticket === null || c.ticket < ticket || c.ticket === ticket && c.name < own);
+          if (blocked) throw invalid("Durable record is owned by a running writer; retry after it finishes", "STATE_CONFLICT", 409);
+          return release;
+        } catch (error) {
+          release();
+          throw error;
         }
       }
-      for (const [i, sample] of (Array.isArray(topic.samples) ? topic.samples : []).entries()) if (sample && Object.hasOwn(sample, "headers")) walkSample(sample.headers, "headers", "cached-sample", `cached sample[${i}]: headers`);
-      return [...out2.values()].sort((a, b) => a.path.localeCompare(b.path)).map((e) => ({ path: e.path, types: [...e.types].sort(), sources: [...e.sources].sort(), evidence: [...e.evidence].sort() }));
-    }
-    function validatePath(topic, path3) {
-      return validPath(path3) && (path3 === "headers" || path3.startsWith("headers.") || path3.startsWith("headers[]") || paths(topic).some((p) => p.path === path3));
-    }
-    function singular(name) {
-      if (/ies$/i.test(name)) return name.slice(0, -3) + "y";
-      if (/(?:sses|shes|ches|xes|zes|statuses)$/i.test(name)) return name.slice(0, -2);
-      return /s$/i.test(name) && !/(?:ss|us|is)$/i.test(name) ? name.slice(0, -1) : name;
-    }
-    function candidates(tables = [], topics = []) {
-      const columns = /* @__PURE__ */ new Map();
-      for (const t of tables) {
-        if (!t || typeof t !== "object") continue;
-        const table2 = t.table || (t.schema && t.name ? `${t.schema}.${t.name}` : null);
-        if (!table2 || !t.db) continue;
-        for (const c of t.columns || []) {
-          if (!c?.name) continue;
-          const aliases = /* @__PURE__ */ new Map([[normalized(c.name), `normalized field name equals column ${c.name}`]]);
-          if (normalized(c.name) === "id") {
-            const entity = table2.split(".").at(-1);
-            aliases.set(normalized(singular(entity) + "Id"), `table semantic id: ${table2}.id \u2192 ${singular(entity)}Id`);
-            aliases.set(normalized(entity + "Id"), `table semantic id: ${table2}.id \u2192 ${entity}Id`);
-          }
-          for (const [alias, evidence] of aliases) {
-            if (!alias) continue;
-            if (!columns.has(alias)) columns.set(alias, []);
-            columns.get(alias).push({ from: { db: t.db, table: table2, column: c.name }, evidence });
-          }
+      function update(name, fn) {
+        const release = lock(name);
+        try {
+          return fn(read(name));
+        } finally {
+          release();
         }
       }
-      const out2 = /* @__PURE__ */ new Map();
-      for (const topic of topics) {
-        if (typeof topic?.topic !== "string" || !topic.topic) continue;
-        for (const p of paths(topic)) {
-          if (!p.types.some(scalar) || p.types.some((t) => t === "array" || t === "object")) continue;
-          const leaf = p.path.split(".").at(-1).replace(/(?:\[\])+$/, "");
-          for (const c of columns.get(normalized(leaf)) || []) {
-            const key = JSON.stringify([topic.topic, p.path, c.from]);
-            const evidence = [.../* @__PURE__ */ new Set([c.evidence, ...p.evidence, "Candidate only; confirm from service code or a schema contract before adding a match."])];
-            if (!out2.has(key)) out2.set(key, { topic: topic.topic, path: p.path, from: c.from, source: "candidate", verified: false, evidence });
-            else out2.get(key).evidence = [.../* @__PURE__ */ new Set([...out2.get(key).evidence, ...evidence])];
-          }
-        }
-      }
-      return [...out2.values()].sort((a, b) => JSON.stringify([a.topic, a.path, a.from]).localeCompare(JSON.stringify([b.topic, b.path, b.from])));
+      return { read, write, list, lock, update, root, safe };
     }
-    module2.exports = { paths, candidates, validatePath };
+    module2.exports = { create, key, hash, invalid };
   }
 });
 
@@ -30001,412 +30356,3731 @@ var require_codegraph = __commonJS({
   }
 });
 
-// lib/git.js
-var require_git = __commonJS({
-  "lib/git.js"(exports2, module2) {
+// lib/pgstore.js
+var require_pgstore = __commonJS({
+  "lib/pgstore.js"(exports2, module2) {
     var fs3 = require("fs");
-    var os = require("os");
     var path3 = require("path");
-    var { execFile } = require("child_process");
-    var { getPersonal } = require_config();
-    var REPOS = require_config().PATHS.repos;
-    var LOCAL_GIT = process.env.DT_GIT_DIR || path3.join(os.tmpdir(), "dt-git");
-    function git(args, cwd, extra = [], { timeoutMs = 6e5, signal = require_execution().signal(), env = {} } = {}) {
-      return new Promise((resolve2, reject) => {
-        require_trace4().child(execFile("git", ["-c", "safe.directory=*", ...extra, ...args], { cwd, env: { ...process.env, ...env, GIT_TERMINAL_PROMPT: "0" }, maxBuffer: 64 << 20, timeout: timeoutMs, signal }, (err, stdout, stderr) => {
-          const cmd = args.find((a, i) => !a.startsWith("-") && args[i - 1] !== "-c") || args[0];
-          if (signal?.aborted) return reject(require_execution().abortError(signal.reason));
-          if (err?.killed) return reject(new Error(`git ${cmd} timed out after ${timeoutMs} ms`));
-          if (err) reject(new Error(`git ${cmd}: ${(stderr || err.message).trim().split("\n").slice(-3).join(" | ")}`));
-          else resolve2(args.includes("-z") ? stdout : stdout.trim());
-        }));
-      });
+    var crypto = require("crypto");
+    var zlib2 = require("zlib");
+    var { fileStamp, writeJson } = require_util2();
+    var { create } = require_state_machine2();
+    var lifecycles = require_lifecycles();
+    var JSON_MODE = Object.freeze({ VALUE: 0, STRING: 1, ESCAPE: 2 });
+    var FORMAT = "dt.pg.catalog/v2";
+    var LIMIT = 8 * 1024 * 1024;
+    var PAGE_BYTES = 128 * 1024;
+    var cache = /* @__PURE__ */ new Map();
+    var held = 0;
+    var opened = /* @__PURE__ */ new Map();
+    function failure(message) {
+      return Object.assign(new Error(`Postgres catalog: ${message}`), { code: "DT_PG_CATALOG" });
     }
-    var isSha = (ref) => /^[0-9a-f]{7,40}$/i.test(ref || "");
-    function validateRepo(project, repo) {
-      const segment = (v) => typeof v === "string" && /^[a-zA-Z0-9_~][\w.~\-]{0,199}$/.test(v) && v !== "." && v !== ".." && v.toLowerCase() !== "_stories";
-      if (!segment(project) || !segment(repo) || project.toLowerCase() === "work") throw Object.assign(new Error("Project and repository must be safe single path segments"), { code: "DT_ARGUMENT_INVALID" });
+    function remember(key, bytes, read) {
+      const hit = cache.get(key);
+      if (hit) {
+        cache.delete(key);
+        cache.set(key, hit);
+        return hit.value;
+      }
+      const value = read(), cost = bytes * 4;
+      if (cost <= LIMIT) {
+        while (held + cost > LIMIT && cache.size) {
+          const first = cache.keys().next().value;
+          held -= cache.get(first).cost;
+          cache.delete(first);
+        }
+        cache.set(key, { value, cost });
+        held += cost;
+      }
+      return value;
     }
-    function validateRef(ref) {
-      if (ref !== void 0 && ref !== null && (typeof ref !== "string" || ref.length > 512 || /^-|[\x00-\x20]/.test(ref))) throw Object.assign(new Error("Invalid Git ref"), { code: "DT_ARGUMENT_INVALID" });
-    }
-    var repoDir = (project, repo) => {
-      validateRepo(project, repo);
-      return path3.join(REPOS, project.toUpperCase(), repo);
-    };
-    function remote(project, repo) {
-      validateRepo(project, repo);
-      const { url } = getPersonal().bitbucket;
-      return `${url}/scm/${project.toLowerCase()}/${repo}.git`;
-    }
-    function authArgs(remoteUrl) {
-      const { token } = getPersonal().bitbucket;
-      return token && /^https?:/.test(remoteUrl) ? ["-c", `http.extraHeader=Authorization: Bearer ${token}`] : [];
-    }
-    async function fetchRef(project, repo, ref, opts = {}) {
-      validateRepo(project, repo);
-      validateRef(ref);
-      const lifecycle = require_state_machine2().create(require_lifecycles().gitFetch);
-      try {
-        const T = require_trace4();
-        const dir = opts.dir || repoDir(project, repo);
-        const url = opts.url || remote(project, repo);
-        const auth = authArgs(url);
-        const where = `${project}/${repo}@${ref || "default branch"}`;
-        if (/^https?:/.test(url) && !auth.length) T.note(`no Bitbucket token: fetching ${url} without one`);
-        fs3.mkdirSync(dir, { recursive: true });
-        await T.step("git init", () => ensureRepo(dir, url, opts.gitKey || `${project.toUpperCase()}/${repo}`), dir);
-        const want = ref || "HEAD";
-        lifecycle.to("fetching");
-        let fallback = null;
-        const fetchHead = () => T.step("git fetch", () => git(["fetch", "-q", "--depth", "1", "--no-tags", "origin", want], dir, auth, { timeoutMs: opts.timeoutMs || 6e5 }), where);
-        try {
-          try {
-            await fetchHead();
-          } catch (e) {
-            require_execution().check();
-            if (/couldn't find remote ref|not our ref|Authentication|403|401|Could not resolve|unable to access|timed out|Connection refused/i.test(e.message)) throw e;
-            T.note(`the local copy of ${project}/${repo} did not match the remote any more (${e.message.split("\n")[0].slice(0, 100)}): fetched fresh`);
-            lifecycle.to("repairing");
-            const gitDir = await git(["rev-parse", "--absolute-git-dir"], dir).catch(() => path3.join(dir, ".git"));
-            require_execution().check();
-            fs3.rmSync(gitDir, { recursive: true, force: true });
-            fs3.rmSync(path3.join(dir, ".git"), { recursive: true, force: true });
-            await ensureRepo(dir, url, opts.gitKey || `${project.toUpperCase()}/${repo}`);
-            lifecycle.to("fetching");
-            await fetchHead();
+    function encode(value) {
+      let size = 0, nodes = 0;
+      const string = (s) => {
+        size += Buffer.byteLength(s) + 2;
+        for (let i = 0; i < s.length; i++) {
+          const c = s.charCodeAt(i);
+          if (c < 32) size += 5;
+          else if (c === 34 || c === 92) size++;
+        }
+      };
+      const visit = (v, depth) => {
+        if (++nodes > 5e5) throw failure("one record exceeds 500000 values");
+        if (depth > 128) throw failure("record nesting exceeds 128 levels");
+        if (typeof v === "string") string(v);
+        else if (v && typeof v === "object") {
+          size += 2;
+          for (const k of Object.keys(v)) {
+            if (!Array.isArray(v)) string(k);
+            size += 2;
+            visit(v[k], depth + 1);
           }
-          lifecycle.to("checking-out");
-          await T.step("git checkout", () => git(["checkout", "-q", "--detach", "--force", "FETCH_HEAD"], dir));
-        } catch (e) {
-          require_execution().check();
-          if (!isSha(want)) throw new Error(`${e.message} (${where} from ${url.replace(/\/\/[^@/]*@/, "//***@")})`);
-          lifecycle.to("fallback");
-          T.note(`fetching ${want} by sha was refused: looking for it in the last 300 commits of the default branch`);
-          await T.step("git fetch (300 commits)", () => git(["fetch", "-q", "--depth", "300", "--no-tags", "origin", "HEAD"], dir, auth, { timeoutMs: opts.timeoutMs || 6e5 }), where);
-          try {
-            await git(["checkout", "-q", "--detach", "--force", want], dir);
-            fallback = "found in last 300 commits of default branch";
-          } catch {
-            await git(["checkout", "-q", "--detach", "--force", "FETCH_HEAD"], dir);
-            fallback = `sha ${want} not fetchable; using default branch head`;
-            T.note(fallback);
+        } else size += 24;
+        if (size > LIMIT) throw failure("one record exceeds 8 MiB; narrow the catalog object rather than increasing the process heap");
+      };
+      visit(value, 0);
+      const data = Buffer.from(JSON.stringify(value));
+      if (data.length > LIMIT) throw failure("one record exceeds 8 MiB");
+      return data;
+    }
+    var Reader = class {
+      constructor(file) {
+        this.fd = fs3.openSync(file, "r");
+        this.lifecycle = create(lifecycles.descriptor);
+        this.buf = Buffer.alloc(0);
+        this.pos = 0;
+      }
+      close() {
+        if (this.lifecycle.terminal) return;
+        fs3.closeSync(this.fd);
+        this.lifecycle.to("closed");
+      }
+      peek() {
+        if (this.lifecycle.terminal) throw failure("reader is closed");
+        if (this.pos === this.buf.length) {
+          const b = Buffer.allocUnsafe(64 * 1024);
+          const n = fs3.readSync(this.fd, b, 0, b.length, null);
+          this.buf = b.subarray(0, n);
+          this.pos = 0;
+        }
+        return this.buf[this.pos];
+      }
+      space() {
+        while ([32, 9, 10, 13].includes(this.peek())) this.pos++;
+      }
+      expect(b) {
+        this.space();
+        if (this.peek() !== b) throw failure(`malformed JSON (expected ${String.fromCharCode(b)})`);
+        this.pos++;
+      }
+      value() {
+        this.space();
+        this.peek();
+        let source = this.buf, start = this.pos, depth = 0, mode = JSON_MODE.VALUE, bytes = 0, nodes = 0, values = 0;
+        const safeBytes = Math.min(LIMIT, require("v8").getHeapStatistics().heap_size_limit / 32);
+        const chunks = [], first = this.peek(), container = first === 123 || first === 91;
+        if (first === void 0) throw failure("unexpected end of JSON");
+        while (true) {
+          const b = this.peek();
+          if (this.buf !== source) {
+            chunks.push(source.subarray(start));
+            source = this.buf;
+            start = this.pos;
+          }
+          if (b === void 0) {
+            if (mode !== JSON_MODE.VALUE || depth) throw failure("truncated JSON record");
+            break;
+          }
+          if (mode === JSON_MODE.VALUE && !container && first !== 34 && [44, 93, 125, 32, 9, 10, 13].includes(b)) break;
+          this.pos++;
+          bytes++;
+          if (bytes > safeBytes) throw failure("one legacy record exceeds the safe read budget (up to 8 MiB); original cache was preserved");
+          if (mode === JSON_MODE.ESCAPE) mode = JSON_MODE.STRING;
+          else if (mode === JSON_MODE.STRING) {
+            if (b === 92) mode = JSON_MODE.ESCAPE;
+            else if (b === 34) {
+              mode = JSON_MODE.VALUE;
+              if (!container && first === 34) break;
+            }
+          } else if (b === 34) mode = JSON_MODE.STRING;
+          else if (b === 123 || b === 91) {
+            if (++nodes > 5e4) throw failure("one record exceeds 50000 containers");
+            if (++depth > 128) throw failure("record nesting exceeds 128 levels");
+          } else if (b === 125 || b === 93) {
+            if (--depth === 0 && container) break;
+          } else if (b === 44 && ++values > 5e5) throw failure("one record exceeds 500000 values");
+        }
+        chunks.push(source.subarray(start, this.pos));
+        try {
+          return JSON.parse(Buffer.concat(chunks, bytes).toString("utf8"));
+        } catch {
+          throw failure("malformed JSON record; original cache was preserved");
+        }
+      }
+      object(each) {
+        this.expect(123);
+        this.space();
+        if (this.peek() === 125) {
+          this.pos++;
+          return;
+        }
+        while (true) {
+          const key = this.value();
+          if (typeof key !== "string") throw failure("object key must be a string");
+          this.expect(58);
+          each(key);
+          this.space();
+          if (this.peek() === 125) {
+            this.pos++;
+            break;
+          }
+          this.expect(44);
+        }
+      }
+      // Discard unrelated large values without retaining their bytes or constructing an object graph.
+      skip() {
+        this.space();
+        const first = this.peek();
+        if (first !== 34 && first !== 123 && first !== 91) {
+          this.value();
+          return;
+        }
+        let depth = 0, mode = JSON_MODE.VALUE;
+        for (; ; ) {
+          const b = this.peek();
+          if (b === void 0) throw failure("truncated skipped JSON value");
+          this.pos++;
+          if (mode === JSON_MODE.ESCAPE) mode = JSON_MODE.STRING;
+          else if (mode === JSON_MODE.STRING) {
+            if (b === 92) mode = JSON_MODE.ESCAPE;
+            else if (b === 34) {
+              mode = JSON_MODE.VALUE;
+              if (first === 34) return;
+            }
+          } else if (b === 34) mode = JSON_MODE.STRING;
+          else if (b === 123 || b === 91) {
+            if (++depth > 128) throw failure("record nesting exceeds 128 levels");
+          } else if (b === 125 || b === 93) {
+            if (--depth === 0) return;
           }
         }
-        if (lifecycle.is("fallback")) lifecycle.to("checking-out");
-        lifecycle.to("recording");
-        const sha = await git(["rev-parse", "HEAD"], dir);
-        const date = await git(["log", "-1", "--format=%cI"], dir).catch(() => null);
-        const info = { project: project.toUpperCase(), repo, ref: want, sha, commitDate: date, fetchedAt: (/* @__PURE__ */ new Date()).toISOString(), path: dir, fallback };
-        fs3.writeFileSync(path3.join(await git(["rev-parse", "--absolute-git-dir"], dir), "dt-ref.json"), JSON.stringify(info, null, 2));
+      }
+      array(each) {
+        this.expect(91);
+        this.space();
+        if (this.peek() === 93) {
+          this.pos++;
+          return;
+        }
+        while (true) {
+          each(this.value());
+          this.space();
+          if (this.peek() === 93) {
+            this.pos++;
+            break;
+          }
+          this.expect(44);
+        }
+      }
+    };
+    var DEFER = /* @__PURE__ */ new Set(["body", "definition", "def", "comment"]);
+    function writer(file) {
+      const lifecycle = create(lifecycles.catalogWriter);
+      fs3.mkdirSync(path3.dirname(file), { recursive: true });
+      const prefix = `${path3.basename(file)}.${crypto.randomBytes(8).toString("hex")}`;
+      const dataFile = path3.join(path3.dirname(file), prefix + ".data"), headerFile = path3.join(path3.dirname(file), prefix + ".headers");
+      let dataFd = null, headerFd = null, dataAt = 0, headerAt = 0;
+      try {
+        dataFd = fs3.openSync(dataFile, "wx");
+        headerFd = fs3.openSync(headerFile, "wx");
+      } catch (error) {
+        lifecycle.to("aborted");
+        if (dataFd !== null) {
+          fs3.closeSync(dataFd);
+          fs3.rmSync(dataFile, { force: true });
+        }
+        throw error;
+      }
+      const sections = /* @__PURE__ */ Object.create(null), pending = /* @__PURE__ */ new Map();
+      const flush = (name) => {
+        const p = pending.get(name);
+        if (!p?.rows.length) return;
+        const s = sections[name], buf = encode(p.rows);
+        fs3.writeFileSync(headerFd, buf);
+        fs3.writeSync(headerFd, "\n");
+        s.pages.push([s.count - p.rows.length, p.rows.length, headerAt, buf.length]);
+        headerAt += buf.length + 1;
+        p.rows = [];
+        p.bytes = 0;
+      };
+      const ensure = (name) => {
+        sections[name] ||= { keys: [], count: 0, pages: [] };
+      };
+      const add = (name, value) => {
+        if (!lifecycle.is("open")) throw failure(`writer is ${lifecycle.state}`);
+        if (!value || typeof value !== "object" || Array.isArray(value)) throw failure(`${name} must contain objects`);
+        const s = sections[name] ||= { keys: [], count: 0, pages: [] };
+        let p = pending.get(name);
+        if (!p) pending.set(name, p = { rows: [], bytes: 0, keys: /* @__PURE__ */ new Map() });
+        const head = [], lazy = [];
+        for (const [key, v] of Object.entries(value)) {
+          if (v === void 0) continue;
+          if (!p.keys.has(key)) {
+            p.keys.set(key, s.keys.length);
+            s.keys.push(key);
+          }
+          const k = p.keys.get(key);
+          if (DEFER.has(key) || v && typeof v === "object" || typeof v === "string" && v.length > 512) {
+            const raw = encode(v), packed = raw.length >= 1024 ? zlib2.deflateRawSync(raw, { level: 1 }) : raw;
+            const b = packed.length < raw.length * 0.9 ? packed : raw;
+            lazy.push(k, dataAt, b.length, raw.length);
+            fs3.writeFileSync(dataFd, b);
+            fs3.writeSync(dataFd, "\n");
+            dataAt += b.length + 1;
+          } else head.push(k, v);
+        }
+        const row = [head, lazy], size = encode(row).length;
+        if (p.bytes + size > PAGE_BYTES) flush(name);
+        p.rows.push(row);
+        p.bytes += size;
+        s.count++;
+        if (p.rows.length >= 128) flush(name);
+      };
+      const abort = () => {
+        lifecycle.to("aborted");
+        if (dataFd !== null) fs3.closeSync(dataFd);
+        if (headerFd !== null) fs3.closeSync(headerFd);
+        dataFd = headerFd = null;
+        fs3.rmSync(dataFile, { force: true });
+        fs3.rmSync(headerFile, { force: true });
+      };
+      return { add, ensure, abort, commit(metadata, expectedStamp) {
+        lifecycle.to("flushing");
+        for (const name of pending.keys()) flush(name);
+        fs3.fsyncSync(dataFd);
+        fs3.fsyncSync(headerFd);
+        fs3.closeSync(dataFd);
+        fs3.closeSync(headerFd);
+        dataFd = headerFd = null;
+        lifecycle.to("synced");
+        if (expectedStamp && fileStamp(file) !== expectedStamp) throw failure("catalog changed during migration; retry the lookup");
+        const manifest = { format: FORMAT, data: path3.basename(dataFile), headers: path3.basename(headerFile), metadata, sections };
+        let previous;
+        try {
+          if (fs3.statSync(file).size <= LIMIT) {
+            const fd = fs3.openSync(file, "r"), b = Buffer.alloc(128);
+            let n;
+            try {
+              n = fs3.readSync(fd, b, 0, b.length, 0);
+            } finally {
+              fs3.closeSync(fd);
+            }
+            if (b.toString("utf8", 0, n).includes(FORMAT)) previous = JSON.parse(fs3.readFileSync(file, "utf8"));
+          }
+        } catch {
+        }
+        writeJson(file, manifest);
+        lifecycle.to("published");
+        for (const name of [previous?.data, previous?.headers]) if (typeof name === "string" && path3.basename(name) === name && name.startsWith(path3.basename(file) + ".") && /\.(data|headers)$/.test(name)) {
+          try {
+            fs3.unlinkSync(path3.join(path3.dirname(file), name));
+          } catch {
+          }
+        }
+        return manifest;
+      } };
+    }
+    function migrate(file) {
+      const stamp = fileStamp(file), r = new Reader(file), w = writer(file), metadata = /* @__PURE__ */ Object.create(null);
+      try {
+        r.object((key) => {
+          r.space();
+          if (r.peek() === 91 && ["tables", "functions", "viewDeps", "triggers", "types", "sequences", "extensions", "edges", "columns", "gaps"].includes(key)) {
+            w.ensure(key);
+            r.array((value) => w.add(key, value));
+          } else if (key === "dictionaries") {
+            w.ensure(key);
+            r.object((name) => {
+              const d = r.value();
+              w.add(key, { ...d, ...Array.isArray(d.rows) ? { count: d.rows.length } : {}, $key: name });
+            });
+          } else metadata[key] = r.value();
+        });
+        r.space();
+        if (r.peek() !== void 0) throw failure("trailing data in JSON");
+        w.commit(metadata, stamp);
+      } catch (e) {
+        w.abort();
+        throw e;
+      } finally {
+        r.close();
+      }
+    }
+    var finalize = new FinalizationRegistry((fds) => {
+      for (const fd of fds) try {
+        fs3.closeSync(fd);
+      } catch {
+      }
+    });
+    function open(file, manifest, revision) {
+      const resolve2 = (name) => {
+        if (typeof name !== "string" || path3.basename(name) !== name || !name.startsWith(path3.basename(file) + ".")) throw failure("invalid record file");
+        return path3.join(path3.dirname(file), name);
+      };
+      const fd = fs3.openSync(resolve2(manifest.data), "r");
+      let hd;
+      try {
+        hd = fs3.openSync(resolve2(manifest.headers), "r");
+      } catch (e) {
+        fs3.closeSync(fd);
+        throw e;
+      }
+      const stampFd = (n) => {
+        const s = fs3.fstatSync(n);
+        return `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}`;
+      };
+      const store = { fd, hd, manifest, revision };
+      const dataStamp = stampFd(fd), headerStamp = stampFd(hd);
+      finalize.register(store, [fd, hd]);
+      const read = (which, at, length, rawLength = length) => {
+        if (stampFd(which === "data" ? store.fd : store.hd) !== (which === "data" ? dataStamp : headerStamp)) throw failure("record file changed without a new manifest; refresh the catalog");
+        if (!Number.isSafeInteger(at) || at < 0 || !Number.isSafeInteger(length) || length < 0 || length > LIMIT || !Number.isSafeInteger(rawLength) || rawLength < length || rawLength > LIMIT) throw failure("invalid or oversized record span");
+        return remember(`${path3.dirname(file)}:${manifest.data}:${which}:${at}:${length}:${rawLength}`, rawLength, () => {
+          let buf = Buffer.allocUnsafe(length);
+          let n = 0;
+          while (n < length) {
+            const got = fs3.readSync(which === "data" ? store.fd : store.hd, buf, n, length - n, at + n);
+            if (!got) throw failure("truncated record file");
+            n += got;
+          }
+          if (rawLength !== length) {
+            try {
+              buf = zlib2.inflateRawSync(buf, { maxOutputLength: rawLength });
+            } catch {
+              throw failure("invalid or oversized compressed record");
+            }
+            if (buf.length !== rawLength) throw failure("compressed record size mismatch");
+          }
+          if ((buf[0] === 123 || buf[0] === 91) && buf.length > require("v8").getHeapStatistics().heap_size_limit / 32) throw failure("record exceeds the safe object read budget");
+          let quoted = false, escaped = false, values = 0, depth = 0;
+          for (let i = 0; (buf[0] === 123 || buf[0] === 91) && i < buf.length; i++) {
+            const b = buf[i];
+            if (quoted) {
+              if (escaped) escaped = false;
+              else if (b === 92) escaped = true;
+              else if (b === 34) quoted = false;
+            } else if (b === 34) quoted = true;
+            else if (b === 123 || b === 91) {
+              if (++depth > 128) throw failure("record nesting exceeds 128 levels");
+            } else if (b === 125 || b === 93) depth--;
+            else if (b === 44 && ++values > 5e5) throw failure("record contains too many values");
+          }
+          try {
+            return JSON.parse(buf.toString("utf8"));
+          } catch {
+            throw failure("invalid JSON record");
+          }
+        });
+      };
+      const array = (section) => {
+        const s = manifest.sections[section];
+        if (!s) return [];
+        const item = (i) => {
+          let lo = 0, hi = s.pages.length - 1, page;
+          while (lo <= hi) {
+            const m = lo + hi >>> 1, p = s.pages[m];
+            if (i < p[0]) hi = m - 1;
+            else if (i >= p[0] + p[1]) lo = m + 1;
+            else {
+              page = p;
+              break;
+            }
+          }
+          if (!page) throw failure("missing header page");
+          const [head, lazy] = read("headers", page[2], page[3])[i - page[0]], out3 = {};
+          for (let j = 0; j < head.length; j += 2) Object.defineProperty(out3, s.keys[head[j]], { enumerable: true, configurable: true, writable: true, value: head[j + 1] });
+          for (let j = 0; j < lazy.length; j += 4) {
+            const key = s.keys[lazy[j]], at = lazy[j + 1], length = lazy[j + 2], raw = lazy[j + 3];
+            Object.defineProperty(out3, key, { enumerable: key !== "rows", configurable: true, get: () => read("data", at, length, raw) });
+          }
+          return out3;
+        };
+        const index = (k) => typeof k === "string" && /^(0|[1-9]\d*)$/.test(k) && Number(k) < s.count;
+        return new Proxy([], {
+          get: (target, k, receiver) => k === "length" ? s.count : index(k) ? item(Number(k)) : Reflect.get(target, k, receiver),
+          has: (target, k) => index(k) || Reflect.has(target, k),
+          ownKeys: () => [...Array.from({ length: s.count }, (_, i) => String(i)), "length"],
+          getOwnPropertyDescriptor: (target, k) => k === "length" ? { ...Reflect.getOwnPropertyDescriptor(target, k), value: s.count } : index(k) ? { enumerable: true, configurable: true, writable: false, value: item(Number(k)) } : Reflect.getOwnPropertyDescriptor(target, k),
+          set: () => {
+            throw failure("catalog arrays are read-only; refresh the cache to change them");
+          }
+        });
+      };
+      const out2 = { ...manifest.metadata };
+      for (const section of Object.keys(manifest.sections)) if (section !== "dictionaries") out2[section] = array(section);
+      if (manifest.sections.dictionaries) {
+        out2.dictionaries = {};
+        for (const d of array("dictionaries")) {
+          const key = d.$key;
+          delete d.$key;
+          Object.defineProperty(out2.dictionaries, key, { enumerable: true, configurable: true, value: d });
+        }
+      }
+      Object.defineProperty(out2, "_revision", { value: store.revision });
+      return out2;
+    }
+    function load(file, retries = 0) {
+      const sourceStamp = fileStamp(file);
+      let stat;
+      try {
+        stat = fs3.statSync(file);
+      } catch (e) {
+        if (e.code === "ENOENT") return null;
+        throw e;
+      }
+      const fd = fs3.openSync(file, "r"), prefix = Buffer.alloc(128);
+      let n;
+      try {
+        n = fs3.readSync(fd, prefix, 0, prefix.length, 0);
+      } finally {
+        fs3.closeSync(fd);
+      }
+      const modern = /^\s*\{\s*"format"\s*:\s*"dt\.pg\.catalog\/v2"/.test(prefix.toString("utf8", 0, n));
+      const configured = Number(process.env.DT_PG_SLIM_BYTES || LIMIT);
+      const threshold = Math.min(Number.isFinite(configured) && configured > 0 ? configured : LIMIT, require("v8").getHeapStatistics().heap_size_limit / 32);
+      if (!modern && stat.size > threshold) {
+        migrate(file);
+        return load(file);
+      }
+      if (modern && stat.size > Math.min(LIMIT, require("v8").getHeapStatistics().heap_size_limit / 32)) throw failure("manifest exceeds the safe read budget; rebuild the catalog");
+      let value;
+      try {
+        value = JSON.parse(fs3.readFileSync(file, "utf8"));
+      } catch {
+        throw failure("invalid catalog JSON");
+      }
+      if (modern) {
+        const stamp = fileStamp(file);
+        if (stamp !== sourceStamp && retries < 2) return load(file, retries + 1);
+        const hit = opened.get(file);
+        if (hit?.stamp === stamp) return hit.value;
+        let catalog;
+        try {
+          catalog = open(file, value, sourceStamp);
+        } catch (e) {
+          if (fileStamp(file) !== sourceStamp && retries < 2) return load(file, retries + 1);
+          throw e;
+        }
+        opened.delete(file);
+        opened.set(file, { stamp: sourceStamp, value: catalog });
+        while (opened.size > 8) opened.delete(opened.keys().next().value);
+        return catalog;
+      }
+      Object.defineProperty(value, "_revision", { value: fileStamp(file) });
+      return value;
+    }
+    function loadDictionary(file) {
+      let stat;
+      try {
+        stat = fs3.statSync(file);
+      } catch (e) {
+        if (e.code === "ENOENT") return {};
+        throw e;
+      }
+      const fd = fs3.openSync(file, "r"), prefix = Buffer.alloc(128);
+      let n;
+      try {
+        n = fs3.readSync(fd, prefix, 0, prefix.length, 0);
+      } finally {
+        fs3.closeSync(fd);
+      }
+      if (prefix.toString("utf8", 0, n).includes(FORMAT)) return load(file).dictionaries || {};
+      if (stat.size > Math.min(LIMIT, require("v8").getHeapStatistics().heap_size_limit / 32)) {
+        const stamp = fileStamp(file), r = new Reader(file), w = writer(file);
+        try {
+          w.ensure("dictionaries");
+          r.object((key) => w.add("dictionaries", { ...r.value(), $key: key }));
+          r.space();
+          if (r.peek() !== void 0) throw failure("trailing dictionary data");
+          w.commit({}, stamp);
+        } catch (e) {
+          w.abort();
+          throw e;
+        } finally {
+          r.close();
+        }
+        return load(file).dictionaries;
+      }
+      return JSON.parse(fs3.readFileSync(file, "utf8"));
+    }
+    module2.exports = { JSON_MODE, load, loadDictionary, writer, migrate, Reader, FORMAT, LIMIT, stats: () => ({ entries: cache.size, bytes: held }) };
+  }
+});
+
+// lib/codegraph-read.js
+var require_codegraph_read = __commonJS({
+  "lib/codegraph-read.js"(exports2, module2) {
+    var fs3 = require("node:fs");
+    var { Reader, JSON_MODE } = require_pgstore();
+    var { fileStamp } = require_util2();
+    var memo = /* @__PURE__ */ new Map();
+    var failure = (message) => Object.assign(new Error(`Code graph: ${message}`), { code: "DT_CODE_GRAPH" });
+    var Cursor = class extends Reader {
+      constructor(file, offset = 0) {
+        super(file);
+        this.next = offset;
+      }
+      peek() {
+        if (this.lifecycle.terminal) throw failure("reader is closed");
+        if (this.pos === this.buf.length) {
+          const buffer = Buffer.allocUnsafe(64 * 1024), n = fs3.readSync(this.fd, buffer, 0, buffer.length, this.next);
+          this.next += n;
+          this.buf = buffer.subarray(0, n);
+          this.pos = 0;
+        }
+        return this.buf[this.pos];
+      }
+      get offset() {
+        return this.next - this.buf.length + this.pos;
+      }
+      // Discard a large top-level value without retaining its bytes. Individual
+      // class/edge records still go through the bounded JSON parser in Reader.
+      skip() {
+        this.space();
+        const first = this.peek(), container = first === 123 || first === 91;
+        if (first === void 0) throw failure("unexpected end of JSON");
+        let depth = 0, mode = JSON_MODE.VALUE;
+        for (; ; ) {
+          const b = this.peek();
+          if (b === void 0) {
+            if (mode !== JSON_MODE.VALUE || depth) throw failure("truncated JSON");
+            return;
+          }
+          if (mode === JSON_MODE.VALUE && !container && first !== 34 && [44, 93, 125, 32, 9, 10, 13].includes(b)) return;
+          this.pos++;
+          if (mode === JSON_MODE.ESCAPE) mode = JSON_MODE.STRING;
+          else if (mode === JSON_MODE.STRING) {
+            if (b === 92) mode = JSON_MODE.ESCAPE;
+            else if (b === 34) {
+              mode = JSON_MODE.VALUE;
+              if (!container && first === 34) return;
+            }
+          } else if (b === 34) mode = JSON_MODE.STRING;
+          else if (b === 123 || b === 91) {
+            if (++depth > 128) throw failure("nesting exceeds 128 levels");
+          } else if (b === 125 || b === 93) {
+            if (--depth === 0 && container) return;
+            if (depth < 0) throw failure("unexpected closing delimiter");
+          }
+        }
+      }
+    };
+    var graphError = (error) => error.code === "DT_CODE_GRAPH" ? error : failure(error.message.replace(/^Postgres catalog:\s*/, ""));
+    function load(file) {
+      const stamp = fileStamp(file), old = memo.get(file);
+      if (old?.stamp === stamp) {
+        memo.delete(file);
+        memo.set(file, old);
+        return old.value;
+      }
+      const cursor = new Cursor(file), value = {}, offsets = {};
+      try {
+        cursor.object((key) => {
+          cursor.space();
+          if ((key === "edges" || key === "preciseEdges") && cursor.peek() === 91) {
+            offsets[key] = cursor.offset;
+            cursor.skip();
+          } else if (["classes", "sql", "errors"].includes(key) && cursor.peek() === 91) {
+            const rows = [];
+            cursor.array((row) => rows.push(row));
+            value[key] = rows;
+          } else Object.defineProperty(value, key, { value: cursor.value(), enumerable: true, configurable: true, writable: true });
+        });
+        cursor.space();
+        if (cursor.peek() !== void 0) throw failure("trailing JSON data");
+        if (fileStamp(file) !== stamp) throw failure("index changed during read; retry the lookup");
+      } catch (error) {
+        throw graphError(error);
+      } finally {
+        cursor.close();
+      }
+      for (const [name, offset] of Object.entries(offsets)) value[name] = {
+        *[Symbol.iterator]() {
+          if (fileStamp(file) !== stamp) throw failure("index changed during edge traversal; retry the lookup");
+          const r = new Cursor(file, offset);
+          try {
+            r.expect(91);
+            r.space();
+            if (r.peek() === 93) return;
+            for (; ; ) {
+              yield r.value();
+              r.space();
+              if (r.peek() === 93) break;
+              r.expect(44);
+            }
+            if (fileStamp(file) !== stamp) throw failure("index changed during edge traversal; retry the lookup");
+          } catch (error) {
+            throw graphError(error);
+          } finally {
+            r.close();
+          }
+        }
+      };
+      memo.delete(file);
+      memo.set(file, { stamp, value });
+      while (memo.size > 2) memo.delete(memo.keys().next().value);
+      return value;
+    }
+    module2.exports = { load, Cursor };
+  }
+});
+
+// lib/codeindex.js
+var require_codeindex = __commonJS({
+  "lib/codeindex.js"(exports2, module2) {
+    var fs3 = require("fs");
+    var path3 = require("path");
+    var crypto = require("crypto");
+    var { CACHE: CACHE2, readJson, writeJson, fileStamp } = require_util2();
+    var DIR = path3.join(CACHE2, "code");
+    var SKIP_DIRS = /* @__PURE__ */ new Set([".git", "target", "build", "node_modules", ".gradle", ".idea", "out", ".mvn", "dist", ".next", "coverage", "__pycache__"]);
+    var TEXT = /\.(java|kt|kts|groovy|scala|rs|c|cc|cpp|cxx|h|hh|hpp|hxx|cs|swift|rb|php|lua|ex|exs|zig|dart|ya?ml|properties|xml|sql|gradle|toml|json|md|txt|conf|[cm]?ts|[cm]?js|tsx|jsx|py|go|sh|html|css|proto|avsc|graphql|feature|csv|env|ftl|vm|mustache|j2|tf)$|(^|\/)(Dockerfile|Jenkinsfile|Makefile|mvnw|gradlew)$/i;
+    var MAX_FILE = 1 << 20;
+    function keyDir(key) {
+      if (typeof key !== "string" || key.split("/").some((s) => !s || s === "." || s === ".." || s.toLowerCase() === "_stories" || !/^[\w.@-]+$/.test(s))) throw Object.assign(new Error("Invalid code index key"), { code: "DT_ARGUMENT_INVALID" });
+      if (/^work\//i.test(key) && !key.startsWith("work/")) throw Object.assign(new Error("Workspace index keys use lowercase work/"), { code: "DT_ARGUMENT_INVALID" });
+      return path3.join(key.startsWith("work/") ? require_access().scopedDirectory(DIR) : DIR, ...key.split("/"));
+    }
+    function walk(root) {
+      const out2 = [];
+      let reusable = true;
+      (function rec(dir) {
+        let entries;
+        try {
+          entries = fs3.readdirSync(dir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const e of entries) {
+          const full = path3.join(dir, e.name);
+          if (e.isSymbolicLink()) reusable = false;
+          if (e.isDirectory()) {
+            if (!SKIP_DIRS.has(e.name) && !e.name.startsWith(".")) rec(full);
+            continue;
+          }
+          const rel = path3.relative(root, full).split(path3.sep).join("/");
+          if (!e.isFile() || !TEXT.test(rel)) continue;
+          const st = fs3.statSync(full);
+          if (st.size <= MAX_FILE) out2.push({ path: rel, size: st.size, stamp: `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}` });
+        }
+      })(root);
+      Object.defineProperty(out2, "reusable", { value: reusable });
+      return out2.sort((a, b) => a.path < b.path ? -1 : 1);
+    }
+    var lower = (b) => b >= 65 && b <= 90 ? b + 32 : b;
+    function trigramsOf(buf, seen, fileId, add) {
+      if (buf.length < 3) return;
+      let a = lower(buf[0]), b = lower(buf[1]);
+      for (let i = 2; i < buf.length; i++) {
+        const c = lower(buf[i]);
+        const k = a << 16 | b << 8 | c;
+        if (seen.get(k) !== fileId) {
+          seen.set(k, fileId);
+          add(k);
+        }
+        a = b;
+        b = c;
+      }
+    }
+    function varint(out2, n) {
+      while (n > 127) {
+        out2.push(n & 127 | 128);
+        n >>>= 7;
+      }
+      out2.push(n);
+    }
+    function writeTrigrams(file, postings) {
+      const keys = [...postings.keys()].sort((x, y) => x - y);
+      const data = [];
+      const offsets = new Uint32Array(keys.length + 1);
+      keys.forEach((k, i) => {
+        offsets[i] = data.length;
+        let prev = -1;
+        for (const id of postings.get(k)) {
+          varint(data, id - prev);
+          prev = id;
+        }
+      });
+      offsets[keys.length] = data.length;
+      const head = Buffer.alloc(8);
+      head.write("DTG1", 0);
+      head.writeUInt32LE(keys.length, 4);
+      fs3.writeFileSync(file, Buffer.concat([head, Buffer.from(new Uint32Array(keys).buffer), Buffer.from(offsets.buffer), Buffer.from(data)]));
+    }
+    function readTrigrams(file) {
+      const buf = fs3.readFileSync(file);
+      if (buf.toString("latin1", 0, 4) !== "DTG1") throw new Error(`${file}: not a trigram index`);
+      const n = buf.readUInt32LE(4);
+      const copy = (off, len) => new Uint32Array(buf.buffer.slice(buf.byteOffset + off, buf.byteOffset + off + len * 4));
+      return { keys: copy(8, n), offsets: copy(8 + n * 4, n + 1), data: buf.subarray(8 + n * 8 + 4) };
+    }
+    function posting(t, key) {
+      let lo = 0, hi = t.keys.length - 1;
+      while (lo <= hi) {
+        const mid = lo + hi >> 1, k = t.keys[mid];
+        if (k === key) {
+          const out2 = [];
+          let p = t.offsets[mid], prev = -1;
+          const end = t.offsets[mid + 1];
+          while (p < end) {
+            let n = 0, shift = 0, b;
+            do {
+              b = t.data[p++];
+              n |= (b & 127) << shift;
+              shift += 7;
+            } while (b & 128);
+            prev += n;
+            out2.push(prev);
+          }
+          return out2;
+        }
+        if (k < key) lo = mid + 1;
+        else hi = mid - 1;
+      }
+      return [];
+    }
+    function build(root, key, meta = {}, opts = {}) {
+      const T = require_trace4();
+      const c = T.current();
+      const t0 = Date.now();
+      try {
+        const r = buildIndex(root, key, meta, opts);
+        if (c) c.steps.push({ name: "code index", ms: Date.now() - t0, ok: true, depth: c.depth, detail: `${key}: ${r.files} files, ${r.classes} classes` });
+        if (Date.now() - t0 > 1e3 && c) T.note(`code index of ${key}: ${r.files} files in ${T.secs(Date.now() - t0)}`);
+        return r;
+      } catch (e) {
+        if (c) c.steps.push({ name: "code index", ms: Date.now() - t0, ok: false, depth: c.depth, error: e.message });
+        throw e;
+      }
+    }
+    function buildIndex(root, key, meta = {}, { extracted, force = false, _output, publishAlias = true } = {}) {
+      if (!_output && !meta.workspace && !key.startsWith("work/") && /^[a-f0-9]{40}$/i.test(meta.sha || "")) {
+        return buildVersion(root, key, meta, { extracted, force, publishAlias });
+      }
+      const started = Date.now();
+      const files = walk(root);
+      const dir = _output || keyDir(key);
+      const input = crypto.createHash("sha256").update(JSON.stringify([3, path3.resolve(root), meta, extracted ?? null])).digest("hex");
+      const prev = !_output && !force && files.reusable ? load(key) : null;
+      if (prev?.input === input && prev.list.length === files.length && files.every((f, i) => f.path === prev.list[i].path && f.stamp === prev.list[i].stamp) && fs3.existsSync(path3.join(dir, "tri.bin")) && fs3.existsSync(path3.join(dir, "graph.json"))) {
+        const { list: _, dir: _dir, tri: _tri, graph: _graph, ...info2 } = prev;
+        return { ...info2, reused: true, ms: Date.now() - started };
+      }
+      const postings = /* @__PURE__ */ new Map(), seen = /* @__PURE__ */ new Map();
+      const sourceHash = crypto.createHash("sha256");
+      let bytes = 0;
+      const texts = /* @__PURE__ */ new Map();
+      files.forEach((f, id) => {
+        const buf = fs3.readFileSync(path3.join(root, f.path));
+        sourceHash.update(f.path).update("\0").update(buf).update("\0");
+        if (buf.includes(0)) {
+          f.binary = true;
+          return;
+        }
+        bytes += buf.length;
+        let lines = 1;
+        for (let i = 0; i < buf.length; i++) if (buf[i] === 10) lines++;
+        f.lines = lines;
+        trigramsOf(buf, seen, id, (k) => {
+          const p = postings.get(k);
+          if (p) p.push(id);
+          else postings.set(k, [id]);
+        });
+        if (/\.(java|kt|groovy)$/.test(f.path)) texts.set(f.path, buf.toString("utf8"));
+      });
+      fs3.mkdirSync(dir, { recursive: true });
+      writeTrigrams(path3.join(dir, "tri.bin"), postings);
+      const sourceDigest2 = sourceHash.digest("hex");
+      const graph = require_codegraph().build(root, texts, { ...meta, sourceDigest: sourceDigest2 }, extracted);
+      fs3.writeFileSync(path3.join(dir, "graph.json"), JSON.stringify(graph));
+      const info = { key, root, ...meta, input, sourceDigest: sourceDigest2, builtAt: (/* @__PURE__ */ new Date()).toISOString(), files: files.length, bytes, trigrams: postings.size, classes: graph.classes.length, edges: graph.edges.length, ms: Date.now() - started };
+      writeJson(path3.join(dir, "files.json"), { ...info, list: files });
+      memo.delete(keyDir(key));
+      return info;
+    }
+    var VERSION_FORMAT = 2;
+    function atomicJson(file, value) {
+      require_atomic_file().atomicFile(file, JSON.stringify(value));
+    }
+    function sourceDigest(root, files = walk(root)) {
+      const hash = crypto.createHash("sha256");
+      for (const f of files) hash.update(f.path).update("\0").update(fs3.readFileSync(path3.join(root, f.path))).update("\0");
+      return hash.digest("hex");
+    }
+    function buildVersion(root, key, meta, { extracted, force, publishAlias }) {
+      const lifecycle = require_state_machine2().create(require_lifecycles().publication);
+      const started = Date.now(), files = walk(root);
+      const { ref, ...identity } = meta;
+      if (extracted?.stats) extracted = { ...extracted, stats: { ...extracted.stats, ms: void 0 } };
+      const input = crypto.createHash("sha256").update(JSON.stringify([VERSION_FORMAT, path3.resolve(root), identity, extracted ?? null])).digest("hex");
+      const manifest = crypto.createHash("sha256").update(JSON.stringify(files)).digest("hex");
+      let previous;
+      try {
+        previous = load(key);
+      } catch (e) {
+        if (e.message !== "Missing immutable code index") throw e;
+      }
+      const complete = (i) => i && fs3.existsSync(i.root) && ["graph.json", "tri.bin"].every((f) => fs3.existsSync(path3.join(i.dir, f)));
+      const summary = (idx, reused) => {
+        const { list: list2, dir, tri, graph, ...info } = idx;
+        return { ...info, key, ref, reused, ms: Date.now() - started };
+      };
+      if (!force && files.reusable && complete(previous) && previous.versionInput === input && previous?.manifest === manifest) {
+        lifecycle.to("reused");
+        lifecycle.to("published");
+        return summary(previous, true);
+      }
+      const content = sourceDigest(root, files);
+      const fingerprint = crypto.createHash("sha256").update(JSON.stringify([VERSION_FORMAT, identity, extracted ?? null, content])).digest("hex").slice(0, 24);
+      const revisionKey = `${key}@${meta.sha.toLowerCase()}-${fingerprint}`, final = keyDir(revisionKey);
+      const publish = () => {
+        try {
+          if (!publishAlias) {
+            lifecycle.to("published");
+            return load(revisionKey);
+          }
+          atomicJson(path3.join(keyDir(key), "files.json"), { alias: revisionKey, versionInput: input, manifest, ref });
+          memo.delete(keyDir(key));
+          const result = { ...load(revisionKey), key, immutable: false, versionInput: input, manifest, ref };
+          lifecycle.to("published");
+          return result;
+        } catch (error) {
+          lifecycle.to("alias-failed");
+          throw error;
+        }
+      };
+      const existing = load(revisionKey);
+      if (complete(existing)) {
+        if (!existing.immutable || existing.sourceDigest !== content) throw new Error("Invalid immutable code index");
+        lifecycle.to("reused");
+        return summary(publish(), true);
+      }
+      const staging = final + ".tmp-" + crypto.randomUUID();
+      lifecycle.to("staging");
+      try {
+        const info = buildIndex(root, key, meta, { extracted, force: true, _output: staging });
+        if (info.sourceDigest !== content) throw new Error("Source changed while indexing; retry after the checkout settles");
+        const source = path3.join(staging, "source"), copied = crypto.createHash("sha256");
+        for (const f of files) {
+          const data = fs3.readFileSync(path3.join(root, f.path)), target = path3.join(source, f.path);
+          copied.update(f.path).update("\0").update(data).update("\0");
+          fs3.mkdirSync(path3.dirname(target), { recursive: true });
+          fs3.writeFileSync(target, data);
+        }
+        if (copied.digest("hex") !== content) throw new Error("Source changed while snapshotting; previous index retained");
+        const raw = readJson(path3.join(staging, "files.json"));
+        atomicJson(path3.join(staging, "files.json"), { ...raw, key: revisionKey, baseKey: key, revisionKey, immutable: true, root: path3.join(final, "source") });
+        lifecycle.to("verified");
+        if (fs3.existsSync(final)) {
+          if (existing && (!existing.immutable || existing.sourceDigest !== content)) throw Error("Invalid immutable code index");
+          for (const name of ["source", "tri.bin", "graph.json", "files.json"]) {
+            const dest = path3.join(final, name);
+            if (!fs3.existsSync(dest)) {
+              try {
+                fs3.renameSync(path3.join(staging, name), dest);
+              } catch (e) {
+                if (!fs3.existsSync(dest)) throw e;
+              }
+            }
+          }
+        } else try {
+          fs3.renameSync(staging, final);
+        } catch (error) {
+          const winner = load(revisionKey);
+          if (!winner?.immutable || winner.sourceDigest !== content) throw error;
+        }
+        lifecycle.to("committed");
+        return summary(publish(), false);
+      } catch (error) {
+        if (!lifecycle.terminal) lifecycle.to("aborted");
+        throw error;
+      } finally {
+        fs3.rmSync(staging, { recursive: true, force: true });
+      }
+    }
+    var memo = /* @__PURE__ */ new Map();
+    function load(key) {
+      if (String(key).startsWith("work/") && require_access().current().scopeKey !== "legacy") {
+        try {
+          require_workspace().checkId(String(key).slice(5).split("@")[0]);
+        } catch {
+          return null;
+        }
+      }
+      const dir = keyDir(key);
+      const file = path3.join(dir, "files.json");
+      const filesStamp = fileStamp(file);
+      if (!filesStamp) {
+        memo.delete(keyDir(key));
+        return null;
+      }
+      const stamp = `${filesStamp}|${fileStamp(path3.join(dir, "graph.json"))}|${fileStamp(path3.join(dir, "tri.bin"))}`;
+      const m = memo.get(keyDir(key));
+      if (m && m.stamp === stamp) return m.value;
+      const files = readJson(file);
+      if (!files) {
+        memo.delete(keyDir(key));
+        return null;
+      }
+      if (files.alias) {
+        if (!files.alias.startsWith(key + "@") || !/@[a-f0-9]{40}-[a-f0-9]{24}$/.test(files.alias)) throw new Error("Invalid code index alias");
+        const target = load(files.alias);
+        if (!target) throw new Error("Missing immutable code index");
+        const value = { ...target, key, immutable: false, versionInput: files.versionInput, manifest: files.manifest, ref: files.ref };
+        Object.defineProperties(value, { trigrams_: { value: () => target.trigrams_() }, graph_: { value: () => target.graph_() }, impact_: { value: () => target.impact_() } });
+        return value;
+      }
+      const v = { ...files, dir, tri: null, graph: null };
+      Object.defineProperty(v, "trigrams_", { value: () => v.tri || (v.tri = held(v, "tri", path3.join(dir, "tri.bin"), readTrigrams)) });
+      Object.defineProperty(v, "graph_", { value: () => v.graph || (v.graph = held(v, "graph", path3.join(dir, "graph.json"), (f) => readJson(f, { classes: [], edges: [] }))) });
+      Object.defineProperty(v, "impact_", { value: () => {
+        const file2 = path3.join(dir, "graph.json");
+        const configured = Number(process.env.DT_CODE_GRAPH_STREAM_BYTES ?? 8 * 1024 * 1024);
+        const threshold = Number.isFinite(configured) && configured >= 0 ? configured : 8 * 1024 * 1024;
+        return fs3.statSync(file2).size > threshold ? require_codegraph_read().load(file2) : v.graph_();
+      } });
+      memo.set(keyDir(key), { stamp, value: v });
+      return v;
+    }
+    var heldLru = /* @__PURE__ */ new Map();
+    function held(v, field, file, read2) {
+      const value = read2(file), budget = Number(process.env.DT_GRAPH_CACHE_MB || 256) * 1e6;
+      let size = 0;
+      try {
+        size = fs3.statSync(file).size;
+      } catch {
+      }
+      const k = `${file}`;
+      heldLru.delete(k);
+      heldLru.set(k, { v, field, size });
+      let total = 0;
+      for (const x of heldLru.values()) total += x.size;
+      for (const [key, x] of heldLru) {
+        if (total <= budget || key === k) break;
+        x.v[x.field] = null;
+        heldLru.delete(key);
+        total -= x.size;
+      }
+      return value;
+    }
+    function list({ versions = false } = {}) {
+      const out2 = [];
+      function rec(dir, depth, base = DIR) {
+        let entries;
+        try {
+          entries = fs3.readdirSync(dir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        if (entries.some((e) => e.name === "files.json")) {
+          const key = path3.relative(base, dir).split(path3.sep).join("/");
+          const f = load(key);
+          if (f && (versions || !f.immutable)) {
+            const { list: _, dir: _dir, tri: _tri, graph: _graph, ...info } = f;
+            out2.push(info);
+          }
+          return;
+        }
+        if (depth < 3) {
+          for (const e of entries) if (e.isDirectory() && e.name.toLowerCase() !== "_stories" && !(base === DIR && depth === 0 && e.name === "work" && require_access().current().scopeKey !== "legacy") && !e.name.includes(".tmp-") && (versions || !/@[a-f0-9]{40}-[a-f0-9]{24}$/.test(e.name))) rec(path3.join(dir, e.name), depth + 1, base);
+        }
+      }
+      rec(DIR, 0);
+      const scoped = require_access().scopedDirectory(DIR);
+      if (scoped !== DIR) rec(path3.join(scoped, "work"), 1, scoped);
+      return out2.sort((a, b) => a.key.localeCompare(b.key));
+    }
+    var metadataMemo = /* @__PURE__ */ new Map();
+    var HEADER_END = Symbol("code index header");
+    function metadata(key, seen = /* @__PURE__ */ new Set()) {
+      if (seen.has(key)) throw new Error("Code index alias cycle");
+      seen.add(key);
+      if (key.startsWith("work/") && require_access().current().scopeKey !== "legacy") {
+        try {
+          require_workspace().checkId(key.slice(5).split("@")[0]);
+        } catch {
+          return null;
+        }
+      }
+      const dir = keyDir(key), file = path3.join(dir, "files.json"), stamp = fileStamp(file);
+      if (!stamp) return null;
+      let hit = metadataMemo.get(file);
+      if (hit?.stamp !== stamp) {
+        const reader = new (require_pgstore()).Reader(file), header = {};
+        try {
+          reader.object((name) => {
+            if (name === "list") throw HEADER_END;
+            header[name] = reader.value();
+          });
+        } catch (e) {
+          if (e !== HEADER_END) throw e;
+        } finally {
+          reader.close();
+        }
+        hit = { stamp, header };
+        metadataMemo.set(file, hit);
+        if (metadataMemo.size > 2048) metadataMemo.delete(metadataMemo.keys().next().value);
+      }
+      if (hit.header.alias) {
+        if (!hit.header.alias.startsWith(key + "@") || !/@[a-f0-9]{40}-[a-f0-9]{24}$/.test(hit.header.alias)) throw new Error("Invalid code index alias");
+        const target = metadata(hit.header.alias, seen);
+        return target ? { ...target, key, immutable: false, ref: hit.header.ref } : null;
+      }
+      return { ...hit.header, dir };
+    }
+    function inventory({ versions = false } = {}) {
+      const rows = [];
+      function visit(dir, depth, base = DIR) {
+        let entries;
+        try {
+          entries = fs3.readdirSync(dir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        if (entries.some((e) => e.name === "files.json")) {
+          const key = path3.relative(base, dir).split(path3.sep).join("/"), info = metadata(key);
+          if (info && (versions || !info.immutable)) rows.push(info);
+          return;
+        }
+        if (depth < 3) {
+          for (const e of entries) if (e.isDirectory() && e.name.toLowerCase() !== "_stories" && !(base === DIR && depth === 0 && e.name === "work" && require_access().current().scopeKey !== "legacy") && !e.name.includes(".tmp-") && (versions || !/@[a-f0-9]{40}-[a-f0-9]{24}$/.test(e.name))) visit(path3.join(dir, e.name), depth + 1, base);
+        }
+      }
+      visit(DIR, 0);
+      const scoped = require_access().scopedDirectory(DIR);
+      if (scoped !== DIR) visit(path3.join(scoped, "work"), 1, scoped);
+      return rows.sort((a, b) => a.key.localeCompare(b.key));
+    }
+    function selectMetadata(spec) {
+      const pats = [].concat(spec || []).flatMap((v) => String(v).split(",")).map((s) => s.trim()).filter(Boolean);
+      if (pats.length && pats.every((p) => /^[^*?]+@[a-f0-9]{40}-[a-f0-9]{24}$/.test(p))) return [...new Set(pats)].filter((p) => metadata(p));
+      const rows = inventory({ versions: pats.some((p) => p.includes("@")) });
+      if (!pats.length) return rows.filter((i) => !i.key.startsWith("work/")).map((i) => i.key);
+      const regex = (p) => new RegExp("^" + p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$", "i");
+      return rows.filter((i) => pats.some((p) => regex(p).test(i.key) || regex(p).test(i.repo || "") || i.workspace && regex(p).test(i.workspace))).map((i) => i.key);
+    }
+    function withLibrariesMetadata(keys) {
+      const set = new Set(keys), pending = [...keys];
+      for (let i = 0; i < pending.length; i++) for (const lib of metadata(pending[i])?.libs || []) if (lib.index && !set.has(lib.index) && metadata(lib.index)) {
+        set.add(lib.index);
+        pending.push(lib.index);
+      }
+      return [...set].filter((k) => !set.has(metadata(k)?.revisionKey) || metadata(k)?.revisionKey === k);
+    }
+    function release(key) {
+      const dir = keyDir(key), m = memo.get(dir);
+      if (m) {
+        m.value.graph = null;
+        m.value.tri = null;
+        memo.delete(dir);
+      }
+      for (const [k, v] of heldLru) if (k.startsWith(dir + path3.sep)) {
+        v.v[v.field] = null;
+        heldLru.delete(k);
+      }
+    }
+    function remove(key) {
+      fs3.rmSync(keyDir(key), { recursive: true, force: true });
+      memo.delete(keyDir(key));
+    }
+    function revisions(key, sha) {
+      const dir = keyDir(key), prefix = path3.basename(dir) + "@" + String(sha || "").toLowerCase();
+      let entries;
+      try {
+        entries = fs3.readdirSync(path3.dirname(dir), { withFileTypes: true });
+      } catch {
+        return [];
+      }
+      return entries.filter((e) => e.isDirectory() && e.name.startsWith(prefix) && /@[a-f0-9]{40}-[a-f0-9]{24}$/.test(e.name)).map((e) => load([...key.split("/").slice(0, -1), e.name].join("/"))).filter((i) => i?.immutable && i.baseKey === key);
+    }
+    function select(spec) {
+      const pats = [].concat(spec || []).flatMap((s) => String(s).split(",")).map((s) => s.trim()).filter(Boolean);
+      if (pats.length && pats.every((p) => /^[^*?]+@[a-f0-9]{40}-[a-f0-9]{24}$/.test(p))) return [...new Set(pats)].filter((p) => load(p));
+      const all = list({ versions: pats.some((p) => p.includes("@")) });
+      if (!pats.length) return all.filter((i) => !i.key.startsWith("work/")).map((i) => i.key);
+      const re2 = (p) => new RegExp("^" + p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$", "i");
+      return all.filter((i) => pats.some((p) => re2(p).test(i.key) || re2(p).test(i.repo || "") || i.workspace && re2(p).test(i.workspace))).map((i) => i.key);
+    }
+    function withLibraries(keys) {
+      const selected = new Set(keys), pending = [...keys];
+      for (let i = 0; i < pending.length; i++) {
+        for (const lib of load(pending[i])?.libs || []) {
+          if (lib.index && !selected.has(lib.index) && load(lib.index)) {
+            selected.add(lib.index);
+            pending.push(lib.index);
+          }
+        }
+      }
+      return [...selected].filter((key) => !selected.has(load(key)?.revisionKey) || load(key)?.revisionKey === key);
+    }
+    function required(pattern, regex) {
+      if (!regex) return pattern.length >= 3 ? [[pattern]] : null;
+      const alts = splitAlternatives(pattern).flatMap(expandGroups);
+      const out2 = [];
+      for (const alt of alts) {
+        const pieces = literalRuns(alt).filter((p) => p.length >= 3);
+        if (!pieces.length) return null;
+        out2.push(pieces);
+      }
+      return out2;
+    }
+    function splitAlternatives(p) {
+      const out2 = [];
+      let depth = 0, cls = false, cur = "";
+      for (let i = 0; i < p.length; i++) {
+        const c = p[i];
+        if (c === "\\") {
+          cur += c + (p[i + 1] || "");
+          i++;
+          continue;
+        }
+        if (cls) {
+          if (c === "]") cls = false;
+          cur += c;
+          continue;
+        }
+        if (c === "[") cls = true;
+        else if (c === "(") depth++;
+        else if (c === ")") depth--;
+        else if (c === "|" && depth === 0) {
+          out2.push(cur);
+          cur = "";
+          continue;
+        }
+        cur += c;
+      }
+      out2.push(cur);
+      return out2;
+    }
+    function expandGroups(p) {
+      const m = p.match(/\(((?:\?:)?)((?:[\w-]+\|)+[\w-]+)\)(?![?*{])/);
+      if (!m) return [p];
+      const out2 = m[2].split("|").map((a) => p.slice(0, m.index) + a + p.slice(m.index + m[0].length));
+      return out2.length > 16 ? [p] : out2.flatMap(expandGroups).slice(0, 16);
+    }
+    function literalRuns(p) {
+      const runs = [];
+      let cur = "";
+      const end = () => {
+        if (cur) runs.push(cur);
+        cur = "";
+      };
+      for (let i = 0; i < p.length; i++) {
+        const c = p[i];
+        const next = p[i + 1];
+        const optional = next === "*" || next === "?" || next === "{" && /^\{0/.test(p.slice(i + 1));
+        if (c === "\\") {
+          const e = p[i + 1];
+          i++;
+          if (/[wWdDsSbBnrtfvux0-9pPk]/.test(e)) {
+            end();
+            continue;
+          }
+          if (p[i + 1] === "*" || p[i + 1] === "?") {
+            end();
+            continue;
+          }
+          cur += e;
+          continue;
+        }
+        if (c === "[") {
+          end();
+          while (i < p.length && p[i] !== "]") {
+            if (p[i] === "\\") i++;
+            i++;
+          }
+          continue;
+        }
+        if (c === "(") {
+          end();
+          let d = 0;
+          for (; i < p.length; i++) {
+            if (p[i] === "\\") {
+              i++;
+              continue;
+            }
+            if (p[i] === "(") d++;
+            if (p[i] === ")" && --d === 0) break;
+          }
+          continue;
+        }
+        if (".^$|)".includes(c)) {
+          end();
+          continue;
+        }
+        if ("*+?".includes(c)) {
+          end();
+          continue;
+        }
+        if (c === "{") {
+          end();
+          while (i < p.length && p[i] !== "}") i++;
+          continue;
+        }
+        if (optional) {
+          end();
+          continue;
+        }
+        cur += c;
+      }
+      end();
+      return runs;
+    }
+    function candidates(idx, plan, ignoreCase = true) {
+      const all = idx.list;
+      if (!plan) return all.map((_, i) => i).filter((i) => !all[i].binary);
+      const t = idx.trigrams_();
+      const set = /* @__PURE__ */ new Set();
+      for (const pieces of plan) {
+        let cur = null;
+        for (const piece of pieces) {
+          const b = Buffer.from(piece, "utf8");
+          for (let i = 0; i + 2 < b.length; i++) {
+            if (ignoreCase && (b[i] > 127 || b[i + 1] > 127 || b[i + 2] > 127)) continue;
+            const ids = posting(t, lower(b[i]) << 16 | lower(b[i + 1]) << 8 | lower(b[i + 2]));
+            cur = cur ? intersect(cur, ids) : ids;
+            if (!cur.length) break;
+          }
+          if (cur && !cur.length) break;
+        }
+        if (cur === null) return all.map((_, i) => i).filter((i) => !all[i].binary);
+        for (const id of cur) set.add(id);
+      }
+      return [...set].sort((a, b) => a - b);
+    }
+    function intersect(a, b) {
+      const out2 = [];
+      let i = 0, j = 0;
+      while (i < a.length && j < b.length) {
+        if (a[i] === b[j]) {
+          out2.push(a[i]);
+          i++;
+          j++;
+        } else if (a[i] < b[j]) i++;
+        else j++;
+      }
+      return out2;
+    }
+    function globRe(glob) {
+      const patterns = String(glob).split(",").map((x) => x.trim()).filter(Boolean).map((pattern) => {
+        let out2 = "";
+        for (let i = 0; i < pattern.length; i++) {
+          const c = pattern[i];
+          if (c === "*" && pattern[i + 1] === "*") {
+            i++;
+            if (pattern[i + 1] === "/") {
+              out2 += "(?:.*/)?";
+              i++;
+            } else out2 += ".*";
+          } else if (c === "*") out2 += "[^/]*";
+          else if (c === "?") out2 += "[^/]";
+          else out2 += c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        }
+        return out2;
+      });
+      return new RegExp("(?:^|/)(?:" + (patterns.join("|") || "(?!)") + ")$");
+    }
+    function grep(keys, pattern, { regex = false, ignoreCase = true, glob, context: context2 = 0, limit = 200, perFile = 20, tests = true } = {}) {
+      if (!pattern) throw new Error("pattern is empty");
+      const flags = ignoreCase ? "i" : "";
+      const re2 = regex ? new RegExp(pattern, flags) : new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), flags);
+      const reFile = new RegExp(re2.source, flags + "m");
+      const plan = required(pattern, regex);
+      const pathRe = glob ? globRe(glob) : null;
+      const hits = [];
+      let scanned = 0, candidateCount = 0, filesWithHits = 0, truncated = false;
+      const started = Date.now();
+      outer:
+        for (const key of keys) {
+          const idx = load(key);
+          if (!idx) continue;
+          const ids = candidates(idx, plan, ignoreCase);
+          candidateCount += ids.length;
+          for (const id of ids) {
+            const f = idx.list[id];
+            if (f.binary || pathRe && !pathRe.test(f.path) || !tests && /(^|\/)src\/(test|it)\//.test(f.path)) continue;
+            let text;
+            try {
+              text = fs3.readFileSync(path3.join(idx.root, f.path), "utf8");
+            } catch {
+              continue;
+            }
+            scanned++;
+            if (!reFile.test(text)) continue;
+            const lines = text.split("\n");
+            let n = 0;
+            for (let i = 0; i < lines.length; i++) {
+              if (!re2.test(lines[i])) continue;
+              const h = { repo: key, path: f.path, line: i + 1, text: lines[i].trim().slice(0, 300) };
+              if (context2) h.context = lines.slice(Math.max(0, i - context2), i + context2 + 1).join("\n");
+              hits.push(h);
+              n++;
+              if (hits.length >= limit) {
+                truncated = true;
+                filesWithHits++;
+                break outer;
+              }
+              if (n >= perFile) {
+                truncated = true;
+                break;
+              }
+            }
+            if (n) filesWithHits++;
+            if (!n && regex && /\\n|\[\\s/.test(pattern)) {
+              hits.push({ repo: key, path: f.path, line: 0, text: "(match spans lines)" });
+              filesWithHits++;
+            }
+          }
+        }
+      return { hits, files: filesWithHits, candidates: candidateCount, scanned, truncated, ms: Date.now() - started, plan: plan ? plan.map((p) => p.join(" & ")).join(" | ") : "all files" };
+    }
+    function read(key, rel, { from = 1, to, expected_source_digest } = {}) {
+      const idx = load(key);
+      if (!idx) throw new Error(`no index ${key}`);
+      const changed = () => Object.assign(new Error("Indexed source changed since this evidence was retained; select the matching revision or rebuild the investigation."), { code: "DT_SOURCE_CHANGED", statusCode: 409 });
+      if (expected_source_digest && expected_source_digest !== idx.sourceDigest) throw changed();
+      const full = key.startsWith("work/") ? require_workspace().resolvePath(require_workspace().checkId(key.slice(5).split("@")[0]), rel).full : path3.resolve(idx.root, rel);
+      if (!full.startsWith(path3.resolve(idx.root) + path3.sep)) throw new Error("path outside the repo");
+      let current = idx.root;
+      for (const part of ["", ...path3.relative(idx.root, full).split(path3.sep)]) {
+        current = path3.join(current, part);
+        if (fs3.lstatSync(current).isSymbolicLink()) throw new Error("Code paths cannot contain symlinks");
+      }
+      if (expected_source_digest && !idx.immutable && !idx.revisionKey) {
+        const recorded = idx.list.find((f) => f.path === rel);
+        if (!recorded || recorded.stamp !== fileStamp(full)) throw changed();
+      }
+      const lines = fs3.readFileSync(full, "utf8").split("\n");
+      const end = Math.min(lines.length, to || from + 299);
+      return { repo: key, path: rel, from, to: end, lines: lines.length, text: lines.slice(from - 1, end).map((l, i) => `${String(from + i).padStart(5)}  ${l}`).join("\n") };
+    }
+    module2.exports = { build, sourceDigest, load, list, select, revisions, withLibraries, metadata, inventory, selectMetadata, withLibrariesMetadata, release, remove, grep, read, walk, required, keyDir, DIR, SKIP_DIRS, TEXT, MAX_FILE, globRe };
+  }
+});
+
+// lib/passport/edges.js
+var require_edges = __commonJS({
+  "lib/passport/edges.js"(exports2, module2) {
+    var fs3 = require("fs");
+    var path3 = require("path");
+    var crypto = require("crypto");
+    var snapshots = /* @__PURE__ */ new Map();
+    var { create } = require_state_machine2();
+    var lifecycle = require_lifecycles().edgeSnapshot;
+    function validate(data) {
+      if (!data || typeof data !== "object" || Array.isArray(data) || typeof data.service !== "string" || !data.service || !data.effective || typeof data.effective !== "object" || Array.isArray(data.effective)) throw new Error("Invalid persisted passport: service and effective object required");
+      if (data.env != null && typeof data.env !== "string" || data.repo?.sha != null && typeof data.repo.sha !== "string") throw new Error("Invalid persisted passport environment/revision");
+      const arrays = (object, names) => {
+        for (const name of names) if (object?.[name] !== void 0 && (!Array.isArray(object[name]) || object[name].some((x) => !x || typeof x !== "object" || Array.isArray(x)))) throw new Error(`Invalid persisted passport edge array: ${name}`);
+      };
+      arrays(data.effective, ["consumes", "produces", "calls", "endpoints", "tables", "es", "feign"]);
+      arrays(data.effective.kafka, ["consumes", "produces"]);
+      return require_passport().sourceOnly(data);
+    }
+    function snapshot({ env, manual = true } = {}) {
+      const dir = require_passport().DIR, rows = [], gaps = [], signatures = [];
+      let dirs = [];
+      try {
+        dirs = fs3.readdirSync(dir, { withFileTypes: true }).filter((x) => x.isDirectory()).sort((a, b) => a.name.localeCompare(b.name));
+      } catch (e) {
+        if (e.code !== "ENOENT") gaps.push({ kind: "passport-read-error", message: e.message });
+      }
+      const alive = /* @__PURE__ */ new Set();
+      for (const d of dirs) {
+        const f = path3.join(dir, d.name, "passport.json");
+        alive.add(f);
+        let stamp;
+        try {
+          const s = fs3.statSync(f);
+          stamp = `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`;
+        } catch (e) {
+          if (e.code !== "ENOENT") gaps.push({ kind: "passport-read-error", service: d.name, message: e.message });
+          else snapshots.delete(f);
+          continue;
+        }
+        let m = snapshots.get(f);
+        if (!m || m.stamp !== stamp) {
+          const phase = m?.lifecycle || create(lifecycle);
+          try {
+            const raw = fs3.readFileSync(f);
+            const data = validate(JSON.parse(raw));
+            phase.to("valid");
+            m = { stamp, digest: crypto.createHash("sha256").update(raw).digest("hex"), data, lifecycle: phase };
+            snapshots.set(f, m);
+          } catch (e) {
+            phase.to(m?.data ? "stale" : "invalid");
+            m = { stamp, digest: `invalid:${stamp}`, data: m?.data, error: e.message, lifecycle: phase };
+            snapshots.set(f, m);
+          }
+        }
+        signatures.push([d.name, m.digest, m.error || ""]);
+        if (m.error) gaps.push({ kind: "passport-stale-last-good", service: d.name, message: m.error, retained: !!m.data });
+        if (m.data) {
+          const passport = manual ? require_overrides().apply(m.data, env ? { env } : {}) : m.data;
+          if (manual) signatures.push([d.name, "adjustment", passport.portAdjustments?.revision || ""]);
+          rows.push({ passport, stale: !!m.error, digest: m.digest });
+        }
+      }
+      for (const f of snapshots.keys()) if (!alive.has(f)) {
+        snapshots.get(f).lifecycle.to("removed");
+        snapshots.delete(f);
+      }
+      return { protocol: "dt.passport-edges/v1", signature: JSON.stringify(signatures), rows, gaps };
+    }
+    function normalize(p, { env, stale = false, digest } = {}) {
+      const effective = p.effective || {}, gaps = [];
+      if (env && p.env && p.env !== env) return { included: false, edges: [], gaps: [] };
+      const evidence = { env: p.env || null, revision: p.repo?.sha || null, passportDigest: digest || null, stale };
+      if (env && !p.env) gaps.push({ kind: "passport-environment-unknown", service: p.service });
+      if (!p.repo?.sha) gaps.push({ kind: "passport-revision-unknown", service: p.service });
+      const edges = [], loc = (x) => x.file ? `${x.file}:${x.line || 1}` : "passport";
+      const add = (from, to, kind, x) => edges.push({ from, to, kind, where: loc(x), repo: `svc:${p.service}`, ...evidence, ...x.manual ? { origin: "manual", proof: "declared", provenance: x.provenance } : { origin: "detected", proof: "static" } });
+      const svc = `svc:${p.service}`;
+      for (const x of effective.consumes || effective.kafka?.consumes || []) if (x.topic && !/^[?(]/.test(x.topic)) add(svc, `topic:${x.topic}`, "consumes", x);
+      for (const x of effective.produces || effective.kafka?.produces || []) if (x.topic && !/^[?(]/.test(x.topic)) add(`topic:${x.topic}`, svc, "produced-by", x);
+      const normPath = (p2) => String(p2 || "").replace(/\{[^}]*\}/g, "{}").replace(/\/+$/, "") || "/";
+      for (const x of effective.calls || effective.feign || []) if (x.method && x.path) add(svc, `endpoint:${x.method.toUpperCase()} ${normPath(x.path)}`, "calls-http", x);
+      for (const x of effective.endpoints || []) if (x.method && x.path) add(`endpoint:${x.method.toUpperCase()} ${normPath(x.path)}`, svc, "handler", x);
+      for (const x of effective.es || []) if (x.index && !/^[?(]/.test(x.index)) add(svc, `es:${x.index}`, "es", x);
+      const ports = effective.ports || require_ports().detected(p), portEdges = [];
+      for (const port of ports) {
+        const missing = require_ports().gaps(port);
+        if (missing) gaps.push(missing);
+        const h = port.handler, b = port.boundary;
+        if (!h.repo || !h.revision || !h.signature || !h.file || !h.line || !port.env) continue;
+        const method = require_semantic_identity().code(h.repo, h.revision, `${h.signature}@${h.file}:${h.line}`);
+        let boundary, incoming = ["http-ingress", "kafka-consume", "db-read", "scheduled"].includes(port.type);
+        const enc = encodeURIComponent;
+        if (port.type.startsWith("http") && b.host && b.method && b.path) boundary = `http:${enc(port.env)}:${enc(b.host)}:${enc(b.method)}:${enc((b.base_path || "") + b.path)}`;
+        else if (port.type.startsWith("kafka") && b.cluster && b.topic) boundary = `topic:${enc(port.env)}:${enc(b.cluster)}:${enc(b.topic)}`;
+        else if (port.type.startsWith("db-") && b.db && b.schema && b.table) boundary = require_semantic_identity().pg("table", port.env, b.db, require_semantic_identity().qualified(b.schema, b.table));
+        else if (port.type === "scheduled" && b.schedule && b.registration) boundary = `schedule:${enc(port.env)}:${enc(port.service)}:${enc(b.registration)}`;
+        else if (port.type === "internal-library" && b.target_repo && b.target_revision && b.target_signature) boundary = require_semantic_identity().code(b.target_repo, b.target_revision, b.target_signature);
+        if (boundary) portEdges.push({ from: incoming ? boundary : method, to: incoming ? method : boundary, kind: port.type, portId: port.id, origin: port.evidence.origin, proof: port.status === "declared" ? "declared" : "static", evidence: port.evidence, mappings: port.mappings, parameters: port.parameters, identity: { service: port.service, env: port.env, repo: port.repo, revision: port.revision } });
+      }
+      return { included: true, edges, ports, portEdges, gaps, evidence };
+    }
+    module2.exports = { snapshot, normalize };
+  }
+});
+
+// lib/column-lineage.js
+var require_column_lineage = __commonJS({
+  "lib/column-lineage.js"(exports2, module2) {
+    var ID = require_semantic_identity();
+    var norm = ID.norm;
+    var RESERVED = new Set("select from join inner left right full outer cross on where group order having limit offset returning set values into update insert delete using as and or not null true false case when then else end begin return perform distinct all union intersect except exists for each row language create function procedure replace view materialized table with recursive over partition by asc desc conflict do only lateral".split(" "));
+    var tableIndexes = /* @__PURE__ */ new WeakMap();
+    function tokens(sql) {
+      const out2 = [], re2 = /--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|[A-Za-z_][\w$]*|:=|::|<=|>=|<>|!=|\S/g;
+      let line = 1, last = 0;
+      for (const m of String(sql || "").matchAll(re2)) {
+        line += sql.slice(last, m.index).split("\n").length - 1;
+        last = m.index;
+        const text = m[0];
+        if (/^(--|\/\*)/.test(text)) continue;
+        if (out2.length >= 2e4) {
+          out2.truncated = true;
+          break;
+        }
+        out2.push({ text, word: /^"/.test(text) ? text.slice(1, -1).replace(/""/g, '"').toLowerCase() : text.toLowerCase(), literal: /^'/.test(text), quoted: /^"/.test(text), line, at: m.index });
+      }
+      return out2;
+    }
+    function analyze(sql, catalog2, { schema, triggerTables = [] } = {}) {
+      sql = String(sql || "");
+      const clipped = sql.length > 256 * 1024;
+      if (clipped) sql = sql.slice(0, 256 * 1024);
+      const all = tokens(sql), hits = [], gaps = [], hitKeys = /* @__PURE__ */ new Set(), columnNames = /* @__PURE__ */ new Map();
+      if (clipped || all.truncated) gaps.push({ kind: "sql-analysis-limit", line: 1, detail: "Column analysis is limited to 256 Ki characters and 20000 tokens; remaining SQL was not analyzed." });
+      let tables = catalog2._revision ? tableIndexes.get(catalog2) : null;
+      if (!tables) {
+        tables = new Map((catalog2.tables || []).map((t) => [ID.qualified(t.schema, t.name), t]));
+        tableIndexes.set(catalog2, tables);
+      }
+      const resolve2 = (name) => {
+        name = norm(name);
+        if (tables.has(name)) return [name];
+        if (name.includes(".")) return [];
+        const preferred = [schema, "public"].filter(Boolean).map((s) => `${s.toLowerCase()}.${name}`).find((k) => tables.has(k));
+        return preferred ? [preferred] : [...tables.keys()].filter((k) => k.endsWith(`.${name}`));
+      };
+      let parts = [], cur = [];
+      for (const t of all) {
+        if (t.word === ";") {
+          if (cur.length) parts.push(cur);
+          cur = [];
+        } else cur.push(t);
+      }
+      if (cur.length) parts.push(cur);
+      const addGap = (kind, line, detail) => {
+        if (!gaps.some((g) => g.kind === kind && g.line === line && g.detail === detail)) gaps.push({ kind, line, detail });
+      };
+      for (const ts of parts) {
+        if (ts.some((t) => t.quoted && /[A-Z]|[^A-Za-z0-9_$]/.test(t.text.slice(1, -1)))) {
+          addGap("quoted-identifier-lineage-unsupported", ts.find((t) => t.quoted).line, "Case-sensitive or special quoted identifiers retain canonical identity; column parsing requires a SQL parser adapter.");
+          continue;
+        }
+        const refs = [], declarations = /* @__PURE__ */ new Set();
+        let update = null, insert = null;
+        for (let i = 0; i < ts.length; i++) {
+          const w = ts[i].word;
+          if (w === "execute") addGap("dynamic-sql", ts[i].line, "Runtime SQL requires observed queries or a reviewed resolver; string construction is not complete static lineage.");
+          if (w === "merge") addGap("unsupported-sql-merge", ts[i].line, "MERGE column effects require a parser/runtime adapter.");
+          if (!["from", "join", "update", "into", "using"].includes(w)) continue;
+          let j = i + 1;
+          if (ts[j]?.word === "only") j++;
+          if (!ts[j] || ts[j].literal || !/^\w+$/.test(ts[j].word)) continue;
+          let name = ts[j].word;
+          declarations.add(j);
+          if (ts[j + 1]?.word === "." && ts[j + 2]) {
+            name += "." + ts[j + 2].word;
+            declarations.add(j + 2);
+            j += 2;
+          }
+          if (ts[j + 1]?.word === "(" && w !== "into") continue;
+          const found = resolve2(name);
+          if (!found.length) {
+            addGap("unresolved-relation", ts[i].line, name);
+            continue;
+          }
+          if (found.length > 1) addGap("ambiguous-relation", ts[i].line, name);
+          let a = j + 1;
+          if (ts[a]?.word === "as") a++;
+          const alias = ts[a] && !RESERVED.has(ts[a].word) && /^[\w$]+$/.test(ts[a].word) && !ts[a].literal ? ts[a].word : name.split(".").pop();
+          if (alias !== name.split(".").pop()) declarations.add(a);
+          for (const table2 of found) refs.push({ table: table2, alias, word: w, index: i, name });
+          if (w === "update") update = found;
+          if (w === "into") insert = { tables: found, at: j + 1 };
+        }
+        for (const table2 of triggerTables) for (const alias of ["old", "new"]) refs.push({ table: norm(table2), alias, word: "trigger", index: -1 });
+        const hasCol = (table2, col) => {
+          if (!columnNames.has(table2)) columnNames.set(table2, new Set((tables.get(table2)?.columns || []).map((c) => norm(c.name))));
+          return columnNames.get(table2).has(col);
+        };
+        const emit = (table2, column, access, t, extra = {}) => {
+          const k = `${table2}|${column}|${access}|${t.line}|${t.at}`;
+          if (!hitKeys.has(k)) {
+            hitKeys.add(k);
+            hits.push({ key: k, table: table2, column, access, line: t.line, offset: t.at, ...extra });
+          }
+        };
+        const insertCols = /* @__PURE__ */ new Set(), setTargets = /* @__PURE__ */ new Set();
+        const setStart = ts.findIndex((t) => t.word === "set");
+        if (setStart >= 0) {
+          let start = setStart + 1, paren = 0, cases = 0, assigned = false;
+          for (let j = start; j < ts.length; j++) {
+            const w = ts[j].word;
+            if (paren === 0 && cases === 0 && ["where", "returning", "from"].includes(w)) break;
+            if (w === "(") paren++;
+            if (w === ")") paren--;
+            if (w === "case") cases++;
+            if (w === "end" && cases) cases--;
+            if (w === "=" && paren === 0 && cases === 0 && !assigned) {
+              assigned = true;
+              const left = ts.slice(start, j);
+              if (left.length === 1 || left.length === 3 && left[1].word === ".") setTargets.add(j - 1);
+              else addGap("complex-set-target", ts[j].line, "Tuple/generated SET target requires a parser adapter.");
+            }
+            if (w === "," && paren === 0 && cases === 0) {
+              start = j + 1;
+              assigned = false;
+            }
+          }
+        }
+        if (insert && ts[insert.at]?.word !== "(") {
+          for (const table2 of insert.tables) for (const col of tables.get(table2)?.columns || []) emit(table2, norm(col.name), "write", ts[insert.at] || ts[0], { syntax: "implicit-insert-target" });
+          addGap("implicit-insert-columns", ts[0].line, "All relation columns are candidates; generated/default column effects require runtime verification.");
+        }
+        if (ts.some((t) => t.word === "delete")) for (const r of refs.filter((r2) => r2.word === "from").slice(0, 1)) for (const col of tables.get(r.table)?.columns || []) emit(r.table, norm(col.name), "write", ts[0], { syntax: "delete-row" });
+        if (insert && ts[insert.at]?.word === "(") {
+          let i = insert.at + 1;
+          for (; i < ts.length && ts[i].word !== ")"; i++) if (/^[\w$]+$/.test(ts[i].word)) {
+            insertCols.add(i);
+            for (const table2 of insert.tables) if (hasCol(table2, ts[i].word)) emit(table2, ts[i].word, "write", ts[i], { syntax: "insert-target" });
+          }
+        }
+        for (let i = 0; i < ts.length; i++) {
+          const t = ts[i], w = t.word;
+          if (w === "*" && ts[i - 1]?.word !== "(" && (ts[i - 1]?.word === "." && ts[i - 2] && ["select", "returning", ","].includes(ts[i - 3]?.word) || ["select", "returning", ",", "distinct", "all"].includes(ts[i - 1]?.word)) && ["from", "into", ",", ";"].includes(ts[i + 1]?.word || ";")) {
+            const qual2 = ts[i - 1]?.word === "." ? ts[i - 2]?.word : null;
+            const before2 = ts.slice(0, i).map((x) => x.word);
+            if (!before2.includes("select") && !before2.includes("returning")) continue;
+            const rr2 = qual2 ? refs.filter((r) => r.alias === qual2 || r.table === qual2) : refs.filter((r) => r.word !== "trigger");
+            for (const r of rr2) for (const col of tables.get(r.table)?.columns || []) emit(r.table, norm(col.name), "read", t, { syntax: "star-expansion" });
+            continue;
+          }
+          if (t.literal || ts[i - 1]?.word === ":" || declarations.has(i) || insertCols.has(i) || RESERVED.has(w) || !t.quoted && !/^[A-Za-z_][\w$]*$/.test(t.text)) continue;
+          if (ts[i + 1]?.word === "." || ts[i + 1]?.word === "(" || ts[i - 1]?.word === "as" || ts[i - 1]?.word === "::") continue;
+          const qual = ts[i - 1]?.word === "." ? ts[i - 2]?.word : null;
+          let rr = refs.filter((r) => hasCol(r.table, w) && (qual ? r.alias === qual || r.table === qual : r.word !== "trigger"));
+          rr = [...new Map(rr.map((r) => [r.table + "|" + (qual || ""), r])).values()];
+          if (!rr.length) continue;
+          const assignment = ["=", ":="].includes(ts[i + 1]?.word), setAt = ts.findIndex((x) => x.word === "set");
+          const before = ts.slice(0, i).map((x) => x.word), lastClause = [...before].reverse().find((x) => ["where", "on", "having", "select", "returning", "set", "values", "join", "from"].includes(x));
+          let access = lastClause === "where" || lastClause === "on" || lastClause === "having" ? "predicate" : "read";
+          if (qual === "new" && assignment) access = "write";
+          else if (assignment && setTargets.has(i)) {
+            rr = rr.filter((r) => update?.includes(r.table));
+            access = "write";
+          }
+          if (!qual && rr.length > 1) {
+            addGap("ambiguous-column", t.line, w);
+            access = "unknown";
+          }
+          for (const r of rr) emit(r.table, w, access, t, { syntax: qual === "old" || qual === "new" ? `trigger-${qual}` : access === "write" ? "set-target" : lastClause || "expression", ambiguous: !qual && rr.length > 1 || void 0 });
+        }
+        if (ts.some((t) => t.word === "with")) addGap("cte-or-nested-scope", ts.find((t) => t.word === "with").line, "Nested alias scopes require a SQL parser adapter; results are candidates.");
+        if (ts.filter((t) => t.word === "select").length > 1) addGap("nested-query-scope", ts.find((t) => t.word === "select").line, "Nested query scopes may shadow aliases.");
+      }
+      return { protocol: "dt.column-lineage/v1", hits: hits.map(({ key, ...h }) => h), gaps, coverage: { parser: "bounded-sql-lexer/v1", exhaustive: false, supported: ["select", "star", "update-set", "insert-columns", "where", "join-on", "returning", "trigger-old-new"], unsupported: ["dynamic-sql", "nested-alias-scopes", "merge", "runtime-generated-queries"] } };
+    }
+    function catalog(catalog2, env, emit = {}) {
+      const edges = [], gaps = [];
+      const edge = (e) => emit.edge ? emit.edge(e) : edges.push(e);
+      const gap = (g) => emit.gap ? emit.gap(g) : gaps.push(g);
+      for (const f of catalog2.functions || []) {
+        const user = ID.qualified(f.schema, f.name);
+        if (!/^(sql|plpgsql)$/.test(f.lang || "")) {
+          gap({ kind: "unsupported-function-language", db: catalog2.db, user, language: f.lang });
+          continue;
+        }
+        const r = analyze(f.body, catalog2, { schema: f.schema, triggerTables: (catalog2.triggers || []).filter((t) => norm(t.function) === user).map((t) => t.table) });
+        for (const h of r.hits) edge({ env, db: catalog2.db, revision: catalog2.syncedAt || null, target: `${h.table}.${h.column}`, targetKind: "column", user, userKind: f.kind || "function", role: h.access, access: h.access, where: `${user}:${h.line}`, line: h.line, source: "db", detail: h.syntax, syntax: h.syntax, ...h.ambiguous ? { ambiguous: true } : {} });
+        for (const g of r.gaps) gap({ ...g, db: catalog2.db, user, source: "db" });
+      }
+      for (const v of catalog2.tables || []) if (v.definition) {
+        const user = ID.qualified(v.schema, v.name), r = analyze(v.definition, catalog2, { schema: v.schema });
+        for (const h of r.hits) edge({ env, db: catalog2.db, revision: catalog2.syncedAt || null, target: `${h.table}.${h.column}`, targetKind: "column", user, userKind: v.kind, role: h.access, access: h.access, where: `${user}:${h.line}`, line: h.line, source: "db", detail: h.syntax });
+        for (const g of r.gaps) gap({ ...g, db: catalog2.db, user, source: "db" });
+      }
+      return { edges, gaps };
+    }
+    module2.exports = { tokens, analyze, catalog };
+  }
+});
+
+// lib/pgindex.js
+var require_pgindex = __commonJS({
+  "lib/pgindex.js"(exports2, module2) {
+    var path3 = require("path");
+    var { CACHE: CACHE2, readJson, writeJson, fileStamp } = require_util2();
+    var { sqlRefs, sqlCalls } = require_extract();
+    var file = (env) => path3.join(CACHE2, env, "pg", "_usage.json");
+    var ID = require_semantic_identity();
+    var norm = ID.norm;
+    var base = (s) => s.split(".").pop();
+    function namesOf(cat) {
+      const rel = /* @__PURE__ */ new Map(), fn = /* @__PURE__ */ new Map();
+      for (const t of cat.tables) {
+        const k = ID.qualified(t.schema, t.name);
+        rel.set(k, t.kind);
+      }
+      for (const f of cat.functions || []) {
+        const k = ID.qualified(f.schema, f.name);
+        fn.set(k, f.kind);
+      }
+      const byName = (rows) => {
+        const out2 = /* @__PURE__ */ new Map();
+        for (const row of rows) {
+          const key = ID.identifier(row.name), value = ID.qualified(row.schema, row.name), prior = out2.get(key);
+          if (!prior) out2.set(key, value);
+          else if (typeof prior === "string") {
+            if (prior !== value) out2.set(key, [prior, value]);
+          } else if (!prior.includes(value)) prior.push(value);
+        }
+        return out2;
+      };
+      let relBy, fnBy;
+      return { rel, fn, relBy: () => relBy ||= byName(cat.tables), fnBy: () => fnBy ||= byName(cat.functions || []) };
+    }
+    function resolve2(map, by, name, schemas = []) {
+      name = norm(name);
+      if (name.includes(".")) return map.has(name) ? { keys: [name] } : { keys: [] };
+      for (const s of [...schemas, "public"]) if (map.has(`${s}.${name}`)) return { keys: [`${s}.${name}`] };
+      const found = by().get(name), all = typeof found === "string" ? [found] : found || [];
+      return { keys: all, ambiguous: all.length > 1 };
+    }
+    var stripSqlComments = (s) => String(s || "").replace(/\/\*[\s\S]*?\*\//g, " ").replace(/--[^\n]*/g, " ");
+    var loc = (x) => x.file === "config" ? `config ${x.key || ""}` : x.file ? `${x.file}:${x.line}` : "";
+    function dbSide(cat, names, edges) {
+      const db = cat.db;
+      const push = (e) => edges.push({ db, source: "db", where: "", detail: "", ...e });
+      for (const t of cat.tables) {
+        const user = ID.qualified(t.schema, t.name);
+        for (const c of t.constraints || []) {
+          if (c.type === "f" && c.ref) push({ target: norm(c.ref), targetKind: names.rel.get(norm(c.ref)) || "table", user, userKind: t.kind, role: "references", detail: c.def, where: c.name });
+        }
+      }
+      for (const d of cat.viewDeps || []) {
+        const ref = norm(d.ref);
+        const fn = d.ref_kind === "function";
+        push({ target: ref, targetKind: fn ? names.fn.get(ref) || "function" : names.rel.get(ref) || "table", user: norm(d.view), userKind: names.rel.get(norm(d.view)) || "view", role: fn ? "calls" : "selects" });
+      }
+      for (const tr of cat.triggers || []) {
+        const table2 = norm(tr.table), fn = norm(tr.function);
+        const when = (tr.def.match(/\b(BEFORE|AFTER|INSTEAD OF)\b.*?\bON\b/i) || [""])[0].replace(/\s+ON$/i, "");
+        push({ target: fn, targetKind: "function", user: table2, userKind: "trigger", role: "executes", detail: `${tr.name} ${when}${tr.enabled ? "" : " (disabled)"}`, where: tr.name });
+        push({ target: table2, targetKind: names.rel.get(table2) || "table", user: fn, userKind: "function", role: "trigger", detail: `${tr.name} ${when}`, where: tr.name });
+      }
+      for (const f of cat.functions || []) {
+        if (!/^(sql|plpgsql)$/.test(f.lang)) continue;
+        const user = ID.qualified(f.schema, f.name);
+        const body = stripSqlComments(f.body);
+        const schemas = [ID.identifier(f.schema)];
+        const seen = /* @__PURE__ */ new Set();
+        const once = (e) => {
+          const k = `${e.target}|${e.role}`;
+          if (!seen.has(k)) {
+            seen.add(k);
+            push(e);
+          }
+        };
+        for (const r of sqlRefs(body)) {
+          if (r.access === "function") continue;
+          const { keys, ambiguous } = resolve2(names.rel, names.relBy, r.table, schemas);
+          for (const k of keys) once({ target: k, targetKind: names.rel.get(k), user, userKind: f.kind, role: r.access, ambiguous });
+        }
+        for (const c of sqlCalls(body)) {
+          const { keys, ambiguous } = resolve2(names.fn, names.fnBy, c, schemas);
+          for (const k of keys) if (k !== user) once({ target: k, targetKind: names.fn.get(k), user, userKind: f.kind, role: "calls", ambiguous });
+        }
+      }
+    }
+    function codeSide(cats, passports, edges) {
+      for (const p of passports) {
+        const e = p.effective || {};
+        const wanted = new Set((p.db?.datasources || []).map((d) => String(d.db || "").toLowerCase()).filter(Boolean));
+        const mine = cats.filter((c) => wanted.has(String(c.cat.database || "").toLowerCase()) || wanted.has(c.cat.db.toLowerCase()));
+        const targets = mine.length ? mine : cats;
+        const seen = /* @__PURE__ */ new Set();
+        const add = (x) => {
+          const k = `${x.db}|${x.target}|${x.role}|${x.where}`;
+          if (!seen.has(k)) {
+            seen.add(k);
+            edges.push(x);
+          }
+        };
+        for (const t of e.tables || []) {
+          if (!t.table) continue;
+          const role = t.access === "function" ? "calls" : t.access;
+          let found = false;
+          for (const { cat, names } of targets) {
+            const r = role === "calls" ? resolve2(names.fn, names.fnBy, t.table) : resolve2(names.rel, names.relBy, t.table);
+            for (const k of r.keys) {
+              found = true;
+              add({ target: k, targetKind: (role === "calls" ? names.fn : names.rel).get(k), db: cat.db, user: p.service, userKind: "service", role, detail: t.via + (t.sql ? `: ${t.sql}` : ""), where: loc(t), source: t.source || "code", ambiguous: r.ambiguous });
+            }
+          }
+          if (!found && role !== "calls") add({ target: norm(t.table), targetKind: "table", db: null, known: false, user: p.service, userKind: "service", role, detail: t.via + (t.sql ? `: ${t.sql}` : ""), where: loc(t), source: t.source || "code" });
+        }
+        for (const c of e.dbCalls || []) {
+          let found = false;
+          for (const { cat, names } of targets) {
+            const r = resolve2(names.fn, names.fnBy, c.name);
+            for (const k of r.keys) {
+              found = true;
+              add({ target: k, targetKind: names.fn.get(k), db: cat.db, user: p.service, userKind: "service", role: "calls", detail: c.via + (c.sql ? `: ${c.sql}` : ""), where: loc(c), source: c.source || "code", ambiguous: r.ambiguous });
+            }
+          }
+          if (!found && c.explicit) add({ target: norm(c.name), targetKind: "function", db: null, known: false, user: p.service, userKind: "service", role: "calls", detail: c.via, where: loc(c), source: c.source || "code" });
+        }
+      }
+    }
+    function build(env) {
+      const pg = require_pg();
+      const cats = pg.loadAll(env).map((cat) => ({ cat, names: namesOf(cat) }));
+      const store = require_pgstore().writer(file(env));
+      for (const name of ["edges", "columns", "gaps"]) store.ensure(name);
+      const edges = { length: 0, push(e) {
+        store.add("edges", e);
+        this.length++;
+      } };
+      try {
+        for (const { cat, names } of cats) dbSide(cat, names, edges);
+        const snapshot = require_edges().snapshot({ manual: false });
+        codeSide(cats, snapshot.rows.map((x) => x.passport).filter((p) => !p.env || p.env === env), edges);
+        for (const { cat } of cats) require_column_lineage().catalog(cat, env, { edge: (e) => store.add("columns", e), gap: (g) => store.add("gaps", g) });
+        const data = { identityVersion: "dt.identity/v1", builtAt: (/* @__PURE__ */ new Date()).toISOString(), env, passportSignature: snapshot.signature, dbs: cats.map((c) => c.cat.db) };
+        store.commit(data);
+        memo.delete(env);
+        return { edges: edges.length, dbs: data.dbs.length };
+      } catch (e) {
+        store.abort();
+        throw e;
+      }
+    }
+    function current(env, { rebuild = false } = {}) {
+      const d = load(env);
+      const synced = require_pg().loadAll(env).map((c) => c.syncedAt).sort().pop();
+      const stale = synced && (!d.builtAt || d.builtAt < synced) || d.passportSignature !== void 0 && d.passportSignature !== require_edges().snapshot({ manual: false }).signature;
+      if (stale && (rebuild || !d.builtAt)) {
+        build(env);
+        return load(env);
+      }
+      if (stale) Object.defineProperty(d, "stale", { value: `usage index built ${d.builtAt}, before the latest database sync or passport change: catalog_sync what=index rebuilds it`, configurable: true });
+      return d;
+    }
+    var memo = /* @__PURE__ */ new Map();
+    function load(env) {
+      const stamp = fileStamp(file(env));
+      if (!stamp) {
+        memo.delete(env);
+        return { edges: [] };
+      }
+      const m = memo.get(env);
+      if (m && m.stamp === stamp) return m.data;
+      const d = require_pgstore().load(file(env));
+      if (!d) {
+        memo.delete(env);
+        return { edges: [] };
+      }
+      memo.set(env, { stamp, data: d });
+      return d;
+    }
+    function matcher(name) {
+      let db = null, n = norm(name);
+      const m = n.match(/^([\w-]+):(.+)$/);
+      if (m) {
+        db = m[1];
+        n = m[2];
+      }
+      return (target, edgeDb) => (!db || edgeDb === db) && (n.includes(".") ? target === n : base(target) === n);
+    }
+    var ORDER = { service: 0, function: 1, procedure: 1, trigger: 2, view: 3, matview: 3, table: 4 };
+    var sortEdges = (rows) => rows.sort((a, b) => (ORDER[a.userKind] ?? 9) - (ORDER[b.userKind] ?? 9) || a.user.localeCompare(b.user) || a.role.localeCompare(b.role));
+    function indexed(env, name, direction) {
+      const S = require_catalog_store();
+      if (!S.matchesUsage(env, fileStamp(file(env)))) return null;
+      let cursor, rows = [];
+      do {
+        const page = S.page(env, "", { object: name, direction, cursor, limit: 500 });
+        if (!page) return null;
+        rows.push(...page.results);
+        cursor = page.nextCursor;
+        if (rows.length >= 1e4 && cursor) throw Object.assign(Error("Usage exceeds 10000 edges; use catalog_usage pages"), { code: "DT_RESULT_TOO_LARGE" });
+      } while (cursor);
+      return rows;
+    }
+    function usages(env, name) {
+      const hit = matcher(name);
+      if (isColumn(name)) return columnLineage(env, name).edges;
+      return sortEdges(require_overrides().usageProjection(env, indexed(env, name, "users") || current(env).edges.filter((e) => hit(e.target, e.db)), (e) => hit(e.target, e.db)));
+    }
+    function uses(env, name) {
+      const hit = matcher(name);
+      return require_overrides().usageProjection(env, indexed(env, name, "uses") || current(env).edges.filter((e) => hit(e.user, e.db)), (e) => hit(e.user, e.db)).sort((a, b) => a.target.localeCompare(b.target));
+    }
+    function usedBySummary(env, max = 8) {
+      const by = /* @__PURE__ */ new Map();
+      for (const e of load(env).edges) {
+        if (!e.db) continue;
+        const k = `${e.db}|${e.target}`;
+        const users = by.get(k) || by.set(k, /* @__PURE__ */ new Map()).get(k);
+        const label = `${{ service: "svc", function: "fn", procedure: "proc", trigger: "trigger", view: "view", matview: "matview", table: "fk" }[e.userKind] || e.userKind} ${e.user}`;
+        (users.get(label) || users.set(label, /* @__PURE__ */ new Set()).get(label)).add(e.role);
+      }
+      const out2 = /* @__PURE__ */ new Map();
+      for (const [k, users] of by) {
+        const parts = [...users].map(([label, roles]) => `${label}(${[...roles].join(",")})`);
+        out2.set(k, parts.slice(0, max).join("; ") + (parts.length > max ? `; +${parts.length - max} more` : ""));
+      }
+      return out2;
+    }
+    function describe(env, name, { body = true, bodyLimit } = {}) {
+      const hit = matcher(name);
+      const out2 = [];
+      for (const cat of require_pg().loadAll(env)) {
+        for (const t of cat.tables) {
+          const k = ID.qualified(t.schema, t.name);
+          if (!hit(k, cat.db)) continue;
+          out2.push({ db: cat.db, object: k, ...t, triggers: (cat.triggers || []).filter((x) => norm(x.table) === k) });
+        }
+        for (const f of cat.functions || []) {
+          const k = ID.qualified(f.schema, f.name);
+          if (!hit(k, cat.db)) continue;
+          const definition = {};
+          for (const key of Object.keys(f)) {
+            if (key === "body" && !body) continue;
+            const value = f[key];
+            definition[key] = key === "body" && bodyLimit && typeof value === "string" && value.length > bodyLimit ? Buffer.from(value.slice(0, bodyLimit)).toString("utf8") + `\u2026 (${value.length} chars)` : value;
+          }
+          out2.push({ db: cat.db, object: k, ...definition });
+        }
+      }
+      for (const o of out2) {
+        o.usedBy = sortEdges(require_overrides().usageProjection(env, indexed(env, o.db + ":" + o.object, "users") || load(env).edges.filter((e) => e.db === o.db && e.target === o.object), (e) => e.db === o.db && e.target === o.object));
+        o.uses = require_overrides().usageProjection(env, indexed(env, o.db + ":" + o.object, "uses") || load(env).edges.filter((e) => e.db === o.db && e.user === o.object), (e) => e.db === o.db && e.user === o.object);
+      }
+      if (!out2.length) {
+        const unknown = (indexed(env, name, "users") || load(env).edges.filter((e) => hit(e.target, null))).filter((e) => !e.db);
+        if (unknown.length) out2.push({ db: null, object: norm(name), kind: "unknown", note: "Named in code but not found in any synced database", usedBy: sortEdges(unknown), uses: [] });
+      }
+      return out2;
+    }
+    function isColumn(name) {
+      return String(name).replace(/^column:/, "").split(":").pop().split(".").length >= 3;
+    }
+    function columnLineage(env, name) {
+      const I = require_impact(), G = I.load({ env, target: `column:${String(name).replace(/^column:/, "")}` }), r = I.resolveTarget(G, `column:${String(name).replace(/^column:/, "")}`);
+      if (!r.start.length) return { protocol: "dt.column-lineage/v1", env, target: name, edges: [], complete: false, ambiguous: r.ambiguous || void 0, candidates: r.candidates || [], gaps: [{ kind: r.ambiguous ? "ambiguous-target" : "unknown-column" }] };
+      const edges = [], gaps = [...G.gaps], callers = [];
+      for (const id of r.start) {
+        const ce = I.columnEdges(G, id);
+        gaps.push(...ce.gaps);
+        for (const e of ce.edges) {
+          const n = G.nodes.get(e.from), object = require_semantic_identity().parsePg(id);
+          edges.push({ db: object.db, env, revision: e.revision || n?.revision || null, target: object.object, targetId: id, targetKind: "column", user: n?.object || e.from, userId: e.from, userKind: n?.kind || "code", access: e.access, role: e.access, file: e.file || n?.file || null, line: e.line || n?.line || null, where: e.where, source: e.repo?.startsWith("db:") ? "db" : "code", detail: e.syntax, ...e });
+          const visited = /* @__PURE__ */ new Set([e.from]), queue = [e.from];
+          while (queue.length && visited.size <= 1e3) {
+            const child = queue.shift();
+            for (const c of G.rev.get(child) || []) {
+              if (visited.has(c.from)) continue;
+              visited.add(c.from);
+              callers.push({ userId: c.from, via: child, role: c.kind, where: c.where, repo: c.repo, targetId: id });
+              queue.push(c.from);
+            }
+          }
+          if (queue.length) gaps.push({ kind: "caller-chain-limit", targetId: id });
+        }
+        for (const e of G.rev.get(id) || []) {
+          const field = G.nodes.get(e.from);
+          if (field?.kind !== "field") continue;
+          edges.push({ env, db: require_semantic_identity().parsePg(id).db, revision: field.revision, targetId: id, targetKind: "column", target: require_semantic_identity().parsePg(id).object, user: field.legacyId, userId: field.id, userKind: "field", role: "unknown", access: "unknown", source: "code", file: field.file, line: field.line, where: e.where, detail: "ORM column mapping; persistence behavior requires runtime verification" });
+          for (const use of G.rev.get(field.id) || []) if (["reads", "writes"].includes(use.kind)) {
+            const method = G.nodes.get(use.from);
+            edges.push({ env, db: require_semantic_identity().parsePg(id).db, revision: method?.revision, targetId: id, targetKind: "column", target: require_semantic_identity().parsePg(id).object, user: method?.legacyId || use.from, userId: use.from, userKind: "method", role: use.kind === "writes" ? "write" : "read", access: use.kind === "writes" ? "write" : "read", source: "code", file: method?.file, line: method?.line, where: use.where, detail: "ORM object field access", persistenceWriteVerified: false });
+          }
+          gaps.push({ kind: "orm-runtime-persistence", userId: field.id });
+        }
+      }
+      return { protocol: "dt.column-lineage/v1", identityVersion: "dt.identity/v1", env, target: name, resolved: r.start, edges, callers, complete: false, traversalComplete: !gaps.some((g) => g.kind === "caller-chain-limit"), gaps: [...new Map(gaps.map((g) => [JSON.stringify(g), g])).values()], coverage: { source: "cached-catalog-and-indexed-source", exhaustive: false, parser: "bounded-sql-lexer/v1", unknowns: ["dynamic-sql", "unindexed-repositories", "generated-code", "reflection", "ORM runtime persistence"] } };
+    }
+    module2.exports = { build, load, current, usages, uses, describe, usedBySummary, resolve: resolve2, namesOf, isColumn, columnLineage };
+  }
+});
+
+// lib/spring-advice.js
+var require_spring_advice = __commonJS({
+  "lib/spring-advice.js"(exports2, module2) {
+    var X = require_extract();
+    var advice = /^(Before|After|Around|AfterReturning|AfterThrowing)$/;
+    var short = (name) => name.split(".").pop();
+    function matches(pattern, value) {
+      const tokens = pattern.replace(/\.\./g, ".**.").split(".");
+      const parts = value.split(".");
+      let positions = /* @__PURE__ */ new Set([0]);
+      for (const token of tokens) {
+        const next = /* @__PURE__ */ new Set();
+        for (const i of positions) {
+          if (token === "**") {
+            for (let j = i; j <= parts.length; j++) next.add(j);
+            continue;
+          }
+          if (i === parts.length) continue;
+          const [prefix, suffix] = token.split("*");
+          if (token === parts[i] || suffix !== void 0 && parts[i].startsWith(prefix) && parts[i].endsWith(suffix) && parts[i].length >= prefix.length + suffix.length) next.add(i + 1);
+        }
+        positions = next;
+      }
+      return positions.has(parts.length);
+    }
+    function compile(expr, named, seen = /* @__PURE__ */ new Set()) {
+      if (!expr || expr.length > 512 || seen.size >= 8 || seen.has(expr)) return;
+      const ref = expr.match(/^([\w$]+)\s*\(\s*\)$/);
+      if (ref) return compile(named.get(ref[1]), named, /* @__PURE__ */ new Set([...seen, expr]));
+      const annotation = expr.match(/^@(annotation|within)\(\s*([\w$.]+)\s*\)$/);
+      if (annotation) {
+        const [, where, type] = annotation;
+        if (!/^[A-Z]/.test(short(type))) return;
+        return (c, m) => {
+          if (!(where === "within" ? c : m).annos?.includes(short(type))) return false;
+          if (!type.includes(".")) return true;
+          const candidates = c.annotationTypes?.get(short(type));
+          return candidates?.has(type) || !candidates && type.slice(0, type.lastIndexOf(".")) === c.legacyId.slice(0, c.legacyId.lastIndexOf("."));
+        };
+      }
+      const within = expr.match(/^within\(([\w$.*]+)\)$/);
+      if (within) return (c) => matches(within[1], c.legacyId);
+      const exec = expr.match(/^execution\(\s*(public\s+)?\*\s+([\w$.*]+)\.([\w$*]+)\(\s*(\.\.)?\s*\)\s*\)$/);
+      if (exec) return (c, m) => (!exec[1] || m.mods?.includes("public")) && (exec[4] || !m.params.length) && matches(exec[2], c.legacyId) && matches(exec[3], m.name);
+    }
+    function collect(text, methods, classes) {
+      if (!methods?.length || !text.includes("@")) return [];
+      const clean = X.stripComments(text), types = /* @__PURE__ */ new Map();
+      for (const entry of clean.matchAll(/(?:^\s*import\s+|@)([\w$]+(?:\.[\w$]+)+)/gm)) {
+        const name = short(entry[1]);
+        if (!types.has(name)) types.set(name, /* @__PURE__ */ new Set());
+        types.get(name).add(entry[1]);
+      }
+      for (const id of new Set(methods.map((m) => m.classId))) {
+        const c = classes.get(id);
+        if (c) Object.defineProperty(c, "annotationTypes", { value: types, configurable: true });
+      }
+      if (!text.includes("Aspect")) return [];
+      const lines = clean.split("\n"), result = [];
+      for (const id of new Set(methods.map((m) => m.classId))) {
+        const c = classes.get(id);
+        if (!c?.annos?.includes("Aspect") || c.test) continue;
+        const named = /* @__PURE__ */ new Map(), declarations = [];
+        for (const m of c.methods) {
+          const kind = m.annos?.find((a) => advice.test(a) || a === "Pointcut");
+          if (!kind) continue;
+          const header = lines.slice((m.startLine || m.line) - 1, m.line).join("\n").slice(-4096);
+          const call = new RegExp("@(?:[\\w$]+\\.)*" + kind + '\\s*\\(\\s*(?:(?:value|pointcut)\\s*=\\s*)?"([^"]+)"\\s*[,)]');
+          const expr = header.match(call)?.[1]?.trim();
+          if (kind === "Pointcut") named.set(m.name, expr);
+          else declarations.push({ kind, expr, m });
+        }
+        for (const { kind, expr, m } of declarations) {
+          const node = methods.find((n) => n.classId === id && n.signature === m.signature);
+          if (node) result.push({ node, kind, expr, match: compile(expr, named) });
+        }
+      }
+      return result;
+    }
+    function connect(declarations, classes, info, add, gaps) {
+      if (!declarations.length) return;
+      const ID = require_semantic_identity();
+      const scopes = info.map(({ key }) => new Set(require_codeindex().withLibraries([key])));
+      let budget = 25e4, remaining = 4e3;
+      for (const { node, kind, expr, match } of declarations) {
+        const where = node.file + ":" + node.line;
+        if (!match) {
+          gaps.push({ kind: "unsupported-pointcut", repo: node.repo, where, advice: node.symbol });
+          continue;
+        }
+        const allowed = new Set(scopes.filter((s) => s.has(node.repo)).flatMap((s) => [...s]));
+        for (const c of classes.values()) {
+          if (c.test || c.kind !== "class" || c.annos?.includes("Aspect") || !allowed.has(c.repo)) continue;
+          for (const m of c.methods) {
+            if (--budget < 0 || remaining === 0) {
+              gaps.push({ kind: "advice-search-cut" });
+              return;
+            }
+            if (m.ctor || m.abstract || m.mods?.some((x) => x === "private" || x === "static") || !match(c, m)) continue;
+            add({
+              kind: "possible-advice",
+              from: ID.code(c.repo, c.revision, c.legacyId + "#" + ID.signature(m)),
+              to: node.id,
+              where,
+              repo: node.repo,
+              phase: kind,
+              pointcut: expr
+            });
+            remaining--;
+          }
+        }
+      }
+    }
+    module2.exports = { collect, connect };
+  }
+});
+
+// lib/impact.js
+var require_impact = __commonJS({
+  "lib/impact.js"(exports2, module2) {
+    var CI = require_codeindex();
+    var ID = require_semantic_identity();
+    var fs3 = require("fs");
+    var path3 = require("path");
+    var crypto = require("crypto");
+    var digest = (x) => crypto.createHash("sha256").update(JSON.stringify(x)).digest("hex");
+    var memo = /* @__PURE__ */ new Map();
+    var graphOf = (idx) => idx?.impact_ ? idx.impact_() : idx?.graph_();
+    var SCOPE_MIN = 16;
+    var SCOPE_MAX = 24;
+    function scope(target, keys) {
+      const t = String(target || "").replace(/^(table|column|pgfn|fn|function|topic|kafka|es|endpoint|svc|service|class|method):\s*/i, "").replace(/^[\w%-]+:(?=[\w%-]+:)/, "").replace(/^[\w-]+:/, "");
+      const parts = t.split(/[#:/\s()]+/).flatMap((x) => {
+        const d = x.split(".");
+        return [x, ...d.slice(1).map((_, i) => d.slice(i + 1).join("."))];
+      });
+      const names = [...new Set(parts)].filter((w) => w.length >= 3 && !/^(get|post|put|delete|patch|api|public|db\d*)$/i.test(w));
+      if (!names.length) return { keys, scoped: false };
+      const counts = (n, among) => {
+        const c = /* @__PURE__ */ new Map();
+        try {
+          for (const h of CI.grep(among, `\\b${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, { regex: true, limit: 5e3, perFile: 1, tests: false }).hits || []) c.set(h.repo, (c.get(h.repo) || 0) + 1);
+        } catch {
+        }
+        return c;
+      };
+      let chosen = /* @__PURE__ */ new Set(), used = null, cut = false;
+      for (const n of names) {
+        const c = counts(n, keys);
+        if (!c.size) continue;
+        used = n;
+        if (c.size <= SCOPE_MAX) {
+          chosen = new Set(c.keys());
+          break;
+        }
+        if (n === names.at(-1)) {
+          chosen = new Set([...c].sort((x, y) => y[1] - x[1]).slice(0, SCOPE_MAX).map((x) => x[0]));
+          cut = true;
+        }
+      }
+      for (let round = 0; round < 2 && chosen.size && chosen.size < SCOPE_MAX; round++) {
+        const services = [...new Set([...chosen].flatMap((k) => {
+          const i = CI.load(k);
+          return [i?.service, i?.repo].filter((x) => x && x.length >= 4);
+        }))];
+        for (const svc of services) for (const k of counts(svc, keys.filter((k2) => !chosen.has(k2))).keys()) if (chosen.size < SCOPE_MAX) chosen.add(k);
+        else cut = true;
+      }
+      return { keys: keys.filter((k) => chosen.has(k)), scoped: true, of: keys.length, words: used ? [used] : names.slice(0, 2), cut };
+    }
+    function load({ repos, env, target } = {}) {
+      let keys = CI.select(repos);
+      const sc = !repos && target && keys.length > SCOPE_MIN ? scope(target, keys) : { keys, scoped: false };
+      keys = CI.withLibraries(sc.keys);
+      const passports = require_edges().snapshot({ env });
+      const cats = env ? require_pg().loadAll(env) : [];
+      const usage = env ? require_pgindex().current(env) : { edges: [] };
+      const info = keys.map((k) => ({ key: k, idx: CI.load(k) })).filter((x) => x.idx);
+      const signature = digest([env, info.map((x) => [x.key, x.idx.sha, x.idx.builtAt, x.idx.sourceDigest, require_util2().fileStamp(path3.join(x.idx.dir, "files.json")), require_util2().fileStamp(path3.join(x.idx.dir, "graph.json"))]), cats.map((c) => [c.db, c.syncedAt, c._revision]), usage.builtAt, usage._revision || digest(usage.edges), passports.signature, require_config().getPersonal().libraryRepos]);
+      const key = JSON.stringify([keys, env]);
+      if (memo.get(key)?.signature === signature) return memo.get(key);
+      const G = build(info, env, cats, usage, passports);
+      G.signature = signature;
+      if (sc.scoped) G.gaps.push({ kind: "impact-scoped", detail: `${keys.length} of ${sc.of} indexed repos: those naming ${sc.words.join(", ")} and their callers by service name${sc.cut ? ` (cut at ${SCOPE_MAX})` : ""}. Pass repos to choose others.` });
+      memo.set(key, G);
+      if (memo.size > 2) memo.delete(memo.keys().next().value);
+      return G;
+    }
+    function build(info, env, cats, usage, passports) {
+      const nodes = /* @__PURE__ */ new Map(), classes = /* @__PURE__ */ new Map(), fwd = /* @__PURE__ */ new Map(), rev = /* @__PURE__ */ new Map(), aliases = /* @__PURE__ */ new Map(), gaps = [...passports.gaps], sql = [];
+      const alias = (a, id) => {
+        const s = aliases.get(a) || /* @__PURE__ */ new Set();
+        s.add(id);
+        aliases.set(a, s);
+      };
+      const node = (id, n) => {
+        nodes.set(id, { id, ...n });
+        if (n.legacyId) alias(n.legacyId, id);
+        return id;
+      };
+      const add = (e) => {
+        (fwd.get(e.from) || fwd.set(e.from, []).get(e.from)).push(e);
+        (rev.get(e.to) || rev.set(e.to, []).get(e.to)).push(e);
+      };
+      const pgid = (kind, db, name) => ID.pg(kind, env, db, name);
+      for (const cat of cats) {
+        const fnCounts = require_pg().functionCounts(cat);
+        for (const t of cat.tables || []) {
+          const name = ID.qualified(t.schema, t.name);
+          node(pgid("table", cat.db, name), { kind: "table", name: `table:${name}`, legacyId: `table:${name}`, env, db: cat.db, object: name, revision: cat.syncedAt });
+        }
+        for (const [ordinal, f] of (cat.functions || []).entries()) {
+          const name = ID.qualified(f.schema, f.name), overloaded = fnCounts.get(`${f.schema}\0${f.name}`) > 1;
+          const fid = overloaded ? pgid("pgfn", cat.db, `${name}(${f.signature || f.args || `overload-${ordinal}`})`) : pgid("pgfn", cat.db, name);
+          if (overloaded) gaps.push({ kind: "ambiguous-pg-function-overload", env, db: cat.db, target: name, detail: "Legacy usage edges do not preserve argument signatures; select exact catalog overload and verify runtime callers." });
+          node(fid, { kind: "pgfn", name: `pgfn:${name}`, legacyId: `pgfn:${name}`, env, db: cat.db, object: name, revision: cat.syncedAt });
+        }
+      }
+      const dataIdx = /* @__PURE__ */ new Map(), fnCount = /* @__PURE__ */ new Map();
+      for (const n of nodes.values()) {
+        for (const k of /* @__PURE__ */ new Set([n.object, String(n.object).split(".").pop()])) (dataIdx.get(`${n.kind}|${k}`) || dataIdx.set(`${n.kind}|${k}`, []).get(`${n.kind}|${k}`)).push(n);
+        if (n.kind === "pgfn") fnCount.set(`${n.db}|${n.object}`, (fnCount.get(`${n.db}|${n.object}`) || 0) + 1);
+      }
+      let colIdx = null;
+      const columns = (name, db) => {
+        if (!colIdx) {
+          colIdx = /* @__PURE__ */ new Map();
+          for (const cat of cats) for (const t of cat.tables || []) {
+            const tn = ID.qualified(t.schema, t.name);
+            for (const c of t.columns || []) {
+              const k = ID.identifier(c.name);
+              (colIdx.get(k) || colIdx.set(k, []).get(k)).push({ db: cat.db, object: `${tn}.${k}`, legacy: `column:${tn}.${c.name}`, revision: cat.syncedAt });
+            }
+          }
+        }
+        return (colIdx.get(String(name).split(".").pop()) || []).filter((x) => (!db || x.db === db) && (x.object === name || x.object.endsWith("." + name))).map((x) => {
+          const id = pgid("column", x.db, x.object);
+          if (!nodes.has(id)) node(id, { kind: "column", legacyId: x.legacy, env, db: x.db, object: x.object, revision: x.revision });
+          return nodes.get(id);
+        });
+      };
+      const dataNodes = (kind, name) => kind === "column" ? columns(name) : (dataIdx.get(`${kind}|${name}`) || dataIdx.get(`${kind}|${String(name).split(".").pop()}`) || []).filter((n) => n.object === name || n.object?.endsWith("." + name));
+      const methodsByFile = /* @__PURE__ */ new Map(), advice = [];
+      const indexed = /* @__PURE__ */ new Set(), perRepo = /* @__PURE__ */ new Map(), byClass = /* @__PURE__ */ new Map();
+      for (const { key, idx } of info) {
+        const revision = ID.revision(idx);
+        const g = graphOf(idx), local = /* @__PURE__ */ new Map();
+        if (!g.preciseEdges) gaps.push({ kind: "legacy-codegraph", repo: key, detail: "Refresh the code index for call-site and overload evidence." });
+        perRepo.set(key, local);
+        const put = (legacy, id) => {
+          const ns = local.get(legacy) || [];
+          ns.push(id);
+          local.set(legacy, ns);
+        };
+        for (const c of g.classes || []) {
+          const cid = ID.code(key, ID.revision(idx), c.id), sc = { ...c, id: cid, legacyId: c.id, repo: key, revision: ID.revision(idx) };
+          classes.set(cid, sc);
+          node(cid, { ...sc, kind: "class" });
+          put(c.id, cid);
+          const cs = byClass.get(c.id) || [];
+          cs.push(sc);
+          byClass.set(c.id, cs);
+          for (const m of c.methods) {
+            const symbol = `${c.id}#${ID.signature(m)}`, mid = ID.code(key, ID.revision(idx), symbol);
+            node(mid, { kind: "method", classId: cid, legacyId: `${c.id}#${m.name}`, symbol, signature: ID.signature(m), repo: key, revision: ID.revision(idx), file: c.file, line: m.line, endLine: m.endLine, test: c.test, role: c.role, name: `${c.name}#${m.name}`, annos: m.annos, params: m.params });
+            alias(symbol, mid);
+            put(`${c.id}#${m.name}`, mid);
+            put(symbol, mid);
+            const fk = `${key}|${c.file}`;
+            (methodsByFile.get(fk) || methodsByFile.set(fk, []).get(fk)).push(nodes.get(mid));
+          }
+          for (const f of c.fields) {
+            const fid = ID.code(key, ID.revision(idx), `${c.id}.${f.name}`);
+            node(fid, { kind: "field", classId: cid, legacyId: `${c.id}.${f.name}`, repo: key, revision: ID.revision(idx), file: c.file, line: f.line, test: c.test, role: c.role, name: `${c.name}.${f.name}`, column: f.column });
+            put(`${c.id}.${f.name}`, fid);
+          }
+        }
+        if (g.app?.name) indexed.add(g.app.name);
+        indexed.add(idx.repo || key.split("/").pop());
+      }
+      const servicePassports = new Map(passports.rows.filter((x) => !env || !x.passport.env || x.passport.env === env).map((x) => [x.passport.service, x.passport]));
+      function resolveData(raw, key) {
+        const m = raw.match(/^(table|column|pgfn):(.+)$/);
+        if (!m) return [raw];
+        const kind = m[1], name = ID.norm(m[2]);
+        let ns = dataNodes(kind, name);
+        const i = info.find((x) => x.key === key), p = servicePassports.get(graphOf(i?.idx)?.app?.name) || servicePassports.get(i?.idx.repo);
+        const dbs = new Set((p?.db?.datasources || []).map((d) => String(d.db || "").toLowerCase()));
+        if (dbs.size) ns = ns.filter((n) => dbs.has(n.db) || dbs.has(cats.find((c) => c.db === n.db)?.database));
+        if (ns.length === 1) return [ns[0].id];
+        if (ns.length > 1) {
+          gaps.push({ kind: "ambiguous-code-database", repo: key, target: raw, candidates: ns.map((n) => n.id) });
+          return [];
+        }
+        node(raw, { kind, legacyId: raw, name: raw, known: false, env });
+        return [raw];
+      }
+      const versionCandidates = (legacy, key) => {
+        const bare = legacy.replace(/^ext:/, ""), className = bare.split("#")[0];
+        let candidates = [...aliases.get(bare) || []];
+        if (!candidates.length) return [];
+        const same = candidates.filter((id) => nodes.get(id)?.repo === key);
+        if (same.length) return same;
+        const owner = info.find((i) => i.key === key), libs = owner?.idx.libs || [];
+        const allowed = new Set(libs.map((l) => l.index).filter(Boolean));
+        if (allowed.size) {
+          const exact = candidates.filter((id) => allowed.has(nodes.get(id)?.repo));
+          if (exact.length) return exact;
+        }
+        const deps = graphOf(owner?.idx)?.app?.dependencies?.internal || [];
+        if (deps.length) {
+          const matched = candidates.filter((id) => {
+            const item = info.find((i) => i.key === nodes.get(id)?.repo);
+            const a = graphOf(item?.idx)?.app;
+            return a?.artifactId && deps.some((d) => d.artifactId === a.artifactId && d.version && d.version === a.version);
+          });
+          if (matched.length) return matched;
+        }
+        if (new Set(candidates.map((id) => nodes.get(id)?.repo)).size > 1) {
+          gaps.push({ kind: "ambiguous-library-revision", repo: key, target: bare, candidates });
+          return [];
+        }
+        return candidates;
+      };
+      function resolveCode(raw, key, { where, source = false, arity, types } = {}) {
+        if (!raw) return [];
+        if (/^(table|column|pgfn):/.test(raw)) return resolveData(raw, key);
+        if (/^(topic|es|endpoint|svc|file):/.test(raw)) return [raw];
+        let ids = source ? perRepo.get(key)?.get(raw) || [] : versionCandidates(raw, key);
+        if (source && ids.length > 1 && where) {
+          const line = Number(where.match(/:(\d+)$/)?.[1]);
+          const file = where.replace(/:\d+$/, "");
+          const precise = ids.filter((id2) => {
+            const n = nodes.get(id2);
+            return n.file === file && n.line === line;
+          });
+          if (precise.length) ids = precise;
+          else {
+            const ranged = ids.filter((id2) => {
+              const n = nodes.get(id2);
+              return n.file === file && n.line <= line && line <= (n.endLine || n.line);
+            });
+            if (ranged.length) ids = ranged;
+          }
+        }
+        if (!source && ids.length > 1 && arity !== void 0) {
+          const match = ids.filter((id2) => nodes.get(id2)?.params?.length === arity);
+          if (match.length) ids = match;
+        }
+        if (!source && ids.length > 1 && types?.length && types.every(Boolean)) {
+          const exact = ids.filter((id2) => nodes.get(id2)?.params?.every((p, i) => p.type.replace(/\s+/g, "").split(".").pop() === String(types[i]).split(".").pop()));
+          if (exact.length) ids = exact;
+        }
+        if (ids.length > 1 && raw.includes("#")) gaps.push({ kind: "ambiguous-overload-edge", repo: key, target: raw, where, candidates: ids });
+        if (ids.length) return ids;
+        if (raw.startsWith("ext:")) return [raw];
+        gaps.push({ kind: "unknown-code-node", repo: key, target: raw, where });
+        const id = ID.code(key, ID.revision(info.find((i) => i.key === key)?.idx), raw);
+        node(id, { kind: raw.includes("#") ? "method" : "other", repo: key, legacyId: raw, name: raw, known: false });
+        return [id];
+      }
+      for (const { key, idx } of info) {
+        const g = graphOf(idx);
+        for (const [from, to, kind, where, arity, types, fromSymbol] of g.preciseEdges || g.edges || []) {
+          const src = resolveCode(fromSymbol || from, key, { source: true, where }), dst = resolveCode(to, key, { where, arity, types });
+          for (const a of src) for (const b of dst) add({ from: a, to: b, kind, where, repo: key, arity, ...src.length > 1 || dst.length > 1 ? { ambiguous: true } : {} });
+        }
+        for (const f of idx.list || []) {
+          if (!/\.(java|kt|sql)$/.test(f.path)) continue;
+          let text;
+          try {
+            text = fs3.readFileSync(path3.join(idx.root, f.path), "utf8");
+          } catch {
+            gaps.push({ kind: "source-unreadable", repo: key, file: f.path });
+            continue;
+          }
+          if (text.includes("@")) advice.push(...require_spring_advice().collect(text, methodsByFile.get(key + "|" + f.path), classes));
+          const literals = /\.sql$/.test(f.path) ? [{ value: text, index: 0 }] : require_extract().stringLiterals(require_extract().stripComments(text));
+          for (const lit of literals) if (/\b(select|insert|update|delete|merge|execute)\b/i.test(lit.value)) {
+            const line = text.slice(0, lit.index).split("\n").length;
+            const enclosing = (methodsByFile.get(`${key}|${f.path}`) || []).filter((n) => n.line <= line && line <= (n.endLine || n.line)).sort((a, b) => a.endLine - a.line - (b.endLine - b.line))[0];
+            sql.push({ m: enclosing?.id || `file:${key}/${f.path}`, sql: lit.value, repo: key, file: f.path, line, revision: ID.revision(idx) });
+          }
+        }
+        for (const e of g.errors || []) gaps.push({ kind: "source-parse-error", repo: key, ...e });
+      }
+      for (const e of usage.edges || []) {
+        if (e.targetKind === "column") continue;
+        if (["function", "procedure"].includes(e.targetKind) && (fnCount.get(`${e.db}|${e.target}`) || 0) > 1) continue;
+        if (["function", "procedure"].includes(e.userKind) && (fnCount.get(`${e.db}|${e.user}`) || 0) > 1) continue;
+        const kind = ["function", "procedure"].includes(e.targetKind) ? "pgfn" : "table", to = e.db ? pgid(kind, e.db, e.target) : `${kind}:${e.target}`;
+        if (e.source === "db") {
+          if (e.role === "trigger") continue;
+          const uk = ["function", "procedure"].includes(e.userKind) ? "pgfn" : "table";
+          add({ from: pgid(uk, e.db, e.user), to, kind: e.role, where: e.where || e.detail || "", repo: `db:${e.db}`, env, db: e.db });
+        } else if (!indexed.has(e.user)) {
+          const p = servicePassports.get(e.user), other = passports.rows.find((x) => x.passport.service === e.user)?.passport;
+          if (other?.env && other.env !== env) continue;
+          add({ from: `svc:${e.user}`, to, kind: e.role, where: e.where, repo: `svc:${e.user}`, env: p?.env || env, db: e.db, revision: p?.repo?.sha || null });
+        }
+      }
+      for (const x of passports.rows) {
+        const p = x.passport;
+        if (indexed.has(p.service)) continue;
+        const n = require_edges().normalize(p, { env, ...x });
+        gaps.push(...n.gaps);
+        for (const e of n.edges) add(e);
+      }
+      for (const [cid, c] of classes) for (const sup of [...c.impl || [], ...c.ext || []]) {
+        for (const sid of versionCandidates(sup, c.repo)) {
+          const base = classes.get(sid);
+          if (!base || base.repo === c.repo) continue;
+          for (const m of c.methods) {
+            const match = base.methods.filter((x) => ID.signature(x) === ID.signature(m));
+            for (const x of match) add({ from: ID.code(base.repo, base.revision, `${base.legacyId}#${ID.signature(x)}`), to: ID.code(c.repo, c.revision, `${c.legacyId}#${ID.signature(m)}`), kind: "dispatch", where: `${c.file}:${m.line}`, repo: c.repo });
+          }
+        }
+      }
+      require_spring_advice().connect(advice, classes, info, add, gaps);
+      return { keys: info.map((x) => x.key), env, cats, nodes, classes, rev, fwd, aliases, sql, gaps, columns, dataNodes };
+    }
+    function unique(G, ids, kind) {
+      ids = [...new Set(ids)];
+      return ids.length > 1 ? { start: [], kind, ambiguous: true, candidates: ids } : { start: ids, kind };
+    }
+    function resolveTarget(G, target, { db } = {}) {
+      const t = String(target || "").trim();
+      if (!t) throw new Error("target is empty");
+      if (G.nodes.has(t) || G.rev.has(t) || G.fwd.has(t)) return { start: [t], kind: G.nodes.get(t)?.kind || kindOf(t) };
+      const pre = t.match(/^(table|column|pgfn|fn|function|topic|kafka|es|endpoint|svc|service|class|method):\s*(.+)$/i);
+      let kind = pre ? { fn: "pgfn", function: "pgfn", kafka: "topic", service: "svc" }[pre[1].toLowerCase()] || pre[1].toLowerCase() : null, value = pre ? pre[2] : t;
+      if (kind === "endpoint" || /^(GET|POST|PUT|DELETE|PATCH|ANY)\s+\//i.test(t)) {
+        const [method, p] = value.split(/\s+/);
+        if (!p) return { start: [], kind: "endpoint" };
+        const want = normPath(p.replace(/\?.*$/, "")).split("/");
+        return { start: [.../* @__PURE__ */ new Set([...G.rev.keys(), ...G.fwd.keys()])].filter((id) => {
+          const m = id.match(/^endpoint:(\w+) (.*)$/);
+          const have = m?.[2].split("/");
+          return m && (m[1] === method.toUpperCase() || m[1] === "ANY") && have.length === want.length && have.every((s, i) => s === "{}" || want[i] === "{}" || s === want[i]);
+        }), kind: "endpoint" };
+      }
+      if (["topic", "es", "svc"].includes(kind)) {
+        const id = `${kind}:${value}`;
+        return { start: G.rev.has(id) || G.fwd.has(id) ? [id] : [], kind };
+      }
+      if (["table", "column", "pgfn"].includes(kind) || !kind && !t.includes("#")) {
+        let n = ID.norm(value), wantedDb = db, wantedEnv = G.env;
+        const ps = n.split(":");
+        if (ps.length === 3) {
+          wantedEnv = decodeURIComponent(ps[0]);
+          wantedDb = decodeURIComponent(ps[1]);
+          n = ps[2];
+        } else if (ps.length === 2) {
+          wantedDb = decodeURIComponent(ps[0]);
+          n = ps[1];
+        }
+        const pool = G.dataNodes ? (kind ? [kind] : ["table", "column", "pgfn"]).flatMap((k) => G.dataNodes(k, n)) : [...G.nodes.values()];
+        const found = pool.filter((x) => (!kind || x.kind === kind) && ["table", "column", "pgfn"].includes(x.kind) && (!wantedDb || x.db === wantedDb) && (!wantedEnv || x.env === wantedEnv) && (x.object === n || x.object?.endsWith("." + n)));
+        if (found.length) {
+          const ks = new Set(found.map((x) => x.kind));
+          if (!kind && ks.has("table") && ks.has("pgfn")) return { start: [], kind: "database", ambiguous: true, candidates: found.map((x) => x.id) };
+          return unique(G, found.map((x) => x.id), found[0].kind);
+        }
+        if (kind) return { start: [], kind };
+      }
+      if (!kind) {
+        const data = ["topic", "es", "svc"].map((k) => `${k}:${value}`).filter((id) => G.rev.has(id) || G.fwd.has(id));
+        if (data.length) return unique(G, data, data.length === 1 ? kindOf(data[0]) : "data");
+      }
+      const alias = G.aliases.get(value);
+      if (alias?.size) return unique(G, [...alias], kind || G.nodes.get([...alias][0])?.kind);
+      const file = value.match(/^([\w./-]+\.(?:java|kt|groovy))(?::(\d+))?$/);
+      if (file) {
+        const ns = [...G.nodes.values()].filter((n) => n.file && (n.file === file[1] || n.file.endsWith("/" + file[1])) && (!file[2] || n.line <= Number(file[2]) && Number(file[2]) <= (n.endLine || n.line)));
+        const ms = ns.filter((n) => n.kind === "method");
+        return file[2] ? unique(G, ms.map((n) => n.id), "method") : { start: ns.map((n) => n.id), kind: "file" };
+      }
+      const [cls, member] = value.split(/#|::/), all = [...G.classes.values()];
+      const cs = all.filter((c) => c.legacyId === cls || c.legacyId.endsWith("." + cls) || c.name === cls);
+      if (cs.length > 1) {
+        const ms = member ? [...G.nodes.values()].filter((n) => cs.some((c) => c.id === n.classId) && (n.signature === member || n.legacyId?.endsWith("#" + member) || n.legacyId?.endsWith("." + member))) : cs;
+        return { start: [], kind: member ? "method" : "class", ambiguous: true, candidates: ms.map((c) => c.id) };
+      }
+      if (cs.length === 1) {
+        const c = cs[0], ns = [...G.nodes.values()].filter((n) => n.classId === c.id);
+        if (member) return unique(G, ns.filter((n) => n.signature === member || n.legacyId?.endsWith("#" + member) || n.legacyId?.endsWith("." + member)).map((n) => n.id), "method");
+        return { start: [c.id, ...ns.map((n) => n.id)], kind: "class" };
+      }
+      return { start: [], kind: kind || "unknown", candidates: [...G.nodes.values()].filter((n) => value.toLowerCase().split(/[.#\s]+/).every((w) => (n.legacyId || n.id).toLowerCase().includes(w))).slice(0, 15).map((n) => n.id) };
+    }
+    var kindOf = (id) => ID.parseCode(id) ? id.includes("#") ? "method" : "class" : id.match(/^(\w+):/)?.[1] || "other";
+    var normPath = (p) => String(p || "").replace(/\{[^}]*\}/g, "{}").replace(/\/+$/, "") || "/";
+    function columnEdges(G, id) {
+      const p = ID.parsePg(id);
+      if (!p) return { edges: [], facts: [], gaps: [] };
+      if (p.object.includes('"')) return { edges: [], facts: [], gaps: [{ kind: "quoted-identifier-lineage-unsupported", targetId: id, detail: "Canonical identity is preserved; a SQL parser adapter is required for column evidence." }] };
+      const col = p.object.split(".").pop(), table2 = p.object.slice(0, -col.length - 1), cat = G.cats.find((c) => c.db === p.db), edges = [], facts = [], gaps = [];
+      if (!cat) return { edges, facts, gaps: [{ kind: "catalog-missing", db: p.db }] };
+      const a = require_column_lineage().catalog(cat, G.env), overloads = /* @__PURE__ */ new Map();
+      for (const f of cat.functions || []) {
+        const k = ID.qualified(f.schema, f.name);
+        overloads.set(k, (overloads.get(k) || 0) + 1);
+      }
+      for (const e of a.edges.filter((e2) => e2.target === p.object)) {
+        if (overloads.get(e.user) > 1) {
+          gaps.push({ kind: "ambiguous-pg-function-overload", db: p.db, target: e.user });
+          continue;
+        }
+        const k = ["function", "procedure"].includes(e.userKind) ? "pgfn" : "table";
+        edges.push({ from: ID.pg(k, G.env, p.db, e.user), to: id, kind: e.access, where: e.where, repo: `db:${p.db}`, access: e.access, env: G.env, db: p.db, line: e.line, revision: e.revision, syntax: e.syntax });
+      }
+      gaps.push(...a.gaps);
+      for (const s of G.sql) {
+        const r = require_column_lineage().analyze(s.sql, cat);
+        const possible = G.cats.filter((c) => c.tables.some((t) => ID.qualified(t.schema, t.name) === table2));
+        const uncertain = possible.length > 1 && G.gaps.some((g) => g.kind === "ambiguous-code-database" && g.repo === s.repo);
+        if (uncertain) gaps.push({ kind: "ambiguous-code-database", repo: s.repo, file: s.file, candidates: possible.map((c) => ID.pg("column", G.env, c.db, p.object)) });
+        for (const h of r.hits.filter((h2) => h2.table === table2 && h2.column === col)) edges.push({ binding: uncertain ? "candidate" : "resolved", ambiguous: uncertain || void 0, from: s.m, to: id, kind: h.access, access: h.access, where: `${s.file}:${s.line + h.line - 1}`, repo: s.repo, file: s.file, line: s.line + h.line - 1, revision: s.revision, env: G.env, db: p.db, syntax: h.syntax });
+        gaps.push(...r.gaps.map((g) => ({ ...g, repo: s.repo, file: s.file, line: s.line + g.line - 1 })));
+      }
+      const rel = cat.tables.find((t) => ID.qualified(t.schema, t.name) === table2), word = new RegExp(`\\b${col.replace(/[^\w$]/g, "")}\\b`, "i");
+      for (const x of rel?.indexes || []) if (word.test(x)) facts.push({ db: p.db, kind: "index", def: x });
+      for (const x of rel?.constraints || []) if (word.test(x.def)) facts.push({ db: p.db, kind: "constraint", name: x.name, def: x.def });
+      return { edges, facts, gaps };
+    }
+    function impact(target, { repos, env, db, depth = 4, limit = 400, node_limit = 1e4, time_ms = 1e3, max_output_bytes = 32768, cursor, grep = true, project } = {}) {
+      depth = Math.max(0, Math.min(32, depth));
+      limit = Math.max(1, Math.min(2e3, limit));
+      node_limit = Math.max(1, Math.min(1e5, node_limit));
+      time_ms = Math.max(1, Math.min(5e3, time_ms));
+      max_output_bytes = Math.max(4096, Math.min(262144, max_output_bytes));
+      const G = load({ repos, env, target }), r = resolveTarget(G, target, { db }), query = digest([target, repos, env, db, depth, node_limit, time_ms, max_output_bytes]), cuts = [];
+      let offset = 0;
+      if (cursor) {
+        let c;
+        try {
+          c = JSON.parse(Buffer.from(cursor, "base64url").toString());
+        } catch {
+          throw new Error("invalid impact continuation");
+        }
+        if (c.graph !== G.signature || c.query !== query) throw new Error("impact continuation expired: graph or query changed");
+        if (!Number.isSafeInteger(c.offset) || c.offset < 0) throw new Error("invalid impact continuation offset");
+        offset = c.offset;
+      }
+      const base = { protocol: "dt.impact/v2", identityVersion: ID.protocol, target, env: env || null, graphRevision: G.signature, resolved: r.start.slice(0, 20), resolvedTotal: r.start.length, kind: r.kind, repos: G.keys.length, coverage: { source: "cached-index", exhaustive: false, codeParser: "java-kotlin-static/v1", unknowns: "Dynamic SQL, generated code, reflection and unindexed/runtime dependencies require observations or parser adapters." } };
+      if (!r.start.length) return boundResult({ ...base, complete: false, traversalComplete: false, ambiguous: r.ambiguous || void 0, candidates: (r.candidates || []).slice(0, 20), candidateTotal: r.candidates?.length || 0, gaps: [{ kind: r.ambiguous ? "ambiguous-target" : "unknown-target" }], note: r.ambiguous ? "Select one exact canonical candidate; narrow repos or db to reduce candidates." : `nothing named in the selected cached indexes` }, max_output_bytes);
+      if (project) project(G, r.start);
+      const extra = /* @__PURE__ */ new Map(), facts = [], gaps = [...G.gaps];
+      for (const s of r.start.filter((x) => x.startsWith("column:"))) {
+        const ce = columnEdges(G, s);
+        for (const e of ce.edges) (extra.get(e.to) || extra.set(e.to, []).get(e.to)).push(e);
+        facts.push(...ce.facts);
+        gaps.push(...ce.gaps);
+      }
+      const neighbours = (id, d) => [...G.rev.get(id) || [], ...extra.get(id) || []].map((e) => ({ id: e.from, e })).concat(d === 0 && /^(table|topic|es|column|endpoint|pgfn):/.test(id) ? (G.fwd.get(id) || []).filter((e) => /produced-by|handler/.test(e.kind)).map((e) => ({ id: e.to, e })) : []);
+      const seeds = r.start.slice(0, node_limit), seen = new Map(seeds.map((id) => [id, { depth: 0, via: null }])), queue = [...seeds], started = performance.now();
+      let q = 0, frontier = r.start.slice(node_limit);
+      if (frontier.length) cuts.push("nodes");
+      outer: while (q < queue.length) {
+        const id = queue[q++], s = seen.get(id), next2 = neighbours(id, s.depth).filter((n) => !seen.has(n.id));
+        if (s.depth >= depth) {
+          if (next2.length) {
+            cuts.push("depth");
+            frontier.push(id);
+          }
+          continue;
+        }
+        for (const n of next2) {
+          if (n.id.startsWith("ext:")) {
+            gaps.push({ kind: "unindexed-external-symbol", id: n.id, where: n.e.where });
+            continue;
+          }
+          if (seen.has(n.id)) continue;
+          if (seen.size >= node_limit) {
+            cuts.push("nodes");
+            frontier.push(id, ...queue.slice(q));
+            break outer;
+          }
+          if (performance.now() - started >= time_ms) {
+            cuts.push("time");
+            frontier.push(id, ...queue.slice(q));
+            break outer;
+          }
+          seen.set(n.id, { depth: s.depth + 1, via: { ...n.e, from: id } });
+          queue.push(n.id);
+        }
+      }
+      const items = [];
+      for (const [id, s] of seen) {
+        if (!s.depth) continue;
+        const n = G.nodes.get(id) || { id, kind: kindOf(id), name: id };
+        const { params, methods, fields, ctor, ext, impl, annos, lombok, ...display } = n;
+        items.push({ ...display, depth: s.depth, name: n.name || id, repo: n.repo || s.via.repo, file: n.file || null, line: n.line || s.via.line || null, test: !!n.test, via: `${s.via.kind} ${s.via.from}`, where: s.via.where, access: s.via.access, edge: { kind: s.via.kind, access: s.via.access, ambiguous: s.via.ambiguous, env: s.via.env, db: s.via.db, revision: s.via.revision, syntax: s.via.syntax } });
+      }
+      items.sort((a, b) => a.depth - b.depth || a.test - b.test || a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id));
+      const more = offset + limit < items.length;
+      if (more) cuts.push("output");
+      const reasons = [...new Set(cuts)], traversalComplete = !reasons.some((x) => x !== "output");
+      const resultGaps = [...new Map(gaps.map((g) => [JSON.stringify(g), g])).values()].map((g) => ({ ...g, ...g.candidates ? { candidates: g.candidates.slice(0, 10), candidateTotal: g.candidates.length } : {}, ...g.detail ? { detail: String(g.detail).slice(0, 512) } : {} }));
+      const pick = (k) => items.filter((i) => i.kind === k).map((i) => i.kind === "pgfn" || i.kind === "table" ? i.id : i.id.replace(/^\w+:/, "")).slice(0, 25);
+      if (cursor && !traversalComplete) throw new Error("impact continuation could not reproduce a complete traversal within its budget; increase time_ms or node_limit and restart");
+      const continuation = more && traversalComplete ? Buffer.from(JSON.stringify({ v: 1, graph: G.signature, query, offset: offset + limit })).toString("base64url") : void 0;
+      const next = traversalComplete ? void 0 : { target, env, repos, db, depth: Math.min(32, Math.max(depth + 1, depth * 2)), limit, node_limit: Math.min(1e5, node_limit * 2), time_ms: Math.min(5e3, time_ms * 2) };
+      const out2 = { ...base, complete: !reasons.length && !resultGaps.length, traversalComplete, counts: items.reduce((m, i) => (m[i.kind] = (m[i.kind] || 0) + 1, m), {}), endpoints: pick("endpoint"), topics: pick("topic"), tables: pick("table"), functions: pick("pgfn"), services: pick("svc"), es: pick("es"), tests: [...new Set(items.filter((i) => i.test).map((i) => i.classId || i.id.split("#")[0]))].slice(0, 25), db: facts, items: items.slice(offset, offset + limit), total: items.length, truncated: reasons.length > 0, cutReasons: reasons, frontier: [...new Set(frontier)].slice(0, 20), frontierTotal: new Set(frontier).size, continuation, next, gaps: resultGaps.slice(0, 20), gapTotal: resultGaps.length, summaryTruncated: items.length > 25, maxOutputBytes: max_output_bytes };
+      if (grep) {
+        const raw = G.nodes.get(r.start[0])?.legacyId || target, name = r.kind === "column" ? raw.split(".").pop() : raw.split("#").pop().replace(/\(.*$/, "");
+        try {
+          out2.mentions = name.length >= 3 ? CI.grep(G.keys, name, { limit: 10, perFile: 2 }).hits.map((h) => ({ ...h, text: String(h.text).slice(0, 500) })) : [];
+        } catch {
+          out2.mentions = [];
+        }
+      }
+      trimMetadata(out2, max_output_bytes - 32);
+      while (out2.items.length > 1 && Buffer.byteLength(JSON.stringify(out2)) > max_output_bytes - 512) out2.items.pop();
+      if (offset + out2.items.length < items.length) {
+        out2.complete = false;
+        out2.truncated = true;
+        if (!out2.cutReasons.includes("output")) out2.cutReasons.push("output");
+        if (traversalComplete) out2.continuation = Buffer.from(JSON.stringify({ v: 1, graph: G.signature, query, offset: offset + out2.items.length })).toString("base64url");
+        else out2.pagination = "requires-complete-traversal";
+      }
+      return boundResult(out2, max_output_bytes);
+    }
+    function trimMetadata(out2, budget) {
+      const bytes = () => Buffer.byteLength(JSON.stringify(out2));
+      if (bytes() > budget) {
+        out2.metadataTruncated = true;
+        for (const k of ["mentions", "gaps", "frontier", "endpoints", "topics", "tables", "functions", "services", "tests", "es", "resolved", "candidates", "nearest"]) {
+          if (!Array.isArray(out2[k])) continue;
+          while (out2[k].length > 1 && bytes() > budget) out2[k].pop();
+        }
+      }
+      if (bytes() > budget && out2.gaps?.length) out2.gaps = out2.gaps.map((g) => ({ kind: g.kind }));
+    }
+    function boundResult(out2, max = 32768) {
+      const budget = max - 32;
+      const bytes = () => Buffer.byteLength(JSON.stringify(out2));
+      if (out2.forward && bytes() > budget) {
+        while (out2.forward.effects.length && bytes() > budget) {
+          out2.forward.effects.pop();
+          out2.forward.omitted++;
+        }
+        if (bytes() > budget) out2.forward = { staticOnly: true, gaps: [{ kind: "effect-output-cut" }], effects: [] };
+      }
+      trimMetadata(out2, budget);
+      if (bytes() > budget) {
+        for (const k of ["mentions", "nearest", "frontier", "endpoints", "topics", "tables", "functions", "services", "tests", "es", "candidates"]) if (Array.isArray(out2[k])) out2[k] = [];
+      }
+      if (bytes() > budget) {
+        out2.outputBudgetExceeded = true;
+        out2.complete = false;
+        out2.truncated = true;
+        out2.items = [];
+        out2.continuation = void 0;
+        out2.next = { target: out2.target, env: out2.env, max_output_bytes: Math.min(262144, max * 2) };
+      }
+      if (bytes() > budget) throw new Error("impact identity/metadata exceeds max_output_bytes; narrow the target or raise the result budget");
+      out2.outputBytes = bytes();
+      out2.outputBytes = bytes();
+      if (bytes() > max) throw new Error("impact response exceeds its byte budget");
+      return out2;
+    }
+    function loadLegacy(opts = {}) {
+      const G = load(opts), names = /* @__PURE__ */ new Map(), legacy = { ...G, nodes: /* @__PURE__ */ new Map(), classes: /* @__PURE__ */ new Map(), rev: /* @__PURE__ */ new Map(), fwd: /* @__PURE__ */ new Map(), legacyAmbiguities: new Map([...G.aliases].filter(([name, ids]) => name.includes("#") && !name.includes("(") && ids.size > 1)) };
+      for (const [id, c] of G.classes) {
+        if (names.has(c.legacyId)) throw new Error(`Ambiguous legacy class ${c.legacyId}; choose one repo/revision with repos. Candidates: ${names.get(c.legacyId)}, ${id}`);
+        names.set(c.legacyId, id);
+        legacy.classes.set(c.legacyId, { ...c, id: c.legacyId });
+      }
+      const old = (id) => G.nodes.get(id)?.legacyId || id;
+      for (const [id, n] of G.nodes) {
+        const k = old(id);
+        if (!legacy.nodes.has(k)) legacy.nodes.set(k, { ...n, id: k });
+      }
+      for (const rows of G.fwd.values()) for (const e of rows) {
+        const x = { ...e, from: old(e.from), to: old(e.to) };
+        (legacy.fwd.get(x.from) || legacy.fwd.set(x.from, []).get(x.from)).push(x);
+        (legacy.rev.get(x.to) || legacy.rev.set(x.to, []).get(x.to)).push(x);
+      }
+      return legacy;
+    }
+    module2.exports = { load, loadLegacy, impact, resolveTarget, columnEdges, boundResult };
+  }
+});
+
+// lib/flows.js
+var require_flows = __commonJS({
+  "lib/flows.js"(exports2, module2) {
+    var X = require_extract();
+    var ENTRY_ANNOS = { Scheduled: "scheduled", EventListener: "event", TransactionalEventListener: "event", RabbitListener: "queue", JmsListener: "queue", SqsListener: "queue" };
+    var EXT = [
+      [/kafka\.core\.KafkaTemplate|StreamBridge|KafkaProducer|ReactiveKafkaProducerTemplate/, "kafka"],
+      [/RestTemplate|WebClient|RestClient|HttpClient|OkHttpClient|feign\./, "http"],
+      [/JdbcTemplate|JdbcClient|EntityManager|DataSource|JdbcOperations|MongoTemplate|R2dbcEntityTemplate/, "db"],
+      [/ElasticsearchOperations|ElasticsearchClient|RestHighLevelClient/, "es"],
+      [/RabbitTemplate|JmsTemplate|AmqpTemplate|SqsTemplate/, "queue"],
+      [/RedisTemplate|StringRedisTemplate|CacheManager/, "cache"],
+      [/ApplicationEventPublisher/, "event"]
+    ];
+    var SKIP_TYPES = /^(String|int|long|boolean|Integer|Long|Boolean|double|Double|Duration|BigDecimal)$/;
+    var base = (t) => String(t || "").replace(/<[\s\S]*$/, "").trim();
+    var elem = (t) => (String(t).match(/^(?:java\.util\.)?(?:List|Set|Collection|Iterable|Optional|ObjectProvider|Provider)\s*<\s*(?:\?\s*extends\s+)?([\w$.]+)/) || [])[1];
+    function flows(keys, { config = {}, maxDepth = 14, inventory = false, selected } = {}) {
+      const G = require_impact().loadLegacy({ repos: keys });
+      const unresolved = /* @__PURE__ */ new Set();
+      const resolve2 = X.resolver(config, unresolved);
+      const own = (id) => id && id.startsWith("ext:") && G.classes.has(id.slice(4)) ? id.slice(4) : id;
+      const cls = (methodId) => G.classes.get(methodId.split("#")[0]);
+      const entries = [];
+      for (const [from2, list] of G.fwd) {
+        for (const e of list) {
+          if (e.kind === "handler" && from2.startsWith("endpoint:")) entries.push({ entry: from2.slice(9), kind: "http", method: e.to });
+          if (e.kind === "consumes") entries.push({ entry: `kafka ${resolve2(e.to.slice(6))}`, kind: "kafka", method: from2, topic: resolve2(e.to.slice(6)) });
+        }
+      }
+      for (const c of G.classes.values()) {
+        if (c.test) continue;
+        for (const m of c.methods) for (const a of m.annos || []) if (ENTRY_ANNOS[a]) entries.push({ entry: `${ENTRY_ANNOS[a]} ${c.name}#${m.name}`, kind: ENTRY_ANNOS[a], method: `${c.id}#${m.name}` });
+      }
+      const seenEntry = /* @__PURE__ */ new Set();
+      const unique = entries.filter((e) => {
+        const k = `${e.entry}|${e.method}`;
+        if (seenEntry.has(k)) return false;
+        seenEntry.add(k);
+        return true;
+      });
+      if (inventory) return unique.flatMap((e) => {
+        const c = cls(e.method);
+        const matches = c?.methods.filter((m) => m.name === e.method.split("#")[1]) || [];
+        return (matches.length ? matches : [{}]).map((m) => ({ ...e, file: c?.file, repo: c?.repo, line: m.startLine, overloaded: matches.length > 1 || void 0 }));
+      });
+      return (selected ? unique.filter((e) => e.method === selected.method && e.entry === selected.entry) : unique).map((e) => ({ ...e, ...walk(G, e.method, { resolve: resolve2, own, cls, maxDepth, config }) }));
+    }
+    function walk(G, start, { resolve: resolve2, own, cls, maxDepth = 14 }) {
+      const depth = /* @__PURE__ */ new Map([[start, 0]]);
+      const order = [start];
+      for (let i = 0; i < order.length; i++) {
+        const id = order[i];
+        if (G.legacyAmbiguities?.has(id)) throw new Error(`Overloaded flow method ${id} requires a signature-aware flow adapter; inspect exact canonical impact candidates: ${[...G.legacyAmbiguities.get(id)].join(", ")}`);
+        if (depth.get(id) >= maxDepth) continue;
+        for (const e of G.fwd.get(id) || []) {
+          if (e.kind !== "calls" && e.kind !== "dispatch") continue;
+          const to = own(e.to);
+          if (!to.includes("#") || to.startsWith("ext:") || depth.has(to) || !cls(to)) continue;
+          depth.set(to, depth.get(id) + 1);
+          order.push(to);
+        }
+      }
+      const out2 = { produces: [], http: [], tables: [], functions: [], es: [], external: [] };
+      for (const id of order) for (const e of G.fwd.get(id) || []) if (e.kind === "possible-advice") {
+        (out2.possibleAdvice ||= []).push({ target: id, advice: e.to, phase: e.phase, where: e.where, repo: e.repo });
+      }
+      const push = (list, v) => {
+        if (!list.some((x) => JSON.stringify(x) === JSON.stringify(v))) list.push(v);
+      };
+      const table2 = (v) => {
+        const x = out2.tables.find((t) => t.table === v.table && t.access === v.access);
+        if (x) {
+          if (v.at && !x.at.includes(v.at)) x.at.push(v.at);
+          if (v.via && !x.via.includes(v.via)) x.via.push(v.via);
+        } else out2.tables.push({ table: v.table, access: v.access, via: v.via ? [v.via] : [], at: v.at ? [v.at] : [] });
+      };
+      for (const m of order) {
+        for (const e of G.fwd.get(m) || []) {
+          const to = own(e.to);
+          if (to.startsWith("table:")) table2({ table: to.slice(6), access: e.kind, at: e.where });
+          else if (to.startsWith("pgfn:")) push(out2.functions, { function: to.slice(5), at: e.where });
+          else if (to.startsWith("es:")) push(out2.es, { index: resolve2(to.slice(3)), at: e.where });
+          else if (to.startsWith("endpoint:")) push(out2.http, { call: to.slice(9), via: m.split(".").pop(), at: e.where });
+          else if (e.kind === "calls" && to.startsWith("ext:")) {
+            const t = to.slice(4).replace(/#.*$/, ""), kind = (EXT.find(([re2]) => re2.test(t)) || [])[1];
+            if (kind) push(out2.external, { kind, type: t.split(".").pop(), call: to.split("#")[1], arity: e.arity, from: m.split(".").pop(), at: e.where });
+          } else if (e.kind === "calls" && cls(to)?.role === "repository") {
+            const repo = cls(to);
+            for (const r of G.fwd.get(repo.id) || []) if (r.kind === "repository") {
+              const ent = G.classes.get(own(r.to));
+              if (ent?.table) table2({ table: ent.table, access: /^(save|delete|update|insert|persist|remove)/i.test(to.split("#")[1]) ? "write" : "read", via: `${repo.name}.${to.split("#")[1]}`, at: e.where });
+            }
+          }
+        }
+        for (const e of G.rev.get(m) || []) if (e.kind === "produced-by") push(out2.produces, { topic: resolve2(e.from.slice(6)), raw: e.from.slice(6) !== resolve2(e.from.slice(6)) ? e.from.slice(6) : void 0, from: m.split(".").pop(), at: e.where });
+      }
+      const beans = [];
+      for (const m of order) {
+        const c = cls(m);
+        if (c && c.kind === "class" && (c.bean || c.role === "controller" || c.role === "listener") && !beans.some((b) => b.id === c.id)) beans.push(c);
+      }
+      const DATA = /^(JdbcTemplate|NamedParameterJdbcTemplate|JdbcOperations|NamedParameterJdbcOperations|JdbcClient|DataSource|EntityManager)$/;
+      const onlyReads = (b) => {
+        const ms = order.filter((m) => m.startsWith(`${b.id}#`));
+        const acc = ms.flatMap((m) => (G.fwd.get(m) || []).filter((e) => String(e.to).startsWith("table:")).map((e) => e.kind));
+        return ms.length > 0 && acc.length > 0 && acc.every((k) => k === "read");
+      };
+      const daos = new Set(beans.filter((b) => b.role !== "controller" && b.role !== "listener" && [...b.bean ? b.ctor || [] : [], ...(b.fields || []).filter((f) => f.inject)].some((d) => DATA.test(base(d.type))) && onlyReads(b)).map((b) => b.id));
+      for (let i = beans.length - 1; i >= 0; i--) if (daos.has(beans[i].id)) beans.splice(i, 1);
+      const beanIds = new Set(beans.map((b) => b.id));
+      const infra = /* @__PURE__ */ new Set();
+      const implemented = (typeId) => beans.some((b) => (b.impl || []).map(own).includes(typeId) || (b.ext || []).map(own).includes(typeId));
+      const mocks = [], properties = [];
+      for (const b of beans) {
+        const deps = [...b.bean ? b.ctor || [] : [], ...(b.fields || []).filter((f) => f.inject)];
+        for (const d of deps) {
+          if (d.value) {
+            if (!properties.some((p) => p.key === d.value)) {
+              const v = resolve2(`\${${d.value}}`);
+              properties.push({ key: d.value, value: v === `\${${d.value}}` ? null : v, hasDefault: !!d.valueDefault, bean: b.name });
+            }
+            continue;
+          }
+          if (SKIP_TYPES.test(base(d.type))) continue;
+          if (/^(ObjectMapper|JsonMapper)$/.test(base(d.type))) {
+            infra.add("jackson");
+            continue;
+          }
+          const tid = own(d.typeId);
+          const el = elem(d.type);
+          if (el) {
+            continue;
+          }
+          if (tid && (beanIds.has(tid) || implemented(tid))) continue;
+          const dc = tid && G.classes.get(tid);
+          const why = dc ? dc.role === "repository" || daos.has(tid) ? daos.has(tid) ? "DAO (database)" : "repository (database)" : dc.role === "feign" ? "Feign client (HTTP)" : dc.kind === "interface" ? "interface with no implementation on this flow" : "bean not on this flow" : `external (${(EXT.find(([re2]) => re2.test(String(tid || d.type))) || [, "library"])[1]})`;
+          if (!mocks.some((x) => base(x.type) === base(d.type))) mocks.push({ type: d.type, typeId: tid || null, name: d.name, why, for: b.name });
+        }
+      }
+      const chain = order.map((m) => ({ method: m, depth: depth.get(m), repo: G.nodes.get(m)?.repo || cls(m)?.repo, at: G.nodes.get(m) ? `${G.nodes.get(m).file}:${G.nodes.get(m).line}` : null }));
+      return { chain, out: out2, beans: beans.map((b) => ({ id: b.id, name: b.name, role: b.role, repo: b.repo, file: b.file })), mocks, properties, infra: [...infra] };
+    }
+    function from(keys, methodId, { config = {} } = {}) {
+      const G = require_impact().loadLegacy({ repos: keys });
+      const resolve2 = X.resolver(config, /* @__PURE__ */ new Set());
+      const own = (id) => id && id.startsWith("ext:") && G.classes.has(id.slice(4)) ? id.slice(4) : id;
+      return { entry: methodId, kind: "method", method: methodId, ...walk(G, methodId, { resolve: resolve2, own, cls: (m) => G.classes.get(m.split("#")[0]) }) };
+    }
+    function serviceConfig(root) {
+      const files = X.walk(root).filter((f) => /\.(ya?ml|properties)$/.test(f.path));
+      return X.loadConfig(files).merged;
+    }
+    module2.exports = { flows, from, walk, serviceConfig };
+  }
+});
+
+// lib/library-budget.js
+var require_library_budget = __commonJS({
+  "lib/library-budget.js"(exports2, module2) {
+    var E = require_execution();
+    async function bounded(title, ms, work) {
+      E.check();
+      if (ms <= 0) throw Error(title + " exceeded the library graph time budget");
+      const controller = new AbortController();
+      const timeout = title + " timed out after " + ms + " ms";
+      const timer = setTimeout(() => controller.abort(Error(timeout)), ms);
+      try {
+        return await E.run({ kind: "library", title, signal: controller.signal }, async () => {
+          const signal = E.signal();
+          let stop;
+          const interrupted = new Promise((_, reject) => {
+            stop = () => reject(E.abortError(signal.reason));
+            signal.addEventListener("abort", stop, { once: true });
+          });
+          try {
+            return await Promise.race([interrupted, work(signal)]);
+          } finally {
+            signal.removeEventListener("abort", stop);
+          }
+        });
+      } catch (e) {
+        E.check();
+        if (controller.signal.aborted) throw Error(timeout);
+        throw e;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    module2.exports = { bounded };
+  }
+});
+
+// lib/route-index.js
+var require_route_index = __commonJS({
+  "lib/route-index.js"(exports2, module2) {
+    var fs3 = require("node:fs");
+    var path3 = require("node:path");
+    var C = require_config();
+    var { readJson, fileStamp } = require_util2();
+    var detected = /* @__PURE__ */ new Map();
+    var overlaid = /* @__PURE__ */ new Map();
+    function files() {
+      try {
+        return fs3.readdirSync(C.PATHS.passports, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => ({ name: d.name, file: path3.join(C.PATHS.passports, d.name, "passport.json") })).filter((d) => fs3.existsSync(d.file));
+      } catch (e) {
+        if (e.code === "ENOENT") return [];
+        throw e;
+      }
+    }
+    function project(p) {
+      if (!p?.service || !p.effective || typeof p.effective !== "object" || Array.isArray(p.effective)) throw Object.assign(Error("Cached passport endpoint attribution is unavailable"), { code: "DT_PASSPORT_INVALID" });
+      return { service: p.service, env: p.env, repo: p.repo ? Object.fromEntries(["project", "repo", "sha", "ref"].filter((k) => p.repo[k] !== void 0).map((k) => [k, p.repo[k]])) : void 0, effective: { endpoints: p.effective.endpoints || [] } };
+    }
+    function readProjection(file) {
+      if (fs3.statSync(file).size < 524288) return project(readJson(file));
+      const r = new (require_pgstore()).Reader(file), p = {};
+      try {
+        r.object((key) => {
+          if (key === "service" || key === "env") p[key] = r.value();
+          else if (key === "repo") {
+            r.space();
+            if (r.peek() === 110) {
+              r.value();
+              return;
+            }
+            p.repo = {};
+            r.object((k) => {
+              if (["project", "repo", "sha", "ref"].includes(k)) p.repo[k] = r.value();
+              else r.skip();
+            });
+          } else if (key === "effective") {
+            p.effective = {};
+            r.object((k) => {
+              if (k === "endpoints") p.effective.endpoints = r.value();
+              else r.skip();
+            });
+          } else r.skip();
+        });
+        r.space();
+        if (r.peek() !== void 0) throw Error("Trailing JSON data");
+        return project(p);
+      } finally {
+        r.close();
+      }
+    }
+    function save(p, file = path3.join(C.PATHS.passports, require_util2().safeName(p.service), "passport.json")) {
+      const value = project(p), stamp = fileStamp(file), sidecar = path3.join(C.PATHS.cache, "api-passports", path3.basename(path3.dirname(file)) + ".json");
+      require_atomic_file().atomicFile(sidecar, JSON.stringify({ version: 1, stamp, value }) + "\n");
+      return value;
+    }
+    function get({ name, file }) {
+      const stamp = fileStamp(file), hit = detected.get(file);
+      if (hit?.stamp === stamp) return hit.value;
+      const sidecar = path3.join(C.PATHS.cache, "api-passports", name + ".json"), saved = readJson(sidecar);
+      let value;
+      if (saved?.stamp === stamp && saved.version === 1) value = saved.value;
+      else {
+        value = readProjection(file);
+        try {
+          require_atomic_file().atomicFile(sidecar, JSON.stringify({ version: 1, stamp, value }) + "\n");
+        } catch (e) {
+          require_trace4().note("Endpoint cache could not be saved: " + e.code);
+        }
+      }
+      detected.set(file, { stamp, value });
+      while (detected.size > 2048) detected.delete(detected.keys().next().value);
+      return value;
+    }
+    function signature({ manual = true, env } = {}) {
+      const overrides = require_overrides();
+      return files().map((row) => {
+        const stamp = fileStamp(row.file);
+        return row.name + ":" + stamp + (manual ? ":" + overrides.signature(get(row), { env }) : "");
+      }).join("|");
+    }
+    function passports({ manual = true, env } = {}) {
+      const A = require_access(), overrides = require_overrides();
+      return files().map((row) => {
+        const p = get(row);
+        if (!manual) return p;
+        const revision = overrides.signature(p, { env });
+        if (!revision) return p;
+        const key = A.current().scopeKey + "\0" + (env || "") + "\0" + row.file, stamp = fileStamp(row.file) + ":" + revision, hit = overlaid.get(key);
+        if (hit?.stamp === stamp) return hit.value;
+        const value = project(overrides.apply(p, { env }));
+        overlaid.set(key, { stamp, value });
+        while (overlaid.size > 1024) overlaid.delete(overlaid.keys().next().value);
+        return value;
+      });
+    }
+    module2.exports = { files, project, readProjection, save, passports, signature };
+  }
+});
+
+// lib/passport/index.js
+var require_passport = __commonJS({
+  "lib/passport/index.js"(exports2, module2) {
+    var fs3 = require("fs");
+    var path3 = require("path");
+    var { ROOT, getPersonal } = require_config();
+    var { readJson, writeJson } = require_util2();
+    var limit = require_limit();
+    var { extract } = require_extract();
+    var DIR = require_config().PATHS.passports;
+    var MAX_LIBS = 25;
+    var safe = (s) => String(s).replace(/[^\w.@-]/g, "_");
+    var file = (service) => path3.join(DIR, safe(service), "passport.json");
+    function sourceOnly(passport) {
+      if (!passport || !Object.hasOwn(passport, "deployed")) return passport;
+      const { deployed, ...source } = passport;
+      return source;
+    }
+    function loadDetected(service) {
+      return sourceOnly(readJson(file(service)));
+    }
+    function load(service, selectors) {
+      return require_overrides().apply(loadDetected(service), selectors);
+    }
+    function repoMap() {
+      return readJson(path3.join(DIR, "_repos.json"), {});
+    }
+    function rememberRepo(service, project, repo) {
+      const m = repoMap();
+      m[service] = { project, repo };
+      writeJson(path3.join(DIR, "_repos.json"), m);
+    }
+    async function bb(fn) {
+      await limit.take("bitbucket");
+      return fn();
+    }
+    async function resolveRepo(service, explicit) {
+      if (explicit) {
+        const [project, repo] = explicit.split("/");
+        if (!project || !repo) throw new Error(`repo must be PROJECT/slug, got "${explicit}"`);
+        return { project: project.toUpperCase(), repo };
+      }
+      const known = repoMap()[service];
+      if (known) return known;
+      const atl = require_atlassian();
+      const base = service.replace(/-(service|svc|app)$/, "");
+      const found = await bb(() => atl.repos(base));
+      const norm = (s) => s.toLowerCase().replace(/[-_]/g, "");
+      const exact = found.filter((r) => r.repo === service);
+      const close = found.filter((r) => [service, base, `${base}-service`].map(norm).includes(norm(r.repo)));
+      const pick = exact.length === 1 ? exact[0] : close.length === 1 ? close[0] : found.length === 1 ? found[0] : null;
+      if (!pick) {
+        const list2 = found.slice(0, 15).map((r) => `${r.project}/${r.repo}`);
+        throw new Error(found.length ? `Several repos match "${service}": ${list2.join(", ")}. Call again with repo="PROJECT/slug".` : `No Bitbucket repo matches "${service}". Pass repo="PROJECT/slug".`);
+      }
+      return { project: pick.project, repo: pick.repo };
+    }
+    async function deployedSha(env, service) {
+      await limit.take(`consul:${env}`);
+      const info = await require_consul().service(env, service);
+      if (!info.instances) throw new Error(`Consul: "${service}" not found in ${env}${info.matches?.length ? ` (did you mean ${info.matches.slice(0, 5).join(", ")}?)` : ""}`);
+      for (const i of info.instances) {
+        if (!i.version) continue;
+        let sha = null;
+        try {
+          const j = JSON.parse(i.version);
+          const flat = JSON.stringify(j);
+          sha = (flat.match(/"(?:git\.commit\.id(?:\.full)?|commit(?:Id|Hash|_id)?|sha|revision|gitCommit|id)"\s*:\s*"([0-9a-f]{7,40})"/i) || [])[1];
+        } catch {
+        }
+        sha = sha || (i.version.match(/\b[0-9a-f]{40}\b/) || i.version.match(/\b[0-9a-f]{7,12}\b/) || [])[0];
+        if (sha) return { sha, instance: `${i.address}:${i.port}`, version: i.version.slice(0, 300) };
+      }
+      throw new Error(`No git sha in /version of ${service} in ${env}`);
+    }
+    var keyOf = {
+      endpoints: (e) => `${e.method} ${e.path}`,
+      consumes: (c) => c.topic,
+      produces: (c) => c.topic,
+      tables: (t) => `${t.table} (${t.access})`,
+      calls: (f) => `${f.client} ${f.method} ${f.path}`,
+      dependencies: (d) => `${d.groupId}:${d.artifactId}@${d.version || "?"}`
+    };
+    function sets(p) {
+      const e = p.effective;
+      return {
+        endpoints: new Set(e.endpoints.map(keyOf.endpoints)),
+        consumes: new Set(e.consumes.map(keyOf.consumes)),
+        produces: new Set(e.produces.map(keyOf.produces)),
+        tables: new Set(e.tables.map(keyOf.tables)),
+        calls: new Set(e.calls.map(keyOf.calls)),
+        dependencies: new Set([...p.dependencies.internal, ...p.dependencies.external].map(keyOf.dependencies))
+      };
+    }
+    function diff(prev, next) {
+      if (!prev) return null;
+      const a = sets(prev), b = sets(next), out2 = { fromSha: prev.repo?.sha, toSha: next.repo?.sha };
+      let any = false;
+      for (const k of Object.keys(b)) {
+        const added = [...b[k]].filter((x) => !a[k].has(x)), removed = [...a[k]].filter((x) => !b[k].has(x));
+        if (added.length || removed.length) {
+          out2[k] = { added, removed };
+          any = true;
+        }
+      }
+      out2.none = !any;
+      return out2;
+    }
+    var uniqBy = (arr, f) => {
+      const s = /* @__PURE__ */ new Set();
+      return arr.filter((x) => {
+        const k = f(x);
+        if (s.has(k)) return false;
+        s.add(k);
+        return true;
+      });
+    };
+    var SUFFIXES = /-(spring-boot-starter|boot-starter|starter|autoconfigure|auto-configure|core|api|client|common|commons|lib|library|module|parent|bom)$/;
+    function libraryRepoNames(dep) {
+      const a = dep.artifactId;
+      const names = [a];
+      const parts = a.split("-");
+      for (let n = parts.length - 1; n >= 1; n--) {
+        const x = parts.slice(0, n).join("-");
+        if (x.length >= 3) names.push(x);
+      }
+      let stripped = a;
+      while (SUFFIXES.test(stripped)) {
+        stripped = stripped.replace(SUFFIXES, "");
+        names.push(stripped);
+      }
+      const g = String(dep.groupId || "").split(".");
+      if (g.length >= 3) names.push(g.slice(-1)[0], g.slice(-2).join("-"));
+      return [...new Set(names.filter((x) => x && x.length >= 3))];
+    }
+    function mappedRepo(dep) {
+      const map = getPersonal().libraryRepos || {};
+      const glob = (g) => new RegExp(`^${String(g).split("*").map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
+      for (const [pat, repo] of Object.entries(map)) {
+        const hit = pat.includes(":") ? glob(pat).test(`${dep.groupId}:${dep.artifactId}`) : glob(pat).test(dep.artifactId);
+        if (hit) {
+          const [project, slug, ...mod] = String(repo).split("/");
+          if (project && slug) return { project: project.toUpperCase(), repo: slug, module: mod.join("/") || null, via: `passports.libraryRepos "${pat}"` };
+        }
+      }
+      return null;
+    }
+    async function findLibraryRepo(dep, searches) {
+      const mapped = mappedRepo(dep);
+      if (mapped) return mapped;
+      const hits = require_bbindex().lookup(dep);
+      const pick = (hits2) => {
+        const h = hits2[0];
+        const close = hits2.slice(1).filter((x) => x.score === h.score);
+        const alternatives = close.slice(0, 3).map((x) => [x.project, x.repo, x.module].filter(Boolean).join("/"));
+        const ambiguity = alternatives.length ? " (also " + alternatives.join(", ") + "; map one in passports.libraryRepos)" : "";
+        return { project: h.project, repo: h.repo, module: h.module, via: "bitbucket index: " + h.why + ambiguity };
+      };
+      if (hits[0]?.score >= 80) return pick(hits);
+      const atl = require_atlassian();
+      const norm = (x) => x.toLowerCase().replace(/[-_.]/g, "");
+      const tried = [];
+      const seen = /* @__PURE__ */ new Map();
+      for (const name of libraryRepoNames(dep)) {
+        const searchKey = "name:" + name;
+        if (!searches.has(searchKey)) searches.set(searchKey, bb(() => atl.repos(name)));
+        tried.push(name);
+        const found = await searches.get(searchKey);
+        for (const r of [...found.filter((x) => x.repo === name || norm(x.repo) === norm(name)), ...found]) if (!seen.has(`${r.project}/${r.repo}`)) seen.set(`${r.project}/${r.repo}`, r);
+      }
+      const cand = [...seen.values()].slice(0, 10);
+      if (cand.length) {
+        const B2 = require_bbindex();
+        const entries = await require_trace4().step("verify library repos", () => B2.indexSome(cand, { shared: searches }), `${dep.artifactId}: ${cand.map((c) => `${c.project}/${c.repo}`).join(", ")}`);
+        const ok = B2.lookup(dep, { repos: entries }).filter((h) => h.score >= 80);
+        if (ok.length) return pick(ok);
+        const failed = entries.filter((e) => e.error);
+        if (failed.length === entries.length) {
+          const err2 = new Error(`no verified Bitbucket repo for ${dep.artifactId}: the candidates (${cand.map((c) => `${c.project}/${c.repo}`).join(", ")}) could not be looked at (${failed[0].error.slice(0, 160)}). Map it in config.json: passports.libraryRepos { "${dep.artifactId}": "PROJECT/repo[/module]" }`);
+          err2.candidates = cand.map((c) => `${c.project}/${c.repo}`);
+          throw err2;
+        }
+      }
+      const B = require_bbindex();
+      if (!B.load().builtAt) {
+        const key = "index:aggregators";
+        if (!searches.has(key)) searches.set(key, bb(async () => {
+          const repos = await atl.repos("");
+          return B.indexSome(repos.filter((r) => /(starter|common|shared|models?|platform|libraries|libs|contracts)/i.test(r.repo)).slice(0, 8), { shared: searches });
+        }));
+        const extra = await searches.get(key);
+        const ok = B.lookup(dep, { repos: extra }).filter((h) => h.score >= 80);
+        if (ok.length) return pick(ok);
+        for (const r of extra) seen.set(r.project + "/" + r.repo, r);
+      }
+      const candidates = [...seen.keys()].slice(0, 8);
+      const indexed = B.load().builtAt;
+      const detail = seen.size ? "; looked inside " + candidates.join(", ") : "";
+      const err = new Error(`no Bitbucket repo declares ${dep.artifactId} (searched ${tried.join(", ")}${detail}${indexed ? ", catalog " + indexed.slice(0, 10) : ""}). Use library_search with artifact and optional repo, or ask for PROJECT/repo and module path for passports.libraryRepos.`);
+      err.candidates = candidates;
+      throw err;
+    }
+    function findModule(root, artifactId, repoName) {
+      const short = repoName && artifactId.startsWith(`${repoName}-`) ? artifactId.slice(repoName.length + 1) : null;
+      const hits = [];
+      const visit = (dir, depth) => {
+        let ents;
+        try {
+          ents = fs3.readdirSync(dir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        const names = new Set(ents.map((e) => e.name));
+        const rel = path3.relative(root, dir).split(path3.sep).join("/");
+        if (names.has("pom.xml")) {
+          const self2 = require_extract().parsePom(fs3.readFileSync(path3.join(dir, "pom.xml"), "utf8")).self;
+          if (self2.artifactId === artifactId) hits.push({ dir: rel, score: 3 });
+        }
+        const gradle = ["build.gradle", "build.gradle.kts"].find((n) => names.has(n));
+        if (gradle) {
+          const text = fs3.readFileSync(path3.join(dir, gradle), "utf8");
+          if (require_bbindex().gradleIdentity(text).artifactId === artifactId) hits.push({ dir: rel, score: 3 });
+          else if (rel && path3.basename(dir) === artifactId) hits.push({ dir: rel, score: 2 });
+          else if (rel && short && path3.basename(dir) === short) hits.push({ dir: rel, score: 1 });
+        }
+        if (depth < 4) {
+          for (const e of ents) if (e.isDirectory() && !e.name.startsWith(".") && !["src", "target", "build", "node_modules", "gradle", "out"].includes(e.name)) visit(path3.join(dir, e.name), depth + 1);
+        }
+      };
+      visit(root, 0);
+      hits.sort((a, b) => b.score - a.score || a.dir.length - b.dir.length);
+      return hits.length ? hits[0].dir : null;
+    }
+    function underModule(x, mod) {
+      if (!mod) return x;
+      if (Array.isArray(x)) return x.map((v) => underModule(v, mod));
+      if (x && typeof x === "object") return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, k === "file" && typeof v === "string" && v !== "config" ? `${mod}/${v}` : underModule(v, mod)]));
+      return x;
+    }
+    async function branchDeclaring(repo, version, heads, { cache = /* @__PURE__ */ new Map(), stats = {} } = {}) {
+      const atl = require_atlassian(), E = require_execution(), cfg = getPersonal();
+      const rank = (b) => /^(main|master)$/.test(b) ? 0 : /^(develop|dev|development)$/.test(b) ? 1 : /^release[/-]/.test(b) ? 2 : 3;
+      const branches = [...heads].sort((a, b) => rank(a) - rank(b) || b.localeCompare(a)).slice(0, cfg.libraryVersionMaxBranches);
+      const dirs = [...new Set([repo.module, ""].filter((v2) => v2 !== null && v2 !== void 0))];
+      const files = dirs.flatMap((d) => ["build.gradle", "build.gradle.kts", "gradle.properties", "pom.xml"].map((f) => d ? `${d}/${f}` : f));
+      const budget = AbortSignal.timeout(cfg.libraryVersionTimeoutMs), signal = AbortSignal.any([budget, E.signal()].filter(Boolean));
+      const v = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), deadline = Date.now() + cfg.libraryVersionTimeoutMs;
+      const declares = (text, file2) => {
+        if (/pom\.xml$/.test(file2)) return new RegExp(`<version>\\s*${v}\\s*</version>`).test(String(text).replace(/<(parent|dependencies|dependencyManagement|build|plugins)>[\s\S]*?<\/\1>/g, ""));
+        const source = String(text).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+        return new RegExp(`(?:^|[;{}\\n])\\s*(?:(?:project|rootProject)\\.)?version\\s*[=:]?\\s*\\(?\\s*["']?${v}["']?\\s*\\)?\\s*(?=$|[;{}\\r\\n])`, "m").test(source);
+      };
+      const awaitRead = (promise) => new Promise((resolve2, reject) => {
+        const abort = () => reject(E.abortError(signal.reason));
+        if (signal.aborted) return abort();
+        signal.addEventListener("abort", abort, { once: true });
+        Promise.resolve(promise).then(resolve2, reject).finally(() => signal.removeEventListener("abort", abort));
+      });
+      stats.requests = 0;
+      stats.branches = 0;
+      let next = Date.now();
+      for (const branch of branches) {
+        stats.branches++;
+        for (const file2 of files) {
+          E.check();
+          if (signal.aborted) {
+            stats.stopped = "time budget";
+            return null;
+          }
+          const key = `file:${repo.project}/${repo.repo}@${branch}:${file2}`;
+          if (!cache.has(key)) {
+            if (stats.requests >= cfg.libraryVersionMaxRequests) {
+              stats.stopped = "request budget";
+              return null;
+            }
+            stats.requests++;
+            const wait = Math.max(0, next - Date.now());
+            next = Math.max(next, Date.now()) + 1e3 / cfg.indexRatePerSec;
+            try {
+              if (wait) await require_limit().sleep(wait, signal);
+            } catch (e) {
+              E.check();
+              stats.stopped = "time budget";
+              return null;
+            }
+            cache.set(key, Promise.resolve().then(() => atl.file(repo.project, repo.repo, file2, { at: `refs/heads/${branch}`, signal, timeout: Math.max(1, deadline - Date.now()) })).catch(() => null));
+          }
+          let text;
+          try {
+            text = await awaitRead(cache.get(key));
+          } catch (e) {
+            E.check();
+            if (signal.aborted) {
+              stats.stopped = "time budget";
+              return null;
+            }
+            continue;
+          }
+          if (text !== null && declares(text, file2)) return { branch, file: file2 };
+        }
+      }
+      if (heads.size > branches.length) stats.stopped = "branch budget";
+      return null;
+    }
+    var cpu = (fn, args) => require_isolate().exec("passport", fn, args);
+    function extractSource(root) {
+      return extract(root, { internalGroups: getPersonal().internalGroups });
+    }
+    function analyzeLibrary(root, key, meta, mod) {
+      const raw = extractSource(root), notes = [];
+      let index = key;
+      try {
+        const built = require_codeindex().build(root, key, meta, { extracted: raw });
+        index = built.revisionKey || key;
+      } catch (e) {
+        notes.push(`code index: ${e.message}`);
+      }
+      return { ex: underModule(raw, mod), index, notes };
+    }
+    function analyzeService(info, ex, libs) {
+      const key = `${info.project}/${info.repo}`, out2 = {};
+      try {
+        const built = require_codeindex().build(info.path, key, { project: info.project, repo: info.repo, ref: info.ref, sha: info.sha, service: info.service, libs: libs.filter((l) => l.index).map((l) => ({ index: l.index, artifactId: l.artifactId, version: l.version })) }, { extracted: ex });
+        out2.codeIndex = built.revisionKey || key;
+      } catch (e) {
+        out2.codeIndex = { error: e.message };
+      }
+      try {
+        const F = require_flows();
+        out2.flows = F.flows([typeof out2.codeIndex === "string" ? out2.codeIndex : key, ...libs.filter((l) => l.index).map((l) => l.index)], { config: F.serviceConfig(info.path) }).map(flowSummary);
+      } catch (e) {
+        out2.flows = { error: e.message };
+      }
+      return out2;
+    }
+    function refreshCatalogs() {
+      for (const env of require_config().envNames()) require_catalog().build(env);
+      return true;
+    }
+    async function fetchLibrary(dep, git, searches, log, hint) {
+      let repo;
+      try {
+        repo = hint || await findLibraryRepo(dep, searches);
+      } catch (e) {
+        return { ...dep, error: e.message, candidates: e.candidates || [] };
+      }
+      const key = "checkout:" + repo.project + "/" + repo.repo;
+      log("repository " + repo.project + "/" + repo.repo + (repo.module ? "/" + repo.module : ""));
+      const previous = searches.get(key) || Promise.resolve();
+      const next = previous.then(() => readLibrary(dep, repo, git, searches, log));
+      searches.set(key, next.catch(() => {
+      }));
+      return next;
+    }
+    function verifyModule(dir, dep, automatic = false) {
+      for (const name of ["pom.xml", "build.gradle", "build.gradle.kts"]) {
+        const file2 = path3.join(dir, name);
+        if (!fs3.existsSync(file2) || !fs3.lstatSync(file2).isFile()) continue;
+        const text = fs3.readFileSync(file2, "utf8");
+        const id = name === "pom.xml" ? require_extract().parsePom(text).self : require_bbindex().gradleIdentity(text);
+        if (automatic && name !== "pom.xml" && !id.artifactId) return;
+        const artifact = id.artifactId || (name !== "pom.xml" ? path3.basename(dir) : null);
+        if (artifact !== dep.artifactId) continue;
+        if (id.groupId && dep.groupId && id.groupId !== dep.groupId) throw Error("Module declares a different group: " + id.groupId);
+        return;
+      }
+      throw Error("Selected module does not declare " + dep.artifactId + " at this revision");
+    }
+    async function readLibrary(dep, repo, git, searches, log) {
+      require_execution().check();
+      const v = dep.version && !/\$/.test(dep.version) ? dep.version : null;
+      const names = v ? [`v${v}`, v, `${dep.artifactId}-${v}`, `${repo.repo}-${v}`, `release/${v}`, `release-${v}`] : [];
+      await limit.take("bitbucket");
+      const T = require_trace4();
+      const notes = [], resolution = { requestedVersion: v, kind: "default", exact: false };
+      let info, ref;
+      const cached = (key2, fn) => {
+        if (!searches.has(key2)) searches.set(key2, Promise.resolve().then(fn));
+        return searches.get(key2);
+      };
+      if (git.remoteRefs && names.length) {
+        try {
+          log("checking tags and branches");
+          const have = await cached(`refs:${repo.project}/${repo.repo}`, () => T.step("git ls-remote", () => git.remoteRefs(repo.project, repo.repo, { timeoutMs: Math.min(15e3, getPersonal().libraryFetchTimeoutMs) }), `${repo.project}/${repo.repo}`));
+          ref = names.find((n) => have.tags.has(n) || have.heads.has(n));
+          if (ref) resolution.kind = have.tags.has(ref) ? "tag" : "branch";
+          else {
+            log("checking build files for " + v);
+            const probe = await cached(`version:${repo.project}/${repo.repo}/${repo.module || ""}@${v}`, async () => {
+              const stats2 = {};
+              const hit2 = await T.step("find the version's branch", () => branchDeclaring(repo, v, have.heads, { cache: searches, stats: stats2 }), `${dep.artifactId} ${v}`);
+              return { hit: hit2, stats: stats2 };
+            });
+            const { hit, stats } = probe;
+            if (hit) {
+              ref = hit.branch;
+              resolution.kind = "branch";
+              resolution.file = hit.file;
+              T.note(`${dep.artifactId} ${v}: no tag; branch ${hit.branch} declares it (${hit.file})`);
+            } else notes.push(`Version ${v} not found${stats.stopped ? ` (${stats.stopped})` : ""}; used the latest default branch`);
+            resolution.probe = stats;
+          }
+        } catch (e) {
+          require_execution().check();
+          notes.push(`Version lookup failed: ${e.message}; used the latest default branch`);
+        }
+      }
+      log("fetching " + (ref || (!git.remoteRefs && names.length ? "version candidates" : "default branch")));
+      const current = "current:" + repo.project + "/" + repo.repo;
+      const fetch2 = async (chosen) => {
+        const prior = searches.get(current);
+        if (prior && prior.chosen === chosen) return prior.info;
+        searches.delete(current);
+        const info2 = await git.fetchRef(repo.project, repo.repo, chosen, { timeoutMs: getPersonal().libraryFetchTimeoutMs });
+        require_execution().check();
+        searches.set(current, { chosen, info: info2 });
+        return info2;
+      };
+      if (!git.remoteRefs && names.length) {
+        searches.delete(current);
+        try {
+          info = await git.fetchFirst(repo.project, repo.repo, [...new Set(names), void 0], { timeoutMs: getPersonal().libraryFetchTimeoutMs });
+          ref = names.includes(info.ref) ? info.ref : void 0;
+          resolution.kind = ref ? "tag" : "default";
+        } catch (e) {
+          require_execution().check();
+          notes.push(`Version fetch failed: ${e.message}; used the latest default branch`);
+          info = await fetch2();
+        }
+      } else {
+        try {
+          info = await fetch2(ref);
+        } catch (e) {
+          require_execution().check();
+          if (!ref) throw e;
+          notes.push(`Cannot fetch ${ref}: ${e.message}; used the latest default branch`);
+          ref = void 0;
+          resolution.kind = "default";
+          info = await fetch2();
+        }
+      }
+      require_execution().check();
+      resolution.exact = !!v && !!ref && !info.fallback;
+      resolution.resolvedRef = info.ref;
+      if (!resolution.exact) resolution.kind = "default";
+      if (v && !resolution.exact && !notes.length) notes.push(`Version ${v} unavailable; used the latest default branch`);
+      for (const note of notes) T.note(`${dep.artifactId}: ${note}`);
+      if (repo.module && !require_bbindex().safeDir(repo.module)) throw Error("Invalid library module path");
+      const hinted = repo.module && fs3.existsSync(path3.join(info.path, repo.module)) ? repo.module : null;
+      if (repo.module && !hinted) throw Error("Module " + repo.module + " missing at " + info.ref);
+      const mod = hinted || findModule(info.path, dep.artifactId, repo.repo);
+      if (mod === null && repo.repo !== dep.artifactId) notes.push(`no module declaring ${dep.artifactId} found in ${repo.repo}: read the whole repo`);
+      if (dep.version && /\$/.test(dep.version)) notes.push(`version ${dep.version} could not be resolved: used the default branch`);
+      const dir = mod ? path3.join(info.path, mod) : info.path;
+      const root = fs3.realpathSync(info.path);
+      if (mod && !fs3.realpathSync(dir).startsWith(root + path3.sep)) throw Error("Library module is outside the checkout");
+      if (repo.explicit) verifyModule(dir, dep);
+      else if (repo.via?.startsWith("bitbucket index:")) verifyModule(dir, dep, true);
+      const key = `${repo.project}/${repo.repo}${mod ? `/${mod}` : ""}`;
+      log("indexing " + key + " @ " + info.sha.slice(0, 10));
+      const analyzed = await cpu("analyzeLibrary", [dir, key, { project: repo.project, repo: repo.repo, module: mod || null, ref: info.ref, sha: info.sha, library: dep.artifactId, version: dep.version || null }, mod]);
+      const ex = analyzed.ex, indexKey = analyzed.index;
+      notes.push(...analyzed.notes);
+      return {
+        ...dep,
+        repo: `${repo.project}/${repo.repo}`,
+        ...mod ? { module: mod } : {},
+        found: repo.via,
+        ref: info.ref,
+        sha: info.sha,
+        index: indexKey,
+        exactVersion: resolution.exact,
+        resolution,
+        path: path3.relative(ROOT, mod ? path3.join(info.path, mod) : info.path),
+        ...notes.length ? { note: notes.join("; ") } : {},
+        endpoints: ex.endpoints,
+        feign: ex.feign,
+        consumes: ex.kafka.consumes,
+        produces: ex.kafka.produces,
+        tables: ex.db.tables,
+        dbCalls: ex.db.calls || [],
+        internal: ex.dependencies.internal
+      };
+    }
+    async function fetchLibraries(internal, git = require_git(), { log = () => {
+    }, resolved = [], hints = /* @__PURE__ */ new Map(), deadline = Date.now() + getPersonal().libraryGraphTimeoutMs } = {}) {
+      const coordinate = (d) => [d.groupId, d.artifactId, d.version].join(":");
+      const verified = new Map(resolved.map((l) => [coordinate(l), l]));
+      const libs = [];
+      const queue = [...internal];
+      const seen = /* @__PURE__ */ new Set();
+      const searches = /* @__PURE__ */ new Map();
+      const E = require_execution(), T = require_trace4();
+      const resolve2 = async (d) => {
+        E.check();
+        if (verified.has(coordinate(d))) return verified.get(coordinate(d));
+        const title = "Library " + d.artifactId + "@" + (d.version || "?");
+        let stage = "resolving repository";
+        const progress = (message) => {
+          E.check();
+          stage = message;
+          log(title + ": " + message);
+        };
+        progress(stage);
+        const ms = Math.min(deadline - Date.now(), getPersonal().libraryResolutionTimeoutMs);
+        try {
+          return await require_library_budget().bounded(title, ms, () => T.step(
+            "library " + d.artifactId,
+            () => fetchLibrary(d, git, searches, progress, hints.get(coordinate(d))),
+            d.version || ""
+          ));
+        } catch (e) {
+          E.check();
+          return { ...d, error: e.message, stage };
+        }
+      };
+      while (queue.length && libs.length < MAX_LIBS) {
+        const batch = [];
+        while (queue.length && batch.length < 4 && libs.length + batch.length < MAX_LIBS) {
+          const d = queue.shift(), key = coordinate(d);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          batch.push(d);
+        }
+        const settled = await Promise.all(batch.map(async (d) => {
+          const lib = await resolve2(d);
+          log(`Library ${lib.artifactId}: ${lib.error || (lib.exactVersion ? "resolved " + lib.ref : "latest default branch; requested version not verified")}`);
+          return lib;
+        }));
+        for (const lib of settled) {
+          E.check();
+          libs.push(lib);
+          for (const sub of lib.internal || []) queue.push({ ...sub, via: lib.artifactId });
+        }
+      }
+      return libs;
+    }
+    async function build(service, { repo, ref, env, libraries = true, graph = false, gitImpl, rebuildCatalog = true, log = () => {
+    } } = {}) {
+      const lifecycle = require_state_machine2().create(require_lifecycles().passport);
+      try {
+        const git = gitImpl || require_git();
+        const T = require_trace4();
+        const started = Date.now();
+        const { bounded } = require_library_budget(), { sourceTimeoutMs } = getPersonal();
+        log("Resolving source repository for " + service);
+        const target = await bounded(
+          "Resolve repository " + service,
+          sourceTimeoutMs,
+          () => T.step("resolve repo", () => resolveRepo(service, repo), service)
+        );
+        if (!ref && env) {
+          log("Resolving deployed commit for " + service);
+          ref = (await bounded(
+            "Resolve deployed commit " + service,
+            sourceTimeoutMs,
+            () => T.step("resolve source commit from deployment", () => deployedSha(env, service), env)
+          )).sha;
+        }
+        lifecycle.to("fetching");
+        const title = "Fetch " + target.project + "/" + target.repo + "@" + (ref || "default branch");
+        log(title + " (waiting for Bitbucket)");
+        const info = await bounded(title, sourceTimeoutMs, async () => {
+          await limit.take("bitbucket");
+          require_execution().check();
+          log("Fetching " + target.project + "/" + target.repo + "@" + (ref || "default branch"));
+          return git.fetchRef(target.project, target.repo, ref);
+        });
+        lifecycle.to("extracting");
+        log("Extracting service source");
+        rememberRepo(service, target.project, target.repo);
+        const ex = await T.step("extract", async () => cpu("extractSource", [info.path]), `${target.project}/${target.repo}`);
+        lifecycle.to("libraries");
+        const libs = libraries ? await T.step("libraries", () => fetchLibraries(ex.dependencies.internal, git, { log }), ex.dependencies.internal.map((d) => d.artifactId).join(", ") || "none") : [];
+        for (const l of libs) if (l.error) T.note(`library ${l.artifactId}: ${String(l.error).slice(0, 200)}`);
+        const from = (lib) => (x) => ({ ...x, source: lib.artifactId });
+        const effective = {
+          endpoints: [...ex.endpoints, ...libs.flatMap((l) => (l.endpoints || []).map(from(l)))],
+          consumes: [...ex.kafka.consumes, ...libs.flatMap((l) => (l.consumes || []).map(from(l)))],
+          produces: [...ex.kafka.produces, ...libs.flatMap((l) => (l.produces || []).map(from(l)))],
+          tables: [...ex.db.tables, ...libs.flatMap((l) => (l.tables || []).map(from(l)))].filter((t) => t.table),
+          calls: [...ex.feign, ...libs.flatMap((l) => (l.feign || []).map(from(l)))],
+          // SQL function/procedure call candidates; the Postgres index keeps the ones that exist
+          dbCalls: [...ex.db.calls || [], ...libs.flatMap((l) => (l.dbCalls || []).map(from(l)))]
+        };
+        const tablesByName = {};
+        for (const t of effective.tables) (tablesByName[t.table] ??= /* @__PURE__ */ new Set()).add(t.access);
+        const passport = {
+          service,
+          env: env || null,
+          builtAt: (/* @__PURE__ */ new Date()).toISOString(),
+          repo: { project: info.project, repo: info.repo, ref: info.ref, sha: info.sha, commitDate: info.commitDate, fallback: info.fallback, path: path3.relative(ROOT, info.path) },
+          ...ex,
+          libraries: libs.map(({ endpoints, feign, consumes, produces, tables, dbCalls, internal, ...l }) => ({
+            ...l,
+            internal,
+            provides: { endpoints: endpoints?.length || 0, consumes: consumes?.length || 0, produces: produces?.length || 0, tables: tables?.length || 0, calls: feign?.length || 0 }
+          })),
+          effective,
+          summary: {
+            endpoints: uniqBy(effective.endpoints, keyOf.endpoints).length,
+            consumes: [...new Set(effective.consumes.map((c) => c.topic))],
+            produces: [...new Set(effective.produces.map((c) => c.topic))],
+            tables: Object.fromEntries(Object.entries(tablesByName).map(([k, v]) => [k, [...v].sort()])),
+            calls: [.../* @__PURE__ */ new Set([...effective.calls.map((c) => c.client), ...ex.http.map((h) => h.target).filter(Boolean)])],
+            datasources: ex.db.datasources.map((d) => d.db).filter(Boolean),
+            libraries: libs.map((l) => `${l.artifactId}@${l.version || "?"}${l.error ? " (not fetched)" : l.exactVersion === false ? " (default branch)" : ""}`),
+            unresolved: ex.config.unresolved.length
+          }
+        };
+        lifecycle.to("analyzing");
+        log("Building code index and flows");
+        Object.assign(passport, await T.step("code index and flows", () => cpu("analyzeService", [{ ...info, service }, ex, libs])));
+        lifecycle.to("publishing");
+        const prev = loadDetected(service);
+        passport.changes = diff(prev, passport);
+        if (prev) writeJson(path3.join(DIR, safe(service), "history", `${prev.builtAt.replace(/[:.]/g, "-")}.json`), prev);
+        passport.stats.totalMs = Date.now() - started;
+        writeJson(file(service), passport);
+        try {
+          require_route_index().save(passport, file(service));
+        } catch (e) {
+          log(`API endpoint projection: ${e.message}`);
+        }
+        fs3.writeFileSync(path3.join(DIR, safe(service), "passport.md"), markdown(passport));
+        if (graph) passport.graph = await graphBuild(info.path).catch((e) => ({ error: e.message }));
+        if (rebuildCatalog) try {
+          await cpu("refreshCatalogs", []);
+        } catch {
+        }
+        const result = require_overrides().apply(passport);
         lifecycle.to("ready");
-        return info;
+        return result;
       } catch (error) {
         if (!lifecycle.terminal) lifecycle.to("failed");
         throw error;
       }
     }
-    var NO_CHMOD = /core\.filemode|operation not permitted|chmod on|permission denied|could not (lock|write|set)|unable to (create|write)/i;
-    var chmodWorks = /* @__PURE__ */ new Map();
-    function canChmod(dir) {
-      const parent = path3.dirname(path3.resolve(dir));
-      if (chmodWorks.has(parent)) return chmodWorks.get(parent);
-      let ok = true;
+    function flowSummary(f) {
+      return {
+        entry: f.entry,
+        kind: f.kind,
+        handler: f.method,
+        ...f.topic ? { topic: f.topic } : {},
+        via: [...new Set(f.chain.map((c) => `${c.method.split("#")[0].split(".").pop()}${c.repo ? ` (${c.repo})` : ""}`))],
+        out: Object.fromEntries(Object.entries(f.out).filter(([, v]) => v.length)),
+        beans: f.beans.map((b) => b.name),
+        mocks: f.mocks.map((m) => `${m.type} ${m.name}: ${m.why}`),
+        properties: f.properties.filter((p) => p.value === null && !p.hasDefault).map((p) => p.key)
+      };
+    }
+    async function graphBuild(repoPath) {
+      const url = getPersonal().graphUrl;
+      if (!url) return { skipped: "GRAPH_URL not set" };
+      const G = require_git(), CI = require_codeindex();
+      const rel = path3.relative(G.REPOS, repoPath).split(path3.sep).join("/");
+      if (rel.startsWith("../") || path3.isAbsolute(rel) || rel.split("/").length !== 2) throw new Error("Graph builds require a fetched PROJECT/repo");
+      const [project, repo] = rel.split("/"), sha = await G.git(["rev-parse", "HEAD"], repoPath);
+      const indexed = CI.build(repoPath, rel, { project, repo, sha, ref: sha });
+      if (!indexed.revisionKey) throw new Error("Graph builds require a full commit SHA");
+      const index = CI.load(indexed.revisionKey), graphDir = path3.join(index.root, ".code-review-graph");
+      const marker = path3.join(graphDir, "dt-build.json");
+      const repo_root = "/code/" + path3.relative(CI.DIR, index.root).split(path3.sep).join("/");
+      const previous = readJson(marker);
+      if (previous?.url === url && fs3.existsSync(path3.join(graphDir, "graph.db"))) return { repo_root, revisionKey: indexed.revisionKey, sha, reused: true, result: previous.result };
+      fs3.mkdirSync(graphDir, { recursive: true });
+      const { http: http2 } = require_util2();
+      const res = await http2(`${url}/build_or_update_graph_tool`, { method: "POST", body: { repo_root, full_rebuild: true, postprocess: "minimal" }, timeout: 6e5 });
+      if (res?.status === "ok") writeJson(marker, { url, result: res });
+      return { repo_root, revisionKey: indexed.revisionKey, sha, reused: false, result: typeof res === "string" ? res.slice(0, 500) : res };
+    }
+    function markdown(p) {
+      const L = [];
+      const row = (cells) => `| ${cells.map((c) => String(c ?? "").replace(/\|/g, "\\|").replace(/\n/g, " ")).join(" | ")} |`;
+      const table2 = (head, rows) => rows.length ? [row(head), `|${head.map(() => " --- ").join("|")}|`, ...rows.map(row)].join("\n") : "_none_";
+      const loc = (x) => (x.file === "config" ? `config ${x.key || ""}` : `${x.file}:${x.line}`) + (x.source ? ` (lib ${x.source})` : "");
+      L.push(
+        `# ${p.service}`,
+        "",
+        `${p.repo.project}/${p.repo.repo} @ ${p.repo.ref} \`${p.repo.sha}\` (${p.repo.commitDate || ""})`,
+        "",
+        `Spring Boot ${p.app.springBoot || "?"} \xB7 port ${p.app.port || "?"} \xB7 profiles ${p.app.profiles.join(", ") || "-"} \xB7 built ${p.builtAt}`,
+        ""
+      );
+      if (p.changes && !p.changes.none) {
+        L.push("## Changes since previous passport", "");
+        for (const [k, v] of Object.entries(p.changes)) if (v && v.added) L.push(`- **${k}**: +${v.added.length} ${v.added.slice(0, 10).join(", ")} / -${v.removed.length} ${v.removed.slice(0, 10).join(", ")}`);
+        L.push("");
+      }
+      L.push("## HTTP endpoints", "", table2(["method", "path", "handler", "where"], uniqBy(p.effective.endpoints, keyOf.endpoints).map((e) => [e.method, e.path, e.handler, loc(e)])), "");
+      L.push("## Outbound calls (Feign)", "", table2(["client", "method", "path", "handler", "where"], p.effective.calls.map((c) => [c.client, c.method, c.path, c.handler, loc(c)])), "");
+      L.push("## Kafka consumes", "", table2(["topic", "group", "handler", "via", "where"], p.effective.consumes.map((c) => [c.topic, c.group, c.handler, c.via, loc(c)])), "");
+      L.push("## Kafka produces", "", table2(["topic", "via", "where"], p.effective.produces.map((c) => [c.topic, c.via, loc(c)])), "");
+      L.push(
+        "## Database",
+        "",
+        table2(["datasource key", "db", "host"], p.db.datasources.map((d) => [d.key, d.db, d.host])),
+        "",
+        table2(["table", "access", "via", "where"], p.effective.tables.map((t) => [t.table, t.access, t.via, loc(t)])),
+        ""
+      );
+      L.push("## Elasticsearch", "", table2(["index", "via", "where"], p.es.map((x) => [x.index, x.via, loc(x)])), "");
+      L.push("## Other HTTP targets", "", table2(["target", "url", "where"], p.http.map((h) => [h.target, h.url, loc(h)])), "");
+      L.push("## Internal libraries", "", table2(["library", "version", "repo", "ref", "provides", "note"], p.libraries.map((l) => [l.artifactId, l.version, l.repo, l.ref, l.provides ? Object.entries(l.provides).filter(([, n]) => n).map(([k, n]) => `${n} ${k}`).join(", ") : "", l.error || l.note || (l.exactVersion === false ? "latest default branch; requested version not verified" : "")])), "");
+      L.push("## External dependencies", "", table2(["group", "artifact", "version", "scope"], p.dependencies.external.map((d) => [d.groupId, d.artifactId, d.version, d.scope])), "");
+      if (p.config.unresolved.length) L.push("## Unresolved config placeholders", "", p.config.unresolved.map((u) => `- \`${u}\``).join("\n"), "");
+      return L.join("\n") + "\n";
+    }
+    function list({ manual = true } = {}) {
+      let dirs = [];
       try {
-        fs3.mkdirSync(parent, { recursive: true });
-        const f = path3.join(parent, `.dt-chmod-${process.pid}`);
-        fs3.writeFileSync(f, "x", { mode: 420 });
-        try {
-          fs3.chmodSync(f, 493);
-          ok = (fs3.statSync(f).mode & 511) === 493;
-        } catch {
-          ok = false;
-        }
-        fs3.rmSync(f, { force: true });
+        dirs = fs3.readdirSync(DIR, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
       } catch {
-        ok = false;
+        return [];
       }
-      chmodWorks.set(parent, ok);
-      if (!ok) require_trace4().note(`git cannot chmod in ${parent}: git data of its repos goes to ${LOCAL_GIT} (said once; set DT_GIT_DIR to a lasting place, compose uses a volume)`);
-      return ok;
+      return dirs.map((d) => readJson(path3.join(DIR, d, "passport.json"))).filter(Boolean).map((p) => manual ? require_overrides().apply(p) : p).map((p) => ({
+        service: p.service,
+        repo: p.repo?.project && p.repo?.repo ? `${p.repo.project}/${p.repo.repo}` : null,
+        ref: p.repo?.ref,
+        sha: p.repo?.sha,
+        env: p.env,
+        builtAt: p.builtAt,
+        endpoints: p.summary?.endpoints || 0,
+        consumes: p.summary?.consumes || [],
+        produces: p.summary?.produces || [],
+        tables: Object.keys(p.summary?.tables || {}),
+        calls: p.summary?.calls || [],
+        libraries: p.summary?.libraries?.length || 0,
+        changed: p.changes ? !p.changes.none : null
+      }));
     }
-    async function initSeparate(dir, url, gitKey) {
-      if (gitKey.split("/").some((s) => !s || s === "." || s === ".." || s.toLowerCase() === "_stories")) throw Error("Invalid Git storage key");
-      const gitDir = path3.join(gitKey.startsWith("work/") ? require_access().scopedDirectory(LOCAL_GIT) : LOCAL_GIT, ...gitKey.split("/"));
-      fs3.rmSync(path3.join(dir, ".git"), { recursive: true, force: true });
-      fs3.rmSync(gitDir, { recursive: true, force: true });
-      fs3.mkdirSync(path3.dirname(gitDir), { recursive: true });
-      try {
-        await git(["init", "-q", `--separate-git-dir=${gitDir}`], dir);
-        await git(["config", "core.filemode", "false"], dir);
-        await git(["remote", "add", "origin", url], dir);
-      } catch (e) {
-        throw new Error(`git cannot set up ${dir} with its data in ${gitDir}: ${e.message}. Run the containers as your user (run.sh sets DT_UID/DT_GID), make DT_GIT_DIR writable, or put the config folder on a local disk`);
+    function whoUses(term, env) {
+      const q = String(term).toLowerCase();
+      const rows = [];
+      const hit = (s) => s && String(s).toLowerCase().includes(q);
+      for (const s of list()) {
+        if (env && s.env && s.env !== env) continue;
+        const p = load(s.service);
+        const loc = (x) => x.file === "config" ? `config ${x.key || ""}` : `${x.file}:${x.line}`;
+        for (const c of p.effective.consumes || []) if (hit(c.topic)) rows.push({ service: p.service, kind: "kafka", role: "consumes", name: c.topic, detail: c.group || "", where: loc(c), source: c.source || "" });
+        for (const c of p.effective.produces || []) if (hit(c.topic)) rows.push({ service: p.service, kind: "kafka", role: "produces", name: c.topic, detail: c.via, where: loc(c), source: c.source || "" });
+        for (const t of p.effective.tables || []) if (hit(t.table)) rows.push({ service: p.service, kind: "table", role: t.access, name: t.table, detail: t.via, where: loc(t), source: t.source || "" });
+        for (const e of p.effective.endpoints || []) if (hit(e.path) || hit(e.handler)) rows.push({ service: p.service, kind: "http", role: "exposes", name: `${e.method} ${e.path}`, detail: e.handler, where: loc(e), source: e.source || "" });
+        for (const c of p.effective.calls || []) if (hit(c.client) || hit(c.path)) rows.push({ service: p.service, kind: "http", role: "calls", name: `${c.client} ${c.method} ${c.path}`, detail: c.handler, where: loc(c), source: c.source || "" });
+        for (const i of p.es || []) if (hit(i.index)) rows.push({ service: p.service, kind: "es", role: "uses", name: i.index, detail: i.via, where: loc(i), source: "" });
+        for (const d of p.db?.datasources || []) if (hit(d.db)) rows.push({ service: p.service, kind: "db", role: "connects", name: d.db, detail: d.host, where: `config ${d.key}`, source: "" });
       }
+      return rows;
     }
-    async function ensureRepo(dir, url, gitKey) {
-      const dotgit = path3.join(dir, ".git");
-      if (fs3.existsSync(dotgit)) {
-        try {
-          if (await git(["rev-parse", "--show-toplevel"], dir).then((t) => path3.resolve(t) === path3.resolve(fs3.realpathSync(dir)))) {
-            await git(["remote", "set-url", "origin", url], dir).catch(() => git(["remote", "add", "origin", url], dir));
-            return;
-          }
-        } catch {
-        }
-        const pointer = fs3.statSync(dotgit).isFile();
-        if (!pointer) require_trace4().note(`${dir}: a broken .git was replaced`);
-        fs3.rmSync(dotgit, { recursive: true, force: true });
-      }
-      if (!canChmod(dir)) return initSeparate(dir, url, gitKey);
-      try {
-        await git(["init", "-q"], dir);
-        await git(["remote", "add", "origin", url], dir);
-      } catch (e) {
-        if (!NO_CHMOD.test(e.message)) throw e;
-        chmodWorks.set(path3.dirname(path3.resolve(dir)), false);
-        require_trace4().note(`git cannot chmod in ${dir} (${e.message.slice(0, 120)}): its git data goes to ${LOCAL_GIT}`);
-        await initSeparate(dir, url, gitKey);
-      }
-    }
-    async function remoteSha(url, ref) {
-      validateRef(ref);
-      if (isSha(ref)) return ref;
-      const out2 = await git(["ls-remote", url, ref || "HEAD"], os.tmpdir(), authArgs(url));
-      const lines = out2.split("\n").filter(Boolean).map((l) => l.split("	"));
-      const hit = lines.find(([, r]) => r === (ref ? `refs/heads/${ref}` : "HEAD")) || lines.find(([, r]) => r === `refs/tags/${ref}^{}`) || lines.find(([, r]) => r === `refs/tags/${ref}`) || lines[0];
-      if (!hit) throw new Error(`git ls-remote: no ${ref || "HEAD"} in ${url.replace(/\/\/[^@/]*@/, "//***@")}`);
-      return hit[0];
-    }
-    async function headOf(dir, url) {
-      try {
-        const top = await git(["rev-parse", "--show-toplevel"], dir);
-        if (path3.resolve(top) !== path3.resolve(fs3.realpathSync(dir))) return null;
-        const origin = await git(["remote", "get-url", "origin"], dir).catch(() => "");
-        const same = (u) => String(u).replace(/\/\/[^@/]*@/, "//").replace(/\.git$/, "").replace(/\/+$/, "").toLowerCase();
-        if (url && origin && same(origin) !== same(url)) return null;
-        return await git(["rev-parse", "HEAD"], dir);
-      } catch {
-        return null;
-      }
-    }
-    async function fetchReusing(project, repo, ref, opts = {}) {
-      validateRepo(project, repo);
-      validateRef(ref);
-      const T = require_trace4();
-      const url = opts.url || remote(project, repo);
-      const sources = (opts.sources || []).filter((d) => d && d !== opts.dir && fs3.existsSync(d));
-      if (!sources.length) return fetchRef(project, repo, ref, opts);
-      let want = null, offline = null;
-      try {
-        want = await T.step("git ls-remote", () => remoteSha(url, ref), `${project}/${repo}@${ref || "default branch"}`);
-      } catch (e) {
-        offline = e;
-      }
-      let source = null;
-      for (const d of sources) {
-        const h = await headOf(d, url);
-        if (h && (want ? h === want : true)) {
-          source = { dir: d, sha: h };
-          break;
-        }
-      }
-      if (!source) {
-        if (offline) throw offline;
-        return fetchRef(project, repo, ref, opts);
-      }
-      if (offline) T.note(`Bitbucket did not answer (${offline.message.slice(0, 160)}): using the copy in ${source.dir} (${source.sha.slice(0, 10)}), which may be behind`);
-      else T.note(`reusing ${source.sha.slice(0, 10)} from ${source.dir}: nothing downloaded`);
-      const dir = opts.dir || repoDir(project, repo);
-      fs3.mkdirSync(dir, { recursive: true });
-      await T.step("git init", () => ensureRepo(dir, url, opts.gitKey || `${project.toUpperCase()}/${repo}`), dir);
-      try {
-        await T.step("git fetch (local)", () => git(["-c", "protocol.file.allow=always", "fetch", "-q", "--depth", "1", "--no-tags", path3.resolve(source.dir), "HEAD"], dir), source.dir);
-        await T.step("git checkout", () => git(["checkout", "-q", "--detach", "--force", "FETCH_HEAD"], dir));
-      } catch (e) {
-        if (offline) throw new Error(`Bitbucket did not answer (${offline.message.slice(0, 200)}) and the local copy in ${source.dir} cannot be read (${e.message.slice(0, 200)})`);
-        T.note(`the local copy in ${source.dir} cannot be read (${e.message.slice(0, 160)}): fetching from Bitbucket`);
-        return fetchRef(project, repo, ref, opts);
-      }
-      const sha = await git(["rev-parse", "HEAD"], dir);
-      const date = await git(["log", "-1", "--format=%cI"], dir).catch(() => null);
-      const info = { project: project.toUpperCase(), repo, ref: ref || "HEAD", sha, commitDate: date, fetchedAt: (/* @__PURE__ */ new Date()).toISOString(), path: dir, fallback: offline ? `Bitbucket unreachable: local copy ${source.dir}` : null, reusedFrom: source.dir };
-      fs3.writeFileSync(path3.join(await git(["rev-parse", "--absolute-git-dir"], dir), "dt-ref.json"), JSON.stringify(info, null, 2));
-      return info;
-    }
-    async function remoteRefs(project, repo, opts = {}) {
-      const url = opts.url || remote(project, repo);
-      const out2 = await git(["ls-remote", "--tags", "--heads", url], os.tmpdir(), authArgs(url), { timeoutMs: opts.timeoutMs || 15e3 });
-      const tags = /* @__PURE__ */ new Set(), heads = /* @__PURE__ */ new Set();
-      for (const l of out2.split("\n")) {
-        const r = (l.split("	")[1] || "").trim();
-        if (r.startsWith("refs/tags/")) tags.add(r.slice(10).replace(/\^\{\}$/, ""));
-        else if (r.startsWith("refs/heads/")) heads.add(r.slice(11));
-      }
-      return { tags, heads };
-    }
-    async function fetchFirst(project, repo, refs, opts = {}) {
-      let last;
-      for (const ref of refs) {
-        require_execution().check();
-        try {
-          return await fetchRef(project, repo, ref, opts);
-        } catch (e) {
-          last = e;
-        }
-      }
-      throw last;
-    }
-    module2.exports = { validateRepo, fetchRef, fetchReusing, remoteSha, remoteRefs, fetchFirst, repoDir, REPOS, isSha, git, remote, authArgs };
-  }
-});
-
-// lib/durable-private-store.js
-var require_durable_private_store = __commonJS({
-  "lib/durable-private-store.js"(exports2, module2) {
-    var fs3 = require("node:fs");
-    var path3 = require("node:path");
-    var crypto = require("node:crypto");
-    var invalid = (message, code = "DT_ARGUMENT_INVALID", statusCode = 400) => Object.assign(Error(message), { code, statusCode });
-    var hash = (value) => crypto.createHash("sha256").update(value).digest("hex");
-    var key = (value) => {
-      if (typeof value !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$/.test(value) || value === "..") throw invalid("Invalid durable record id");
-      return value;
-    };
-    function create(root, maxBytes = 8 * 1048576) {
-      function safe(...parts) {
-        const home = require_config().HOME;
-        const relative = path3.relative(home, root);
-        if (relative.startsWith("..") || path3.isAbsolute(relative)) throw invalid("Durable store must be inside the configured home");
-        let ancestor = home;
-        for (const part of relative.split(path3.sep).filter(Boolean)) {
-          ancestor = path3.join(ancestor, part);
-          try {
-            if (fs3.lstatSync(ancestor).isSymbolicLink()) throw invalid("Durable state paths cannot be symbolic links");
-          } catch (e) {
-            if (e.code !== "ENOENT") throw e;
-          }
-        }
-        let file = root;
-        for (const part of [null, ...parts]) {
-          if (part !== null) file = path3.join(file, key(part));
-          try {
-            if (fs3.lstatSync(file).isSymbolicLink()) throw invalid("Durable state paths cannot be symbolic links");
-          } catch (e) {
-            if (e.code !== "ENOENT") throw e;
-          }
-        }
-        return file;
-      }
-      function read(name) {
-        const file = safe(name + ".json");
-        try {
-          if (fs3.statSync(file).size > maxBytes) throw invalid("Durable record exceeds storage budget");
-          return JSON.parse(fs3.readFileSync(file, "utf8"));
-        } catch (e) {
-          if (e.code === "ENOENT") return null;
-          throw e;
-        }
-      }
-      function write(name, value) {
-        const data = JSON.stringify(value), file = safe(name + ".json");
-        if (Buffer.byteLength(data) > maxBytes) throw invalid("Durable record exceeds storage budget");
-        fs3.mkdirSync(safe(), { recursive: true, mode: 448 });
-        const temporary = safe("tmp-" + crypto.randomUUID()), fd = fs3.openSync(temporary, "wx", 384);
-        try {
-          fs3.writeFileSync(fd, data);
-          fs3.fsyncSync(fd);
-        } finally {
-          fs3.closeSync(fd);
-        }
-        try {
-          fs3.renameSync(temporary, file);
-          const dir = fs3.openSync(safe(), "r");
-          try {
-            fs3.fsyncSync(dir);
-          } finally {
-            fs3.closeSync(dir);
-          }
-        } finally {
-          fs3.rmSync(temporary, { force: true });
-        }
-        return value;
-      }
-      function list(prefix = "") {
-        let names;
-        try {
-          names = fs3.readdirSync(safe());
-        } catch (e) {
-          if (e.code === "ENOENT") return [];
-          throw e;
-        }
-        return names.filter((n) => n.endsWith(".json") && n.startsWith(prefix)).sort().map((n) => read(n.slice(0, -5))).filter(Boolean);
-      }
-      function lock(name) {
-        fs3.mkdirSync(safe(), { recursive: true, mode: 448 });
-        const prefix = key(name) + ".lock-", own = prefix + process.pid + "-" + crypto.randomUUID(), dir = path3.join(safe(), own);
-        fs3.mkdirSync(dir, { mode: 448 });
-        const release = () => fs3.rmSync(dir, { recursive: true, force: true });
-        function contenders() {
-          return fs3.readdirSync(safe()).filter((n) => n.startsWith(prefix)).map((n) => {
-            const suffix = n.slice(prefix.length), match = suffix.match(/^(\d+)-[a-f0-9-]{36}$/);
-            if (!match) throw invalid("Damaged durable writer lock", "STATE_CONFLICT", 409);
-            const candidate = path3.join(safe(), n);
-            let stat;
-            try {
-              stat = fs3.lstatSync(candidate);
-            } catch (e) {
-              if (e.code === "ENOENT") return null;
-              throw e;
-            }
-            if (!stat.isDirectory() || stat.isSymbolicLink()) throw invalid("Invalid durable writer lock");
-            try {
-              process.kill(Number(match[1]), 0);
-            } catch (e) {
-              if (e.code === "ESRCH") {
-                fs3.rmSync(candidate, { recursive: true, force: true });
-                return null;
-              }
-            }
-            let ticket;
-            try {
-              const f = path3.join(candidate, "ticket.json");
-              if (fs3.lstatSync(f).isSymbolicLink()) throw invalid("Invalid durable writer ticket");
-              ticket = JSON.parse(fs3.readFileSync(f, "utf8")).ticket;
-            } catch (e) {
-              if (e.code !== "ENOENT" && !(e instanceof SyntaxError)) throw e;
-            }
-            return { name: n, ticket: Number.isSafeInteger(ticket) && ticket > 0 ? ticket : null };
-          }).filter(Boolean);
-        }
-        try {
-          const ticket = Math.max(0, ...contenders().map((c) => c.ticket || 0)) + 1;
-          fs3.writeFileSync(path3.join(dir, "ticket.json"), JSON.stringify({ ticket }), { mode: 384, flag: "wx" });
-          let peers = contenders().filter((c) => c.name !== own), wait;
-          for (let attempt = 0; attempt < 8 && peers.some((c) => c.ticket === null); attempt++) {
-            wait ||= new Int32Array(new SharedArrayBuffer(4));
-            Atomics.wait(wait, 0, 0, 2);
-            peers = contenders().filter((c) => c.name !== own);
-          }
-          const blocked = peers.some((c) => c.ticket === null || c.ticket < ticket || c.ticket === ticket && c.name < own);
-          if (blocked) throw invalid("Durable record is owned by a running writer; retry after it finishes", "STATE_CONFLICT", 409);
-          return release;
-        } catch (error) {
-          release();
-          throw error;
-        }
-      }
-      function update(name, fn) {
-        const release = lock(name);
-        try {
-          return fn(read(name));
-        } finally {
-          release();
-        }
-      }
-      return { read, write, list, lock, update, root, safe };
-    }
-    module2.exports = { create, key, hash, invalid };
+    module2.exports = { extractSource, analyzeLibrary, analyzeService, refreshCatalogs, build, branchDeclaring, fetchLibraries, flowSummary, load, loadDetected, sourceOnly, list, whoUses, libraryRepoNames, findModule, resolveRepo, deployedSha, diff, markdown, graphBuild, DIR };
   }
 });
 
@@ -54561,108 +58235,6 @@ var require_browser_mcp = __commonJS({
   }
 });
 
-// lib/route-index.js
-var require_route_index = __commonJS({
-  "lib/route-index.js"(exports2, module2) {
-    var fs3 = require("node:fs");
-    var path3 = require("node:path");
-    var C = require_config();
-    var { readJson, fileStamp } = require_util2();
-    var detected = /* @__PURE__ */ new Map();
-    var overlaid = /* @__PURE__ */ new Map();
-    function files() {
-      try {
-        return fs3.readdirSync(C.PATHS.passports, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => ({ name: d.name, file: path3.join(C.PATHS.passports, d.name, "passport.json") })).filter((d) => fs3.existsSync(d.file));
-      } catch (e) {
-        if (e.code === "ENOENT") return [];
-        throw e;
-      }
-    }
-    function project(p) {
-      if (!p?.service || !p.effective || typeof p.effective !== "object" || Array.isArray(p.effective)) throw Object.assign(Error("Cached passport endpoint attribution is unavailable"), { code: "DT_PASSPORT_INVALID" });
-      return { service: p.service, env: p.env, repo: p.repo ? Object.fromEntries(["project", "repo", "sha", "ref"].filter((k) => p.repo[k] !== void 0).map((k) => [k, p.repo[k]])) : void 0, effective: { endpoints: p.effective.endpoints || [] } };
-    }
-    function readProjection(file) {
-      if (fs3.statSync(file).size < 524288) return project(readJson(file));
-      const r = new (require_pgstore()).Reader(file), p = {};
-      try {
-        r.object((key) => {
-          if (key === "service" || key === "env") p[key] = r.value();
-          else if (key === "repo") {
-            r.space();
-            if (r.peek() === 110) {
-              r.value();
-              return;
-            }
-            p.repo = {};
-            r.object((k) => {
-              if (["project", "repo", "sha", "ref"].includes(k)) p.repo[k] = r.value();
-              else r.skip();
-            });
-          } else if (key === "effective") {
-            p.effective = {};
-            r.object((k) => {
-              if (k === "endpoints") p.effective.endpoints = r.value();
-              else r.skip();
-            });
-          } else r.skip();
-        });
-        r.space();
-        if (r.peek() !== void 0) throw Error("Trailing JSON data");
-        return project(p);
-      } finally {
-        r.close();
-      }
-    }
-    function save(p, file = path3.join(C.PATHS.passports, require_util2().safeName(p.service), "passport.json")) {
-      const value = project(p), stamp = fileStamp(file), sidecar = path3.join(C.PATHS.cache, "api-passports", path3.basename(path3.dirname(file)) + ".json");
-      require_atomic_file().atomicFile(sidecar, JSON.stringify({ version: 1, stamp, value }) + "\n");
-      return value;
-    }
-    function get({ name, file }) {
-      const stamp = fileStamp(file), hit = detected.get(file);
-      if (hit?.stamp === stamp) return hit.value;
-      const sidecar = path3.join(C.PATHS.cache, "api-passports", name + ".json"), saved = readJson(sidecar);
-      let value;
-      if (saved?.stamp === stamp && saved.version === 1) value = saved.value;
-      else {
-        value = readProjection(file);
-        try {
-          require_atomic_file().atomicFile(sidecar, JSON.stringify({ version: 1, stamp, value }) + "\n");
-        } catch (e) {
-          require_trace4().note("Endpoint cache could not be saved: " + e.code);
-        }
-      }
-      detected.set(file, { stamp, value });
-      while (detected.size > 2048) detected.delete(detected.keys().next().value);
-      return value;
-    }
-    function signature({ manual = true, env } = {}) {
-      const overrides = require_overrides();
-      return files().map((row) => {
-        const stamp = fileStamp(row.file);
-        return row.name + ":" + stamp + (manual ? ":" + overrides.signature(get(row), { env }) : "");
-      }).join("|");
-    }
-    function passports({ manual = true, env } = {}) {
-      const A = require_access(), overrides = require_overrides();
-      return files().map((row) => {
-        const p = get(row);
-        if (!manual) return p;
-        const revision = overrides.signature(p, { env });
-        if (!revision) return p;
-        const key = A.current().scopeKey + "\0" + (env || "") + "\0" + row.file, stamp = fileStamp(row.file) + ":" + revision, hit = overlaid.get(key);
-        if (hit?.stamp === stamp) return hit.value;
-        const value = project(overrides.apply(p, { env }));
-        overlaid.set(key, { stamp, value });
-        while (overlaid.size > 1024) overlaid.delete(overlaid.keys().next().value);
-        return value;
-      });
-    }
-    module2.exports = { files, project, readProjection, save, passports, signature };
-  }
-});
-
 // lib/routes.js
 var require_routes = __commonJS({
   "lib/routes.js"(exports2, module2) {
@@ -55661,1447 +59233,231 @@ ${lines.join("\n") || "(empty)"}`,
   }
 });
 
-// lib/passport/edges.js
-var require_edges = __commonJS({
-  "lib/passport/edges.js"(exports2, module2) {
-    var fs3 = require("fs");
-    var path3 = require("path");
-    var crypto = require("crypto");
-    var snapshots = /* @__PURE__ */ new Map();
-    var { create } = require_state_machine2();
-    var lifecycle = require_lifecycles().edgeSnapshot;
-    function validate(data) {
-      if (!data || typeof data !== "object" || Array.isArray(data) || typeof data.service !== "string" || !data.service || !data.effective || typeof data.effective !== "object" || Array.isArray(data.effective)) throw new Error("Invalid persisted passport: service and effective object required");
-      if (data.env != null && typeof data.env !== "string" || data.repo?.sha != null && typeof data.repo.sha !== "string") throw new Error("Invalid persisted passport environment/revision");
-      const arrays = (object, names) => {
-        for (const name of names) if (object?.[name] !== void 0 && (!Array.isArray(object[name]) || object[name].some((x) => !x || typeof x !== "object" || Array.isArray(x)))) throw new Error(`Invalid persisted passport edge array: ${name}`);
-      };
-      arrays(data.effective, ["consumes", "produces", "calls", "endpoints", "tables", "es", "feign"]);
-      arrays(data.effective.kafka, ["consumes", "produces"]);
-      return require_passport().sourceOnly(data);
-    }
-    function snapshot({ env, manual = true } = {}) {
-      const dir = require_passport().DIR, rows = [], gaps = [], signatures = [];
-      let dirs = [];
+// lib/fixture-schema.js
+var require_fixture_schema = __commonJS({
+  "lib/fixture-schema.js"(exports2, module2) {
+    var MAX_DEPTH = 32;
+    var MAX_PATHS = 1e4;
+    var MAX_NODES = 5e4;
+    var validPath = (p) => typeof p === "string" && /^(value|key|headers)(\.[\w-]+|\[\])*$/.test(p);
+    var fieldName = (n) => typeof n === "string" && /^[\w-]+$/.test(n);
+    var normalized = (n) => String(n || "").replace(/[^a-z0-9]/gi, "").toLowerCase();
+    var scalar = (t) => ["string", "integer", "number", "boolean"].includes(t);
+    var PRIMITIVES = new Map(Object.entries({ null: "null", boolean: "boolean", int: "integer", long: "integer", float: "number", double: "number", bytes: "string", string: "string" }));
+    var primitive = (t) => PRIMITIVES.get(t);
+    var jsonType = (v) => v === null ? "null" : Array.isArray(v) ? "array" : typeof v === "number" && Number.isInteger(v) ? "integer" : typeof v;
+    function decoded(value) {
+      if (typeof value !== "string") return value;
+      if (value.length > 1e6) return null;
       try {
-        dirs = fs3.readdirSync(dir, { withFileTypes: true }).filter((x) => x.isDirectory()).sort((a, b) => a.name.localeCompare(b.name));
-      } catch (e) {
-        if (e.code !== "ENOENT") gaps.push({ kind: "passport-read-error", message: e.message });
+        return JSON.parse(value);
+      } catch {
+        return value;
       }
-      const alive = /* @__PURE__ */ new Set();
-      for (const d of dirs) {
-        const f = path3.join(dir, d.name, "passport.json");
-        alive.add(f);
-        let stamp;
-        try {
-          const s = fs3.statSync(f);
-          stamp = `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`;
-        } catch (e) {
-          if (e.code !== "ENOENT") gaps.push({ kind: "passport-read-error", service: d.name, message: e.message });
-          else snapshots.delete(f);
-          continue;
-        }
-        let m = snapshots.get(f);
-        if (!m || m.stamp !== stamp) {
-          const phase = m?.lifecycle || create(lifecycle);
-          try {
-            const raw = fs3.readFileSync(f);
-            const data = validate(JSON.parse(raw));
-            phase.to("valid");
-            m = { stamp, digest: crypto.createHash("sha256").update(raw).digest("hex"), data, lifecycle: phase };
-            snapshots.set(f, m);
-          } catch (e) {
-            phase.to(m?.data ? "stale" : "invalid");
-            m = { stamp, digest: `invalid:${stamp}`, data: m?.data, error: e.message, lifecycle: phase };
-            snapshots.set(f, m);
-          }
-        }
-        signatures.push([d.name, m.digest, m.error || ""]);
-        if (m.error) gaps.push({ kind: "passport-stale-last-good", service: d.name, message: m.error, retained: !!m.data });
-        if (m.data) {
-          const passport = manual ? require_overrides().apply(m.data, env ? { env } : {}) : m.data;
-          if (manual) signatures.push([d.name, "adjustment", passport.portAdjustments?.revision || ""]);
-          rows.push({ passport, stale: !!m.error, digest: m.digest });
-        }
-      }
-      for (const f of snapshots.keys()) if (!alive.has(f)) {
-        snapshots.get(f).lifecycle.to("removed");
-        snapshots.delete(f);
-      }
-      return { protocol: "dt.passport-edges/v1", signature: JSON.stringify(signatures), rows, gaps };
     }
-    function normalize(p, { env, stale = false, digest } = {}) {
-      const effective = p.effective || {}, gaps = [];
-      if (env && p.env && p.env !== env) return { included: false, edges: [], gaps: [] };
-      const evidence = { env: p.env || null, revision: p.repo?.sha || null, passportDigest: digest || null, stale };
-      if (env && !p.env) gaps.push({ kind: "passport-environment-unknown", service: p.service });
-      if (!p.repo?.sha) gaps.push({ kind: "passport-revision-unknown", service: p.service });
-      const edges = [], loc = (x) => x.file ? `${x.file}:${x.line || 1}` : "passport";
-      const add = (from, to, kind, x) => edges.push({ from, to, kind, where: loc(x), repo: `svc:${p.service}`, ...evidence, ...x.manual ? { origin: "manual", proof: "declared", provenance: x.provenance } : { origin: "detected", proof: "static" } });
-      const svc = `svc:${p.service}`;
-      for (const x of effective.consumes || effective.kafka?.consumes || []) if (x.topic && !/^[?(]/.test(x.topic)) add(svc, `topic:${x.topic}`, "consumes", x);
-      for (const x of effective.produces || effective.kafka?.produces || []) if (x.topic && !/^[?(]/.test(x.topic)) add(`topic:${x.topic}`, svc, "produced-by", x);
-      const normPath = (p2) => String(p2 || "").replace(/\{[^}]*\}/g, "{}").replace(/\/+$/, "") || "/";
-      for (const x of effective.calls || effective.feign || []) if (x.method && x.path) add(svc, `endpoint:${x.method.toUpperCase()} ${normPath(x.path)}`, "calls-http", x);
-      for (const x of effective.endpoints || []) if (x.method && x.path) add(`endpoint:${x.method.toUpperCase()} ${normPath(x.path)}`, svc, "handler", x);
-      for (const x of effective.es || []) if (x.index && !/^[?(]/.test(x.index)) add(svc, `es:${x.index}`, "es", x);
-      const ports = effective.ports || require_ports().detected(p), portEdges = [];
-      for (const port of ports) {
-        const missing = require_ports().gaps(port);
-        if (missing) gaps.push(missing);
-        const h = port.handler, b = port.boundary;
-        if (!h.repo || !h.revision || !h.signature || !h.file || !h.line || !port.env) continue;
-        const method = require_semantic_identity().code(h.repo, h.revision, `${h.signature}@${h.file}:${h.line}`);
-        let boundary, incoming = ["http-ingress", "kafka-consume", "db-read", "scheduled"].includes(port.type);
-        const enc = encodeURIComponent;
-        if (port.type.startsWith("http") && b.host && b.method && b.path) boundary = `http:${enc(port.env)}:${enc(b.host)}:${enc(b.method)}:${enc((b.base_path || "") + b.path)}`;
-        else if (port.type.startsWith("kafka") && b.cluster && b.topic) boundary = `topic:${enc(port.env)}:${enc(b.cluster)}:${enc(b.topic)}`;
-        else if (port.type.startsWith("db-") && b.db && b.schema && b.table) boundary = require_semantic_identity().pg("table", port.env, b.db, require_semantic_identity().qualified(b.schema, b.table));
-        else if (port.type === "scheduled" && b.schedule && b.registration) boundary = `schedule:${enc(port.env)}:${enc(port.service)}:${enc(b.registration)}`;
-        else if (port.type === "internal-library" && b.target_repo && b.target_revision && b.target_signature) boundary = require_semantic_identity().code(b.target_repo, b.target_revision, b.target_signature);
-        if (boundary) portEdges.push({ from: incoming ? boundary : method, to: incoming ? method : boundary, kind: port.type, portId: port.id, origin: port.evidence.origin, proof: port.status === "declared" ? "declared" : "static", evidence: port.evidence, mappings: port.mappings, parameters: port.parameters, identity: { service: port.service, env: port.env, repo: port.repo, revision: port.revision } });
-      }
-      return { included: true, edges, ports, portEdges, gaps, evidence };
+    function schemaOf(definition) {
+      if (!definition) return null;
+      const envelope = typeof definition === "object" && Object.hasOwn(definition, "schema");
+      const schema = decoded(envelope ? definition.schema : definition);
+      const kind = String(envelope ? definition.type || definition.schemaType || "" : "").toUpperCase();
+      if (kind && !["JSON", "JSONSCHEMA", "JSON_SCHEMA", "AVRO"].includes(kind)) return null;
+      const looksAvro = (s) => s && typeof s === "object" && (["record", "enum", "fixed", "int", "long", "float", "double", "bytes"].includes(s.type) || s.type === "array" && (typeof s.items === "string" || Array.isArray(s.items)));
+      const avro = kind === "AVRO" || !kind && (typeof schema === "string" || Array.isArray(schema) || looksAvro(schema));
+      return schema && (typeof schema === "object" || avro) ? { schema, kind: avro ? "avro-schema" : "json-schema" } : null;
     }
-    module2.exports = { snapshot, normalize };
-  }
-});
-
-// lib/column-lineage.js
-var require_column_lineage = __commonJS({
-  "lib/column-lineage.js"(exports2, module2) {
-    var ID = require_semantic_identity();
-    var norm = ID.norm;
-    var RESERVED = new Set("select from join inner left right full outer cross on where group order having limit offset returning set values into update insert delete using as and or not null true false case when then else end begin return perform distinct all union intersect except exists for each row language create function procedure replace view materialized table with recursive over partition by asc desc conflict do only lateral".split(" "));
-    var tableIndexes = /* @__PURE__ */ new WeakMap();
-    function tokens(sql) {
-      const out2 = [], re2 = /--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|[A-Za-z_][\w$]*|:=|::|<=|>=|<>|!=|\S/g;
-      let line = 1, last = 0;
-      for (const m of String(sql || "").matchAll(re2)) {
-        line += sql.slice(last, m.index).split("\n").length - 1;
-        last = m.index;
-        const text = m[0];
-        if (/^(--|\/\*)/.test(text)) continue;
-        if (out2.length >= 2e4) {
-          out2.truncated = true;
-          break;
+    function paths(topic = {}) {
+      if (!topic || typeof topic !== "object") return [];
+      const out2 = /* @__PURE__ */ new Map();
+      let work = 0;
+      const add = (p, type, source, detail) => {
+        if (!validPath(p) || out2.size >= MAX_PATHS && !out2.has(p)) return;
+        let entry = out2.get(p);
+        if (!entry) {
+          entry = { path: p, types: /* @__PURE__ */ new Set(), sources: /* @__PURE__ */ new Set(), evidence: /* @__PURE__ */ new Set() };
+          out2.set(p, entry);
         }
-        out2.push({ text, word: /^"/.test(text) ? text.slice(1, -1).replace(/""/g, '"').toLowerCase() : text.toLowerCase(), literal: /^'/.test(text), quoted: /^"/.test(text), line, at: m.index });
-      }
-      return out2;
-    }
-    function analyze(sql, catalog2, { schema, triggerTables = [] } = {}) {
-      sql = String(sql || "");
-      const clipped = sql.length > 256 * 1024;
-      if (clipped) sql = sql.slice(0, 256 * 1024);
-      const all = tokens(sql), hits = [], gaps = [], hitKeys = /* @__PURE__ */ new Set(), columnNames = /* @__PURE__ */ new Map();
-      if (clipped || all.truncated) gaps.push({ kind: "sql-analysis-limit", line: 1, detail: "Column analysis is limited to 256 Ki characters and 20000 tokens; remaining SQL was not analyzed." });
-      let tables = catalog2._revision ? tableIndexes.get(catalog2) : null;
-      if (!tables) {
-        tables = new Map((catalog2.tables || []).map((t) => [ID.qualified(t.schema, t.name), t]));
-        tableIndexes.set(catalog2, tables);
-      }
-      const resolve2 = (name) => {
-        name = norm(name);
-        if (tables.has(name)) return [name];
-        if (name.includes(".")) return [];
-        const preferred = [schema, "public"].filter(Boolean).map((s) => `${s.toLowerCase()}.${name}`).find((k) => tables.has(k));
-        return preferred ? [preferred] : [...tables.keys()].filter((k) => k.endsWith(`.${name}`));
+        for (const t of [].concat(type || "unknown")) entry.types.add(t);
+        entry.sources.add(source);
+        entry.evidence.add(detail || `${source}: ${p}`);
       };
-      let parts = [], cur = [];
-      for (const t of all) {
-        if (t.word === ";") {
-          if (cur.length) parts.push(cur);
-          cur = [];
-        } else cur.push(t);
-      }
-      if (cur.length) parts.push(cur);
-      const addGap = (kind, line, detail) => {
-        if (!gaps.some((g) => g.kind === kind && g.line === line && g.detail === detail)) gaps.push({ kind, line, detail });
+      const walkSample = (v, p, source, detail, depth = 0, ancestors = /* @__PURE__ */ new Set()) => {
+        if (depth > MAX_DEPTH || ++work > MAX_NODES || ancestors.has(v)) return;
+        if (typeof v === "string" && /^[\s]*[\[{]/.test(v)) {
+          const parsed = decoded(v);
+          if (parsed !== v) v = parsed;
+        }
+        add(p, jsonType(v), source, detail);
+        if (!v || typeof v !== "object") return;
+        const next = new Set(ancestors);
+        next.add(v);
+        if (Array.isArray(v)) for (const x of v) walkSample(x, `${p}[]`, source, detail, depth + 1, next);
+        else for (const [name, x] of Object.entries(v)) if (fieldName(name)) walkSample(x, `${p}.${name}`, source, detail, depth + 1, next);
       };
-      for (const ts of parts) {
-        if (ts.some((t) => t.quoted && /[A-Z]|[^A-Za-z0-9_$]/.test(t.text.slice(1, -1)))) {
-          addGap("quoted-identifier-lineage-unsupported", ts.find((t) => t.quoted).line, "Case-sensitive or special quoted identifiers retain canonical identity; column parsing requires a SQL parser adapter.");
-          continue;
-        }
-        const refs = [], declarations = /* @__PURE__ */ new Set();
-        let update = null, insert = null;
-        for (let i = 0; i < ts.length; i++) {
-          const w = ts[i].word;
-          if (w === "execute") addGap("dynamic-sql", ts[i].line, "Runtime SQL requires observed queries or a reviewed resolver; string construction is not complete static lineage.");
-          if (w === "merge") addGap("unsupported-sql-merge", ts[i].line, "MERGE column effects require a parser/runtime adapter.");
-          if (!["from", "join", "update", "into", "using"].includes(w)) continue;
-          let j = i + 1;
-          if (ts[j]?.word === "only") j++;
-          if (!ts[j] || ts[j].literal || !/^\w+$/.test(ts[j].word)) continue;
-          let name = ts[j].word;
-          declarations.add(j);
-          if (ts[j + 1]?.word === "." && ts[j + 2]) {
-            name += "." + ts[j + 2].word;
-            declarations.add(j + 2);
-            j += 2;
+      function jsonSchema(root, prefix) {
+        const resolve2 = (ref) => {
+          if (ref === "#") return root;
+          if (typeof ref !== "string" || !ref.startsWith("#/")) return null;
+          let node = root;
+          for (const part of ref.slice(2).split("/").map((s) => s.replace(/~1/g, "/").replace(/~0/g, "~"))) {
+            if (!node || typeof node !== "object" || !Object.hasOwn(node, part)) return null;
+            node = node[part];
           }
-          if (ts[j + 1]?.word === "(" && w !== "into") continue;
-          const found = resolve2(name);
-          if (!found.length) {
-            addGap("unresolved-relation", ts[i].line, name);
-            continue;
-          }
-          if (found.length > 1) addGap("ambiguous-relation", ts[i].line, name);
-          let a = j + 1;
-          if (ts[a]?.word === "as") a++;
-          const alias = ts[a] && !RESERVED.has(ts[a].word) && /^[\w$]+$/.test(ts[a].word) && !ts[a].literal ? ts[a].word : name.split(".").pop();
-          if (alias !== name.split(".").pop()) declarations.add(a);
-          for (const table2 of found) refs.push({ table: table2, alias, word: w, index: i, name });
-          if (w === "update") update = found;
-          if (w === "into") insert = { tables: found, at: j + 1 };
-        }
-        for (const table2 of triggerTables) for (const alias of ["old", "new"]) refs.push({ table: norm(table2), alias, word: "trigger", index: -1 });
-        const hasCol = (table2, col) => {
-          if (!columnNames.has(table2)) columnNames.set(table2, new Set((tables.get(table2)?.columns || []).map((c) => norm(c.name))));
-          return columnNames.get(table2).has(col);
+          return node;
         };
-        const emit = (table2, column, access, t, extra = {}) => {
-          const k = `${table2}|${column}|${access}|${t.line}|${t.at}`;
-          if (!hitKeys.has(k)) {
-            hitKeys.add(k);
-            hits.push({ key: k, table: table2, column, access, line: t.line, offset: t.at, ...extra });
+        function visit(node, p, depth = 0, ancestors = /* @__PURE__ */ new Set()) {
+          if (node === true) {
+            add(p, "unknown", "json-schema");
+            return;
           }
-        };
-        const insertCols = /* @__PURE__ */ new Set(), setTargets = /* @__PURE__ */ new Set();
-        const setStart = ts.findIndex((t) => t.word === "set");
-        if (setStart >= 0) {
-          let start = setStart + 1, paren = 0, cases = 0, assigned = false;
-          for (let j = start; j < ts.length; j++) {
-            const w = ts[j].word;
-            if (paren === 0 && cases === 0 && ["where", "returning", "from"].includes(w)) break;
-            if (w === "(") paren++;
-            if (w === ")") paren--;
-            if (w === "case") cases++;
-            if (w === "end" && cases) cases--;
-            if (w === "=" && paren === 0 && cases === 0 && !assigned) {
-              assigned = true;
-              const left = ts.slice(start, j);
-              if (left.length === 1 || left.length === 3 && left[1].word === ".") setTargets.add(j - 1);
-              else addGap("complex-set-target", ts[j].line, "Tuple/generated SET target requires a parser adapter.");
+          if (!node || typeof node !== "object" || Array.isArray(node) || depth > MAX_DEPTH || ++work > MAX_NODES || ancestors.has(node)) return;
+          const next = new Set(ancestors);
+          next.add(node);
+          const types = [].concat(node.type || []).filter((t) => ["object", "array", "null", "string", "number", "integer", "boolean"].includes(t));
+          if (node.properties && typeof node.properties === "object" && !Array.isArray(node.properties)) types.push("object");
+          if (node.items || node.prefixItems) types.push("array");
+          if (Array.isArray(node.enum)) types.push(...node.enum.map(jsonType));
+          if (Object.hasOwn(node, "const")) types.push(jsonType(node.const));
+          if (node.nullable === true) types.push("null");
+          if (types.length) add(p, types, "json-schema");
+          if (node.$ref) visit(resolve2(node.$ref), p, depth + 1, next);
+          for (const keyword of ["allOf", "anyOf", "oneOf"]) if (Array.isArray(node[keyword])) for (const variant of node[keyword]) visit(variant, p, depth + 1, next);
+          if (node.properties && typeof node.properties === "object" && !Array.isArray(node.properties)) {
+            for (const [name, definition] of Object.entries(node.properties)) if (fieldName(name)) visit(definition, `${p}.${name}`, depth + 1, next);
+          }
+          if (Array.isArray(node.items)) for (const item of node.items) visit(item, `${p}[]`, depth + 1, next);
+          else if (node.items) visit(node.items, `${p}[]`, depth + 1, next);
+          if (Array.isArray(node.prefixItems)) for (const item of node.prefixItems) visit(item, `${p}[]`, depth + 1, next);
+          if (!out2.has(p)) add(p, "unknown", "json-schema");
+        }
+        visit(root, prefix);
+      }
+      function avroSchema(root, prefix) {
+        const names = /* @__PURE__ */ new Map(), seen = /* @__PURE__ */ new Set();
+        const fullname = (node, namespace) => node.name?.includes(".") ? node.name : [node.namespace || namespace, node.name].filter(Boolean).join(".");
+        function collect(node, namespace = "", depth = 0) {
+          if (!node || typeof node !== "object" || seen.has(node) || depth > MAX_DEPTH || ++work > MAX_NODES) return;
+          seen.add(node);
+          if (Array.isArray(node)) {
+            for (const branch of node) collect(branch, namespace, depth + 1);
+            return;
+          }
+          if (["record", "enum", "fixed"].includes(node.type) && typeof node.name === "string") {
+            const full = fullname(node, namespace);
+            names.set(full, node);
+            namespace = full.split(".").slice(0, -1).join(".");
+          }
+          for (const f of Array.isArray(node.fields) ? node.fields : []) collect(f?.type, namespace, depth + 1);
+          collect(node.items, namespace, depth + 1);
+          collect(node.values, namespace, depth + 1);
+          if (typeof node.type === "object") collect(node.type, namespace, depth + 1);
+        }
+        collect(root);
+        function visit(node, p, namespace = "", depth = 0, ancestors = /* @__PURE__ */ new Set()) {
+          if (node == null || depth > MAX_DEPTH || ++work > MAX_NODES) return;
+          if (typeof node === "string") {
+            const type = primitive(node);
+            if (type) add(p, type, "avro-schema");
+            else {
+              const target = names.get(node.includes(".") ? node : [namespace, node].filter(Boolean).join("."));
+              if (target) visit(target, p, namespace, depth + 1, ancestors);
+              else add(p, "unknown", "avro-schema");
             }
-            if (w === "," && paren === 0 && cases === 0) {
-              start = j + 1;
-              assigned = false;
+            return;
+          }
+          if (typeof node !== "object" || ancestors.has(node)) return;
+          const next = new Set(ancestors);
+          next.add(node);
+          if (Array.isArray(node)) {
+            for (const branch of node) visit(branch, p, namespace, depth + 1, next);
+            return;
+          }
+          if (node.type === "record") {
+            add(p, "object", "avro-schema");
+            const full = fullname(node, namespace), ns = full.split(".").slice(0, -1).join(".");
+            for (const f of Array.isArray(node.fields) ? node.fields : []) if (f && fieldName(f.name)) visit(f.type, `${p}.${f.name}`, ns, depth + 1, next);
+          } else if (node.type === "array") {
+            add(p, "array", "avro-schema");
+            visit(node.items, `${p}[]`, namespace, depth + 1, next);
+          } else if (node.type === "map") add(p, "object", "avro-schema");
+          else if (node.type === "enum" || node.type === "fixed") add(p, "string", "avro-schema");
+          else visit(node.type, p, namespace, depth + 1, next);
+        }
+        visit(root, prefix);
+      }
+      for (const side of ["key", "value"]) {
+        const definition = schemaOf(topic[`${side}Schema`]);
+        if (definition) {
+          if (definition.kind === "avro-schema") avroSchema(definition.schema, side);
+          else jsonSchema(definition.schema, side);
+        }
+        const shaped = [...out2.values()].some((p) => p.path.startsWith(side) && [...p.types].some(scalar));
+        if (!shaped) {
+          if (side === "value" && topic.fields && typeof topic.fields === "object") {
+            const fields = Array.isArray(topic.fields) ? topic.fields.map((f) => [f?.path || f?.name, f?.type]) : Object.entries(topic.fields);
+            for (const [name, raw] of fields) if (typeof name === "string") {
+              const p = /^(value|key|headers)(\.|\[\])/.test(name) ? name : `value.${name}`;
+              const t = typeof raw === "object" && raw ? raw.type : raw;
+              add(p, [].concat(t || "unknown").map((x) => primitive(x) || (["object", "array", "null", "integer", "number", "boolean", "string"].includes(x) ? x : "unknown")), "cached-fields");
+              const tokens = p.match(/^(?:value|key|headers)|\.[\w-]+|\[\]/g) || [];
+              let parent = "";
+              for (let i = 0; i < tokens.length - 1; i++) {
+                parent += tokens[i];
+                add(parent, tokens[i + 1] === "[]" ? "array" : "object", "cached-fields");
+              }
             }
           }
+          for (const [i, sample] of (Array.isArray(topic.samples) ? topic.samples : []).entries()) if (sample && Object.hasOwn(sample, side)) walkSample(sample[side], side, "cached-sample", `cached sample[${i}]: ${side}`);
         }
-        if (insert && ts[insert.at]?.word !== "(") {
-          for (const table2 of insert.tables) for (const col of tables.get(table2)?.columns || []) emit(table2, norm(col.name), "write", ts[insert.at] || ts[0], { syntax: "implicit-insert-target" });
-          addGap("implicit-insert-columns", ts[0].line, "All relation columns are candidates; generated/default column effects require runtime verification.");
-        }
-        if (ts.some((t) => t.word === "delete")) for (const r of refs.filter((r2) => r2.word === "from").slice(0, 1)) for (const col of tables.get(r.table)?.columns || []) emit(r.table, norm(col.name), "write", ts[0], { syntax: "delete-row" });
-        if (insert && ts[insert.at]?.word === "(") {
-          let i = insert.at + 1;
-          for (; i < ts.length && ts[i].word !== ")"; i++) if (/^[\w$]+$/.test(ts[i].word)) {
-            insertCols.add(i);
-            for (const table2 of insert.tables) if (hasCol(table2, ts[i].word)) emit(table2, ts[i].word, "write", ts[i], { syntax: "insert-target" });
+      }
+      for (const [i, sample] of (Array.isArray(topic.samples) ? topic.samples : []).entries()) if (sample && Object.hasOwn(sample, "headers")) walkSample(sample.headers, "headers", "cached-sample", `cached sample[${i}]: headers`);
+      return [...out2.values()].sort((a, b) => a.path.localeCompare(b.path)).map((e) => ({ path: e.path, types: [...e.types].sort(), sources: [...e.sources].sort(), evidence: [...e.evidence].sort() }));
+    }
+    function validatePath(topic, path3) {
+      return validPath(path3) && (path3 === "headers" || path3.startsWith("headers.") || path3.startsWith("headers[]") || paths(topic).some((p) => p.path === path3));
+    }
+    function singular(name) {
+      if (/ies$/i.test(name)) return name.slice(0, -3) + "y";
+      if (/(?:sses|shes|ches|xes|zes|statuses)$/i.test(name)) return name.slice(0, -2);
+      return /s$/i.test(name) && !/(?:ss|us|is)$/i.test(name) ? name.slice(0, -1) : name;
+    }
+    function candidates(tables = [], topics = []) {
+      const columns = /* @__PURE__ */ new Map();
+      for (const t of tables) {
+        if (!t || typeof t !== "object") continue;
+        const table2 = t.table || (t.schema && t.name ? `${t.schema}.${t.name}` : null);
+        if (!table2 || !t.db) continue;
+        for (const c of t.columns || []) {
+          if (!c?.name) continue;
+          const aliases = /* @__PURE__ */ new Map([[normalized(c.name), `normalized field name equals column ${c.name}`]]);
+          if (normalized(c.name) === "id") {
+            const entity = table2.split(".").at(-1);
+            aliases.set(normalized(singular(entity) + "Id"), `table semantic id: ${table2}.id \u2192 ${singular(entity)}Id`);
+            aliases.set(normalized(entity + "Id"), `table semantic id: ${table2}.id \u2192 ${entity}Id`);
+          }
+          for (const [alias, evidence] of aliases) {
+            if (!alias) continue;
+            if (!columns.has(alias)) columns.set(alias, []);
+            columns.get(alias).push({ from: { db: t.db, table: table2, column: c.name }, evidence });
           }
         }
-        for (let i = 0; i < ts.length; i++) {
-          const t = ts[i], w = t.word;
-          if (w === "*" && ts[i - 1]?.word !== "(" && (ts[i - 1]?.word === "." && ts[i - 2] && ["select", "returning", ","].includes(ts[i - 3]?.word) || ["select", "returning", ",", "distinct", "all"].includes(ts[i - 1]?.word)) && ["from", "into", ",", ";"].includes(ts[i + 1]?.word || ";")) {
-            const qual2 = ts[i - 1]?.word === "." ? ts[i - 2]?.word : null;
-            const before2 = ts.slice(0, i).map((x) => x.word);
-            if (!before2.includes("select") && !before2.includes("returning")) continue;
-            const rr2 = qual2 ? refs.filter((r) => r.alias === qual2 || r.table === qual2) : refs.filter((r) => r.word !== "trigger");
-            for (const r of rr2) for (const col of tables.get(r.table)?.columns || []) emit(r.table, norm(col.name), "read", t, { syntax: "star-expansion" });
-            continue;
-          }
-          if (t.literal || ts[i - 1]?.word === ":" || declarations.has(i) || insertCols.has(i) || RESERVED.has(w) || !t.quoted && !/^[A-Za-z_][\w$]*$/.test(t.text)) continue;
-          if (ts[i + 1]?.word === "." || ts[i + 1]?.word === "(" || ts[i - 1]?.word === "as" || ts[i - 1]?.word === "::") continue;
-          const qual = ts[i - 1]?.word === "." ? ts[i - 2]?.word : null;
-          let rr = refs.filter((r) => hasCol(r.table, w) && (qual ? r.alias === qual || r.table === qual : r.word !== "trigger"));
-          rr = [...new Map(rr.map((r) => [r.table + "|" + (qual || ""), r])).values()];
-          if (!rr.length) continue;
-          const assignment = ["=", ":="].includes(ts[i + 1]?.word), setAt = ts.findIndex((x) => x.word === "set");
-          const before = ts.slice(0, i).map((x) => x.word), lastClause = [...before].reverse().find((x) => ["where", "on", "having", "select", "returning", "set", "values", "join", "from"].includes(x));
-          let access = lastClause === "where" || lastClause === "on" || lastClause === "having" ? "predicate" : "read";
-          if (qual === "new" && assignment) access = "write";
-          else if (assignment && setTargets.has(i)) {
-            rr = rr.filter((r) => update?.includes(r.table));
-            access = "write";
-          }
-          if (!qual && rr.length > 1) {
-            addGap("ambiguous-column", t.line, w);
-            access = "unknown";
-          }
-          for (const r of rr) emit(r.table, w, access, t, { syntax: qual === "old" || qual === "new" ? `trigger-${qual}` : access === "write" ? "set-target" : lastClause || "expression", ambiguous: !qual && rr.length > 1 || void 0 });
-        }
-        if (ts.some((t) => t.word === "with")) addGap("cte-or-nested-scope", ts.find((t) => t.word === "with").line, "Nested alias scopes require a SQL parser adapter; results are candidates.");
-        if (ts.filter((t) => t.word === "select").length > 1) addGap("nested-query-scope", ts.find((t) => t.word === "select").line, "Nested query scopes may shadow aliases.");
-      }
-      return { protocol: "dt.column-lineage/v1", hits: hits.map(({ key, ...h }) => h), gaps, coverage: { parser: "bounded-sql-lexer/v1", exhaustive: false, supported: ["select", "star", "update-set", "insert-columns", "where", "join-on", "returning", "trigger-old-new"], unsupported: ["dynamic-sql", "nested-alias-scopes", "merge", "runtime-generated-queries"] } };
-    }
-    function catalog(catalog2, env, emit = {}) {
-      const edges = [], gaps = [];
-      const edge = (e) => emit.edge ? emit.edge(e) : edges.push(e);
-      const gap = (g) => emit.gap ? emit.gap(g) : gaps.push(g);
-      for (const f of catalog2.functions || []) {
-        const user = ID.qualified(f.schema, f.name);
-        if (!/^(sql|plpgsql)$/.test(f.lang || "")) {
-          gap({ kind: "unsupported-function-language", db: catalog2.db, user, language: f.lang });
-          continue;
-        }
-        const r = analyze(f.body, catalog2, { schema: f.schema, triggerTables: (catalog2.triggers || []).filter((t) => norm(t.function) === user).map((t) => t.table) });
-        for (const h of r.hits) edge({ env, db: catalog2.db, revision: catalog2.syncedAt || null, target: `${h.table}.${h.column}`, targetKind: "column", user, userKind: f.kind || "function", role: h.access, access: h.access, where: `${user}:${h.line}`, line: h.line, source: "db", detail: h.syntax, syntax: h.syntax, ...h.ambiguous ? { ambiguous: true } : {} });
-        for (const g of r.gaps) gap({ ...g, db: catalog2.db, user, source: "db" });
-      }
-      for (const v of catalog2.tables || []) if (v.definition) {
-        const user = ID.qualified(v.schema, v.name), r = analyze(v.definition, catalog2, { schema: v.schema });
-        for (const h of r.hits) edge({ env, db: catalog2.db, revision: catalog2.syncedAt || null, target: `${h.table}.${h.column}`, targetKind: "column", user, userKind: v.kind, role: h.access, access: h.access, where: `${user}:${h.line}`, line: h.line, source: "db", detail: h.syntax });
-        for (const g of r.gaps) gap({ ...g, db: catalog2.db, user, source: "db" });
-      }
-      return { edges, gaps };
-    }
-    module2.exports = { tokens, analyze, catalog };
-  }
-});
-
-// lib/spring-advice.js
-var require_spring_advice = __commonJS({
-  "lib/spring-advice.js"(exports2, module2) {
-    var X = require_extract();
-    var advice = /^(Before|After|Around|AfterReturning|AfterThrowing)$/;
-    var short = (name) => name.split(".").pop();
-    function matches(pattern, value) {
-      const tokens = pattern.replace(/\.\./g, ".**.").split(".");
-      const parts = value.split(".");
-      let positions = /* @__PURE__ */ new Set([0]);
-      for (const token of tokens) {
-        const next = /* @__PURE__ */ new Set();
-        for (const i of positions) {
-          if (token === "**") {
-            for (let j = i; j <= parts.length; j++) next.add(j);
-            continue;
-          }
-          if (i === parts.length) continue;
-          const [prefix, suffix] = token.split("*");
-          if (token === parts[i] || suffix !== void 0 && parts[i].startsWith(prefix) && parts[i].endsWith(suffix) && parts[i].length >= prefix.length + suffix.length) next.add(i + 1);
-        }
-        positions = next;
-      }
-      return positions.has(parts.length);
-    }
-    function compile(expr, named, seen = /* @__PURE__ */ new Set()) {
-      if (!expr || expr.length > 512 || seen.size >= 8 || seen.has(expr)) return;
-      const ref = expr.match(/^([\w$]+)\s*\(\s*\)$/);
-      if (ref) return compile(named.get(ref[1]), named, /* @__PURE__ */ new Set([...seen, expr]));
-      const annotation = expr.match(/^@(annotation|within)\(\s*([\w$.]+)\s*\)$/);
-      if (annotation) {
-        const [, where, type] = annotation;
-        if (!/^[A-Z]/.test(short(type))) return;
-        return (c, m) => {
-          if (!(where === "within" ? c : m).annos?.includes(short(type))) return false;
-          if (!type.includes(".")) return true;
-          const candidates = c.annotationTypes?.get(short(type));
-          return candidates?.has(type) || !candidates && type.slice(0, type.lastIndexOf(".")) === c.legacyId.slice(0, c.legacyId.lastIndexOf("."));
-        };
-      }
-      const within = expr.match(/^within\(([\w$.*]+)\)$/);
-      if (within) return (c) => matches(within[1], c.legacyId);
-      const exec = expr.match(/^execution\(\s*(public\s+)?\*\s+([\w$.*]+)\.([\w$*]+)\(\s*(\.\.)?\s*\)\s*\)$/);
-      if (exec) return (c, m) => (!exec[1] || m.mods?.includes("public")) && (exec[4] || !m.params.length) && matches(exec[2], c.legacyId) && matches(exec[3], m.name);
-    }
-    function collect(text, methods, classes) {
-      if (!methods?.length || !text.includes("@")) return [];
-      const clean = X.stripComments(text), types = /* @__PURE__ */ new Map();
-      for (const entry of clean.matchAll(/(?:^\s*import\s+|@)([\w$]+(?:\.[\w$]+)+)/gm)) {
-        const name = short(entry[1]);
-        if (!types.has(name)) types.set(name, /* @__PURE__ */ new Set());
-        types.get(name).add(entry[1]);
-      }
-      for (const id of new Set(methods.map((m) => m.classId))) {
-        const c = classes.get(id);
-        if (c) Object.defineProperty(c, "annotationTypes", { value: types, configurable: true });
-      }
-      if (!text.includes("Aspect")) return [];
-      const lines = clean.split("\n"), result = [];
-      for (const id of new Set(methods.map((m) => m.classId))) {
-        const c = classes.get(id);
-        if (!c?.annos?.includes("Aspect") || c.test) continue;
-        const named = /* @__PURE__ */ new Map(), declarations = [];
-        for (const m of c.methods) {
-          const kind = m.annos?.find((a) => advice.test(a) || a === "Pointcut");
-          if (!kind) continue;
-          const header = lines.slice((m.startLine || m.line) - 1, m.line).join("\n").slice(-4096);
-          const call = new RegExp("@(?:[\\w$]+\\.)*" + kind + '\\s*\\(\\s*(?:(?:value|pointcut)\\s*=\\s*)?"([^"]+)"\\s*[,)]');
-          const expr = header.match(call)?.[1]?.trim();
-          if (kind === "Pointcut") named.set(m.name, expr);
-          else declarations.push({ kind, expr, m });
-        }
-        for (const { kind, expr, m } of declarations) {
-          const node = methods.find((n) => n.classId === id && n.signature === m.signature);
-          if (node) result.push({ node, kind, expr, match: compile(expr, named) });
-        }
-      }
-      return result;
-    }
-    function connect(declarations, classes, info, add, gaps) {
-      if (!declarations.length) return;
-      const ID = require_semantic_identity();
-      const scopes = info.map(({ key }) => new Set(require_codeindex().withLibraries([key])));
-      let budget = 25e4, remaining = 4e3;
-      for (const { node, kind, expr, match } of declarations) {
-        const where = node.file + ":" + node.line;
-        if (!match) {
-          gaps.push({ kind: "unsupported-pointcut", repo: node.repo, where, advice: node.symbol });
-          continue;
-        }
-        const allowed = new Set(scopes.filter((s) => s.has(node.repo)).flatMap((s) => [...s]));
-        for (const c of classes.values()) {
-          if (c.test || c.kind !== "class" || c.annos?.includes("Aspect") || !allowed.has(c.repo)) continue;
-          for (const m of c.methods) {
-            if (--budget < 0 || remaining === 0) {
-              gaps.push({ kind: "advice-search-cut" });
-              return;
-            }
-            if (m.ctor || m.abstract || m.mods?.some((x) => x === "private" || x === "static") || !match(c, m)) continue;
-            add({
-              kind: "possible-advice",
-              from: ID.code(c.repo, c.revision, c.legacyId + "#" + ID.signature(m)),
-              to: node.id,
-              where,
-              repo: node.repo,
-              phase: kind,
-              pointcut: expr
-            });
-            remaining--;
-          }
-        }
-      }
-    }
-    module2.exports = { collect, connect };
-  }
-});
-
-// lib/impact.js
-var require_impact = __commonJS({
-  "lib/impact.js"(exports2, module2) {
-    var CI = require_codeindex();
-    var ID = require_semantic_identity();
-    var fs3 = require("fs");
-    var path3 = require("path");
-    var crypto = require("crypto");
-    var digest = (x) => crypto.createHash("sha256").update(JSON.stringify(x)).digest("hex");
-    var memo = /* @__PURE__ */ new Map();
-    var graphOf = (idx) => idx?.impact_ ? idx.impact_() : idx?.graph_();
-    var SCOPE_MIN = 16;
-    var SCOPE_MAX = 24;
-    function scope(target, keys) {
-      const t = String(target || "").replace(/^(table|column|pgfn|fn|function|topic|kafka|es|endpoint|svc|service|class|method):\s*/i, "").replace(/^[\w%-]+:(?=[\w%-]+:)/, "").replace(/^[\w-]+:/, "");
-      const parts = t.split(/[#:/\s()]+/).flatMap((x) => {
-        const d = x.split(".");
-        return [x, ...d.slice(1).map((_, i) => d.slice(i + 1).join("."))];
-      });
-      const names = [...new Set(parts)].filter((w) => w.length >= 3 && !/^(get|post|put|delete|patch|api|public|db\d*)$/i.test(w));
-      if (!names.length) return { keys, scoped: false };
-      const counts = (n, among) => {
-        const c = /* @__PURE__ */ new Map();
-        try {
-          for (const h of CI.grep(among, `\\b${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, { regex: true, limit: 5e3, perFile: 1, tests: false }).hits || []) c.set(h.repo, (c.get(h.repo) || 0) + 1);
-        } catch {
-        }
-        return c;
-      };
-      let chosen = /* @__PURE__ */ new Set(), used = null, cut = false;
-      for (const n of names) {
-        const c = counts(n, keys);
-        if (!c.size) continue;
-        used = n;
-        if (c.size <= SCOPE_MAX) {
-          chosen = new Set(c.keys());
-          break;
-        }
-        if (n === names.at(-1)) {
-          chosen = new Set([...c].sort((x, y) => y[1] - x[1]).slice(0, SCOPE_MAX).map((x) => x[0]));
-          cut = true;
-        }
-      }
-      for (let round = 0; round < 2 && chosen.size && chosen.size < SCOPE_MAX; round++) {
-        const services = [...new Set([...chosen].flatMap((k) => {
-          const i = CI.load(k);
-          return [i?.service, i?.repo].filter((x) => x && x.length >= 4);
-        }))];
-        for (const svc of services) for (const k of counts(svc, keys.filter((k2) => !chosen.has(k2))).keys()) if (chosen.size < SCOPE_MAX) chosen.add(k);
-        else cut = true;
-      }
-      return { keys: keys.filter((k) => chosen.has(k)), scoped: true, of: keys.length, words: used ? [used] : names.slice(0, 2), cut };
-    }
-    function load({ repos, env, target } = {}) {
-      let keys = CI.select(repos);
-      const sc = !repos && target && keys.length > SCOPE_MIN ? scope(target, keys) : { keys, scoped: false };
-      keys = CI.withLibraries(sc.keys);
-      const passports = require_edges().snapshot({ env });
-      const cats = env ? require_pg().loadAll(env) : [];
-      const usage = env ? require_pgindex().current(env) : { edges: [] };
-      const info = keys.map((k) => ({ key: k, idx: CI.load(k) })).filter((x) => x.idx);
-      const signature = digest([env, info.map((x) => [x.key, x.idx.sha, x.idx.builtAt, x.idx.sourceDigest, require_util2().fileStamp(path3.join(x.idx.dir, "files.json")), require_util2().fileStamp(path3.join(x.idx.dir, "graph.json"))]), cats.map((c) => [c.db, c.syncedAt, c._revision]), usage.builtAt, usage._revision || digest(usage.edges), passports.signature, require_config().getPersonal().libraryRepos]);
-      const key = JSON.stringify([keys, env]);
-      if (memo.get(key)?.signature === signature) return memo.get(key);
-      const G = build(info, env, cats, usage, passports);
-      G.signature = signature;
-      if (sc.scoped) G.gaps.push({ kind: "impact-scoped", detail: `${keys.length} of ${sc.of} indexed repos: those naming ${sc.words.join(", ")} and their callers by service name${sc.cut ? ` (cut at ${SCOPE_MAX})` : ""}. Pass repos to choose others.` });
-      memo.set(key, G);
-      if (memo.size > 2) memo.delete(memo.keys().next().value);
-      return G;
-    }
-    function build(info, env, cats, usage, passports) {
-      const nodes = /* @__PURE__ */ new Map(), classes = /* @__PURE__ */ new Map(), fwd = /* @__PURE__ */ new Map(), rev = /* @__PURE__ */ new Map(), aliases = /* @__PURE__ */ new Map(), gaps = [...passports.gaps], sql = [];
-      const alias = (a, id) => {
-        const s = aliases.get(a) || /* @__PURE__ */ new Set();
-        s.add(id);
-        aliases.set(a, s);
-      };
-      const node = (id, n) => {
-        nodes.set(id, { id, ...n });
-        if (n.legacyId) alias(n.legacyId, id);
-        return id;
-      };
-      const add = (e) => {
-        (fwd.get(e.from) || fwd.set(e.from, []).get(e.from)).push(e);
-        (rev.get(e.to) || rev.set(e.to, []).get(e.to)).push(e);
-      };
-      const pgid = (kind, db, name) => ID.pg(kind, env, db, name);
-      for (const cat of cats) {
-        const fnCounts = require_pg().functionCounts(cat);
-        for (const t of cat.tables || []) {
-          const name = ID.qualified(t.schema, t.name);
-          node(pgid("table", cat.db, name), { kind: "table", name: `table:${name}`, legacyId: `table:${name}`, env, db: cat.db, object: name, revision: cat.syncedAt });
-        }
-        for (const [ordinal, f] of (cat.functions || []).entries()) {
-          const name = ID.qualified(f.schema, f.name), overloaded = fnCounts.get(`${f.schema}\0${f.name}`) > 1;
-          const fid = overloaded ? pgid("pgfn", cat.db, `${name}(${f.signature || f.args || `overload-${ordinal}`})`) : pgid("pgfn", cat.db, name);
-          if (overloaded) gaps.push({ kind: "ambiguous-pg-function-overload", env, db: cat.db, target: name, detail: "Legacy usage edges do not preserve argument signatures; select exact catalog overload and verify runtime callers." });
-          node(fid, { kind: "pgfn", name: `pgfn:${name}`, legacyId: `pgfn:${name}`, env, db: cat.db, object: name, revision: cat.syncedAt });
-        }
-      }
-      const dataIdx = /* @__PURE__ */ new Map(), fnCount = /* @__PURE__ */ new Map();
-      for (const n of nodes.values()) {
-        for (const k of /* @__PURE__ */ new Set([n.object, String(n.object).split(".").pop()])) (dataIdx.get(`${n.kind}|${k}`) || dataIdx.set(`${n.kind}|${k}`, []).get(`${n.kind}|${k}`)).push(n);
-        if (n.kind === "pgfn") fnCount.set(`${n.db}|${n.object}`, (fnCount.get(`${n.db}|${n.object}`) || 0) + 1);
-      }
-      let colIdx = null;
-      const columns = (name, db) => {
-        if (!colIdx) {
-          colIdx = /* @__PURE__ */ new Map();
-          for (const cat of cats) for (const t of cat.tables || []) {
-            const tn = ID.qualified(t.schema, t.name);
-            for (const c of t.columns || []) {
-              const k = ID.identifier(c.name);
-              (colIdx.get(k) || colIdx.set(k, []).get(k)).push({ db: cat.db, object: `${tn}.${k}`, legacy: `column:${tn}.${c.name}`, revision: cat.syncedAt });
-            }
-          }
-        }
-        return (colIdx.get(String(name).split(".").pop()) || []).filter((x) => (!db || x.db === db) && (x.object === name || x.object.endsWith("." + name))).map((x) => {
-          const id = pgid("column", x.db, x.object);
-          if (!nodes.has(id)) node(id, { kind: "column", legacyId: x.legacy, env, db: x.db, object: x.object, revision: x.revision });
-          return nodes.get(id);
-        });
-      };
-      const dataNodes = (kind, name) => kind === "column" ? columns(name) : (dataIdx.get(`${kind}|${name}`) || dataIdx.get(`${kind}|${String(name).split(".").pop()}`) || []).filter((n) => n.object === name || n.object?.endsWith("." + name));
-      const methodsByFile = /* @__PURE__ */ new Map(), advice = [];
-      const indexed = /* @__PURE__ */ new Set(), perRepo = /* @__PURE__ */ new Map(), byClass = /* @__PURE__ */ new Map();
-      for (const { key, idx } of info) {
-        const revision = ID.revision(idx);
-        const g = graphOf(idx), local = /* @__PURE__ */ new Map();
-        if (!g.preciseEdges) gaps.push({ kind: "legacy-codegraph", repo: key, detail: "Refresh the code index for call-site and overload evidence." });
-        perRepo.set(key, local);
-        const put = (legacy, id) => {
-          const ns = local.get(legacy) || [];
-          ns.push(id);
-          local.set(legacy, ns);
-        };
-        for (const c of g.classes || []) {
-          const cid = ID.code(key, ID.revision(idx), c.id), sc = { ...c, id: cid, legacyId: c.id, repo: key, revision: ID.revision(idx) };
-          classes.set(cid, sc);
-          node(cid, { ...sc, kind: "class" });
-          put(c.id, cid);
-          const cs = byClass.get(c.id) || [];
-          cs.push(sc);
-          byClass.set(c.id, cs);
-          for (const m of c.methods) {
-            const symbol = `${c.id}#${ID.signature(m)}`, mid = ID.code(key, ID.revision(idx), symbol);
-            node(mid, { kind: "method", classId: cid, legacyId: `${c.id}#${m.name}`, symbol, signature: ID.signature(m), repo: key, revision: ID.revision(idx), file: c.file, line: m.line, endLine: m.endLine, test: c.test, role: c.role, name: `${c.name}#${m.name}`, annos: m.annos, params: m.params });
-            alias(symbol, mid);
-            put(`${c.id}#${m.name}`, mid);
-            put(symbol, mid);
-            const fk = `${key}|${c.file}`;
-            (methodsByFile.get(fk) || methodsByFile.set(fk, []).get(fk)).push(nodes.get(mid));
-          }
-          for (const f of c.fields) {
-            const fid = ID.code(key, ID.revision(idx), `${c.id}.${f.name}`);
-            node(fid, { kind: "field", classId: cid, legacyId: `${c.id}.${f.name}`, repo: key, revision: ID.revision(idx), file: c.file, line: f.line, test: c.test, role: c.role, name: `${c.name}.${f.name}`, column: f.column });
-            put(`${c.id}.${f.name}`, fid);
-          }
-        }
-        if (g.app?.name) indexed.add(g.app.name);
-        indexed.add(idx.repo || key.split("/").pop());
-      }
-      const servicePassports = new Map(passports.rows.filter((x) => !env || !x.passport.env || x.passport.env === env).map((x) => [x.passport.service, x.passport]));
-      function resolveData(raw, key) {
-        const m = raw.match(/^(table|column|pgfn):(.+)$/);
-        if (!m) return [raw];
-        const kind = m[1], name = ID.norm(m[2]);
-        let ns = dataNodes(kind, name);
-        const i = info.find((x) => x.key === key), p = servicePassports.get(graphOf(i?.idx)?.app?.name) || servicePassports.get(i?.idx.repo);
-        const dbs = new Set((p?.db?.datasources || []).map((d) => String(d.db || "").toLowerCase()));
-        if (dbs.size) ns = ns.filter((n) => dbs.has(n.db) || dbs.has(cats.find((c) => c.db === n.db)?.database));
-        if (ns.length === 1) return [ns[0].id];
-        if (ns.length > 1) {
-          gaps.push({ kind: "ambiguous-code-database", repo: key, target: raw, candidates: ns.map((n) => n.id) });
-          return [];
-        }
-        node(raw, { kind, legacyId: raw, name: raw, known: false, env });
-        return [raw];
-      }
-      const versionCandidates = (legacy, key) => {
-        const bare = legacy.replace(/^ext:/, ""), className = bare.split("#")[0];
-        let candidates = [...aliases.get(bare) || []];
-        if (!candidates.length) return [];
-        const same = candidates.filter((id) => nodes.get(id)?.repo === key);
-        if (same.length) return same;
-        const owner = info.find((i) => i.key === key), libs = owner?.idx.libs || [];
-        const allowed = new Set(libs.map((l) => l.index).filter(Boolean));
-        if (allowed.size) {
-          const exact = candidates.filter((id) => allowed.has(nodes.get(id)?.repo));
-          if (exact.length) return exact;
-        }
-        const deps = graphOf(owner?.idx)?.app?.dependencies?.internal || [];
-        if (deps.length) {
-          const matched = candidates.filter((id) => {
-            const item = info.find((i) => i.key === nodes.get(id)?.repo);
-            const a = graphOf(item?.idx)?.app;
-            return a?.artifactId && deps.some((d) => d.artifactId === a.artifactId && d.version && d.version === a.version);
-          });
-          if (matched.length) return matched;
-        }
-        if (new Set(candidates.map((id) => nodes.get(id)?.repo)).size > 1) {
-          gaps.push({ kind: "ambiguous-library-revision", repo: key, target: bare, candidates });
-          return [];
-        }
-        return candidates;
-      };
-      function resolveCode(raw, key, { where, source = false, arity, types } = {}) {
-        if (!raw) return [];
-        if (/^(table|column|pgfn):/.test(raw)) return resolveData(raw, key);
-        if (/^(topic|es|endpoint|svc|file):/.test(raw)) return [raw];
-        let ids = source ? perRepo.get(key)?.get(raw) || [] : versionCandidates(raw, key);
-        if (source && ids.length > 1 && where) {
-          const line = Number(where.match(/:(\d+)$/)?.[1]);
-          const file = where.replace(/:\d+$/, "");
-          const precise = ids.filter((id2) => {
-            const n = nodes.get(id2);
-            return n.file === file && n.line === line;
-          });
-          if (precise.length) ids = precise;
-          else {
-            const ranged = ids.filter((id2) => {
-              const n = nodes.get(id2);
-              return n.file === file && n.line <= line && line <= (n.endLine || n.line);
-            });
-            if (ranged.length) ids = ranged;
-          }
-        }
-        if (!source && ids.length > 1 && arity !== void 0) {
-          const match = ids.filter((id2) => nodes.get(id2)?.params?.length === arity);
-          if (match.length) ids = match;
-        }
-        if (!source && ids.length > 1 && types?.length && types.every(Boolean)) {
-          const exact = ids.filter((id2) => nodes.get(id2)?.params?.every((p, i) => p.type.replace(/\s+/g, "").split(".").pop() === String(types[i]).split(".").pop()));
-          if (exact.length) ids = exact;
-        }
-        if (ids.length > 1 && raw.includes("#")) gaps.push({ kind: "ambiguous-overload-edge", repo: key, target: raw, where, candidates: ids });
-        if (ids.length) return ids;
-        if (raw.startsWith("ext:")) return [raw];
-        gaps.push({ kind: "unknown-code-node", repo: key, target: raw, where });
-        const id = ID.code(key, ID.revision(info.find((i) => i.key === key)?.idx), raw);
-        node(id, { kind: raw.includes("#") ? "method" : "other", repo: key, legacyId: raw, name: raw, known: false });
-        return [id];
-      }
-      for (const { key, idx } of info) {
-        const g = graphOf(idx);
-        for (const [from, to, kind, where, arity, types, fromSymbol] of g.preciseEdges || g.edges || []) {
-          const src = resolveCode(fromSymbol || from, key, { source: true, where }), dst = resolveCode(to, key, { where, arity, types });
-          for (const a of src) for (const b of dst) add({ from: a, to: b, kind, where, repo: key, arity, ...src.length > 1 || dst.length > 1 ? { ambiguous: true } : {} });
-        }
-        for (const f of idx.list || []) {
-          if (!/\.(java|kt|sql)$/.test(f.path)) continue;
-          let text;
-          try {
-            text = fs3.readFileSync(path3.join(idx.root, f.path), "utf8");
-          } catch {
-            gaps.push({ kind: "source-unreadable", repo: key, file: f.path });
-            continue;
-          }
-          if (text.includes("@")) advice.push(...require_spring_advice().collect(text, methodsByFile.get(key + "|" + f.path), classes));
-          const literals = /\.sql$/.test(f.path) ? [{ value: text, index: 0 }] : require_extract().stringLiterals(require_extract().stripComments(text));
-          for (const lit of literals) if (/\b(select|insert|update|delete|merge|execute)\b/i.test(lit.value)) {
-            const line = text.slice(0, lit.index).split("\n").length;
-            const enclosing = (methodsByFile.get(`${key}|${f.path}`) || []).filter((n) => n.line <= line && line <= (n.endLine || n.line)).sort((a, b) => a.endLine - a.line - (b.endLine - b.line))[0];
-            sql.push({ m: enclosing?.id || `file:${key}/${f.path}`, sql: lit.value, repo: key, file: f.path, line, revision: ID.revision(idx) });
-          }
-        }
-        for (const e of g.errors || []) gaps.push({ kind: "source-parse-error", repo: key, ...e });
-      }
-      for (const e of usage.edges || []) {
-        if (e.targetKind === "column") continue;
-        if (["function", "procedure"].includes(e.targetKind) && (fnCount.get(`${e.db}|${e.target}`) || 0) > 1) continue;
-        if (["function", "procedure"].includes(e.userKind) && (fnCount.get(`${e.db}|${e.user}`) || 0) > 1) continue;
-        const kind = ["function", "procedure"].includes(e.targetKind) ? "pgfn" : "table", to = e.db ? pgid(kind, e.db, e.target) : `${kind}:${e.target}`;
-        if (e.source === "db") {
-          if (e.role === "trigger") continue;
-          const uk = ["function", "procedure"].includes(e.userKind) ? "pgfn" : "table";
-          add({ from: pgid(uk, e.db, e.user), to, kind: e.role, where: e.where || e.detail || "", repo: `db:${e.db}`, env, db: e.db });
-        } else if (!indexed.has(e.user)) {
-          const p = servicePassports.get(e.user), other = passports.rows.find((x) => x.passport.service === e.user)?.passport;
-          if (other?.env && other.env !== env) continue;
-          add({ from: `svc:${e.user}`, to, kind: e.role, where: e.where, repo: `svc:${e.user}`, env: p?.env || env, db: e.db, revision: p?.repo?.sha || null });
-        }
-      }
-      for (const x of passports.rows) {
-        const p = x.passport;
-        if (indexed.has(p.service)) continue;
-        const n = require_edges().normalize(p, { env, ...x });
-        gaps.push(...n.gaps);
-        for (const e of n.edges) add(e);
-      }
-      for (const [cid, c] of classes) for (const sup of [...c.impl || [], ...c.ext || []]) {
-        for (const sid of versionCandidates(sup, c.repo)) {
-          const base = classes.get(sid);
-          if (!base || base.repo === c.repo) continue;
-          for (const m of c.methods) {
-            const match = base.methods.filter((x) => ID.signature(x) === ID.signature(m));
-            for (const x of match) add({ from: ID.code(base.repo, base.revision, `${base.legacyId}#${ID.signature(x)}`), to: ID.code(c.repo, c.revision, `${c.legacyId}#${ID.signature(m)}`), kind: "dispatch", where: `${c.file}:${m.line}`, repo: c.repo });
-          }
-        }
-      }
-      require_spring_advice().connect(advice, classes, info, add, gaps);
-      return { keys: info.map((x) => x.key), env, cats, nodes, classes, rev, fwd, aliases, sql, gaps, columns, dataNodes };
-    }
-    function unique(G, ids, kind) {
-      ids = [...new Set(ids)];
-      return ids.length > 1 ? { start: [], kind, ambiguous: true, candidates: ids } : { start: ids, kind };
-    }
-    function resolveTarget(G, target, { db } = {}) {
-      const t = String(target || "").trim();
-      if (!t) throw new Error("target is empty");
-      if (G.nodes.has(t) || G.rev.has(t) || G.fwd.has(t)) return { start: [t], kind: G.nodes.get(t)?.kind || kindOf(t) };
-      const pre = t.match(/^(table|column|pgfn|fn|function|topic|kafka|es|endpoint|svc|service|class|method):\s*(.+)$/i);
-      let kind = pre ? { fn: "pgfn", function: "pgfn", kafka: "topic", service: "svc" }[pre[1].toLowerCase()] || pre[1].toLowerCase() : null, value = pre ? pre[2] : t;
-      if (kind === "endpoint" || /^(GET|POST|PUT|DELETE|PATCH|ANY)\s+\//i.test(t)) {
-        const [method, p] = value.split(/\s+/);
-        if (!p) return { start: [], kind: "endpoint" };
-        const want = normPath(p.replace(/\?.*$/, "")).split("/");
-        return { start: [.../* @__PURE__ */ new Set([...G.rev.keys(), ...G.fwd.keys()])].filter((id) => {
-          const m = id.match(/^endpoint:(\w+) (.*)$/);
-          const have = m?.[2].split("/");
-          return m && (m[1] === method.toUpperCase() || m[1] === "ANY") && have.length === want.length && have.every((s, i) => s === "{}" || want[i] === "{}" || s === want[i]);
-        }), kind: "endpoint" };
-      }
-      if (["topic", "es", "svc"].includes(kind)) {
-        const id = `${kind}:${value}`;
-        return { start: G.rev.has(id) || G.fwd.has(id) ? [id] : [], kind };
-      }
-      if (["table", "column", "pgfn"].includes(kind) || !kind && !t.includes("#")) {
-        let n = ID.norm(value), wantedDb = db, wantedEnv = G.env;
-        const ps = n.split(":");
-        if (ps.length === 3) {
-          wantedEnv = decodeURIComponent(ps[0]);
-          wantedDb = decodeURIComponent(ps[1]);
-          n = ps[2];
-        } else if (ps.length === 2) {
-          wantedDb = decodeURIComponent(ps[0]);
-          n = ps[1];
-        }
-        const pool = G.dataNodes ? (kind ? [kind] : ["table", "column", "pgfn"]).flatMap((k) => G.dataNodes(k, n)) : [...G.nodes.values()];
-        const found = pool.filter((x) => (!kind || x.kind === kind) && ["table", "column", "pgfn"].includes(x.kind) && (!wantedDb || x.db === wantedDb) && (!wantedEnv || x.env === wantedEnv) && (x.object === n || x.object?.endsWith("." + n)));
-        if (found.length) {
-          const ks = new Set(found.map((x) => x.kind));
-          if (!kind && ks.has("table") && ks.has("pgfn")) return { start: [], kind: "database", ambiguous: true, candidates: found.map((x) => x.id) };
-          return unique(G, found.map((x) => x.id), found[0].kind);
-        }
-        if (kind) return { start: [], kind };
-      }
-      if (!kind) {
-        const data = ["topic", "es", "svc"].map((k) => `${k}:${value}`).filter((id) => G.rev.has(id) || G.fwd.has(id));
-        if (data.length) return unique(G, data, data.length === 1 ? kindOf(data[0]) : "data");
-      }
-      const alias = G.aliases.get(value);
-      if (alias?.size) return unique(G, [...alias], kind || G.nodes.get([...alias][0])?.kind);
-      const file = value.match(/^([\w./-]+\.(?:java|kt|groovy))(?::(\d+))?$/);
-      if (file) {
-        const ns = [...G.nodes.values()].filter((n) => n.file && (n.file === file[1] || n.file.endsWith("/" + file[1])) && (!file[2] || n.line <= Number(file[2]) && Number(file[2]) <= (n.endLine || n.line)));
-        const ms = ns.filter((n) => n.kind === "method");
-        return file[2] ? unique(G, ms.map((n) => n.id), "method") : { start: ns.map((n) => n.id), kind: "file" };
-      }
-      const [cls, member] = value.split(/#|::/), all = [...G.classes.values()];
-      const cs = all.filter((c) => c.legacyId === cls || c.legacyId.endsWith("." + cls) || c.name === cls);
-      if (cs.length > 1) {
-        const ms = member ? [...G.nodes.values()].filter((n) => cs.some((c) => c.id === n.classId) && (n.signature === member || n.legacyId?.endsWith("#" + member) || n.legacyId?.endsWith("." + member))) : cs;
-        return { start: [], kind: member ? "method" : "class", ambiguous: true, candidates: ms.map((c) => c.id) };
-      }
-      if (cs.length === 1) {
-        const c = cs[0], ns = [...G.nodes.values()].filter((n) => n.classId === c.id);
-        if (member) return unique(G, ns.filter((n) => n.signature === member || n.legacyId?.endsWith("#" + member) || n.legacyId?.endsWith("." + member)).map((n) => n.id), "method");
-        return { start: [c.id, ...ns.map((n) => n.id)], kind: "class" };
-      }
-      return { start: [], kind: kind || "unknown", candidates: [...G.nodes.values()].filter((n) => value.toLowerCase().split(/[.#\s]+/).every((w) => (n.legacyId || n.id).toLowerCase().includes(w))).slice(0, 15).map((n) => n.id) };
-    }
-    var kindOf = (id) => ID.parseCode(id) ? id.includes("#") ? "method" : "class" : id.match(/^(\w+):/)?.[1] || "other";
-    var normPath = (p) => String(p || "").replace(/\{[^}]*\}/g, "{}").replace(/\/+$/, "") || "/";
-    function columnEdges(G, id) {
-      const p = ID.parsePg(id);
-      if (!p) return { edges: [], facts: [], gaps: [] };
-      if (p.object.includes('"')) return { edges: [], facts: [], gaps: [{ kind: "quoted-identifier-lineage-unsupported", targetId: id, detail: "Canonical identity is preserved; a SQL parser adapter is required for column evidence." }] };
-      const col = p.object.split(".").pop(), table2 = p.object.slice(0, -col.length - 1), cat = G.cats.find((c) => c.db === p.db), edges = [], facts = [], gaps = [];
-      if (!cat) return { edges, facts, gaps: [{ kind: "catalog-missing", db: p.db }] };
-      const a = require_column_lineage().catalog(cat, G.env), overloads = /* @__PURE__ */ new Map();
-      for (const f of cat.functions || []) {
-        const k = ID.qualified(f.schema, f.name);
-        overloads.set(k, (overloads.get(k) || 0) + 1);
-      }
-      for (const e of a.edges.filter((e2) => e2.target === p.object)) {
-        if (overloads.get(e.user) > 1) {
-          gaps.push({ kind: "ambiguous-pg-function-overload", db: p.db, target: e.user });
-          continue;
-        }
-        const k = ["function", "procedure"].includes(e.userKind) ? "pgfn" : "table";
-        edges.push({ from: ID.pg(k, G.env, p.db, e.user), to: id, kind: e.access, where: e.where, repo: `db:${p.db}`, access: e.access, env: G.env, db: p.db, line: e.line, revision: e.revision, syntax: e.syntax });
-      }
-      gaps.push(...a.gaps);
-      for (const s of G.sql) {
-        const r = require_column_lineage().analyze(s.sql, cat);
-        const possible = G.cats.filter((c) => c.tables.some((t) => ID.qualified(t.schema, t.name) === table2));
-        const uncertain = possible.length > 1 && G.gaps.some((g) => g.kind === "ambiguous-code-database" && g.repo === s.repo);
-        if (uncertain) gaps.push({ kind: "ambiguous-code-database", repo: s.repo, file: s.file, candidates: possible.map((c) => ID.pg("column", G.env, c.db, p.object)) });
-        for (const h of r.hits.filter((h2) => h2.table === table2 && h2.column === col)) edges.push({ binding: uncertain ? "candidate" : "resolved", ambiguous: uncertain || void 0, from: s.m, to: id, kind: h.access, access: h.access, where: `${s.file}:${s.line + h.line - 1}`, repo: s.repo, file: s.file, line: s.line + h.line - 1, revision: s.revision, env: G.env, db: p.db, syntax: h.syntax });
-        gaps.push(...r.gaps.map((g) => ({ ...g, repo: s.repo, file: s.file, line: s.line + g.line - 1 })));
-      }
-      const rel = cat.tables.find((t) => ID.qualified(t.schema, t.name) === table2), word = new RegExp(`\\b${col.replace(/[^\w$]/g, "")}\\b`, "i");
-      for (const x of rel?.indexes || []) if (word.test(x)) facts.push({ db: p.db, kind: "index", def: x });
-      for (const x of rel?.constraints || []) if (word.test(x.def)) facts.push({ db: p.db, kind: "constraint", name: x.name, def: x.def });
-      return { edges, facts, gaps };
-    }
-    function impact(target, { repos, env, db, depth = 4, limit = 400, node_limit = 1e4, time_ms = 1e3, max_output_bytes = 32768, cursor, grep = true, project } = {}) {
-      depth = Math.max(0, Math.min(32, depth));
-      limit = Math.max(1, Math.min(2e3, limit));
-      node_limit = Math.max(1, Math.min(1e5, node_limit));
-      time_ms = Math.max(1, Math.min(5e3, time_ms));
-      max_output_bytes = Math.max(4096, Math.min(262144, max_output_bytes));
-      const G = load({ repos, env, target }), r = resolveTarget(G, target, { db }), query = digest([target, repos, env, db, depth, node_limit, time_ms, max_output_bytes]), cuts = [];
-      let offset = 0;
-      if (cursor) {
-        let c;
-        try {
-          c = JSON.parse(Buffer.from(cursor, "base64url").toString());
-        } catch {
-          throw new Error("invalid impact continuation");
-        }
-        if (c.graph !== G.signature || c.query !== query) throw new Error("impact continuation expired: graph or query changed");
-        if (!Number.isSafeInteger(c.offset) || c.offset < 0) throw new Error("invalid impact continuation offset");
-        offset = c.offset;
-      }
-      const base = { protocol: "dt.impact/v2", identityVersion: ID.protocol, target, env: env || null, graphRevision: G.signature, resolved: r.start.slice(0, 20), resolvedTotal: r.start.length, kind: r.kind, repos: G.keys.length, coverage: { source: "cached-index", exhaustive: false, codeParser: "java-kotlin-static/v1", unknowns: "Dynamic SQL, generated code, reflection and unindexed/runtime dependencies require observations or parser adapters." } };
-      if (!r.start.length) return boundResult({ ...base, complete: false, traversalComplete: false, ambiguous: r.ambiguous || void 0, candidates: (r.candidates || []).slice(0, 20), candidateTotal: r.candidates?.length || 0, gaps: [{ kind: r.ambiguous ? "ambiguous-target" : "unknown-target" }], note: r.ambiguous ? "Select one exact canonical candidate; narrow repos or db to reduce candidates." : `nothing named in the selected cached indexes` }, max_output_bytes);
-      if (project) project(G, r.start);
-      const extra = /* @__PURE__ */ new Map(), facts = [], gaps = [...G.gaps];
-      for (const s of r.start.filter((x) => x.startsWith("column:"))) {
-        const ce = columnEdges(G, s);
-        for (const e of ce.edges) (extra.get(e.to) || extra.set(e.to, []).get(e.to)).push(e);
-        facts.push(...ce.facts);
-        gaps.push(...ce.gaps);
-      }
-      const neighbours = (id, d) => [...G.rev.get(id) || [], ...extra.get(id) || []].map((e) => ({ id: e.from, e })).concat(d === 0 && /^(table|topic|es|column|endpoint|pgfn):/.test(id) ? (G.fwd.get(id) || []).filter((e) => /produced-by|handler/.test(e.kind)).map((e) => ({ id: e.to, e })) : []);
-      const seeds = r.start.slice(0, node_limit), seen = new Map(seeds.map((id) => [id, { depth: 0, via: null }])), queue = [...seeds], started = performance.now();
-      let q = 0, frontier = r.start.slice(node_limit);
-      if (frontier.length) cuts.push("nodes");
-      outer: while (q < queue.length) {
-        const id = queue[q++], s = seen.get(id), next2 = neighbours(id, s.depth).filter((n) => !seen.has(n.id));
-        if (s.depth >= depth) {
-          if (next2.length) {
-            cuts.push("depth");
-            frontier.push(id);
-          }
-          continue;
-        }
-        for (const n of next2) {
-          if (n.id.startsWith("ext:")) {
-            gaps.push({ kind: "unindexed-external-symbol", id: n.id, where: n.e.where });
-            continue;
-          }
-          if (seen.has(n.id)) continue;
-          if (seen.size >= node_limit) {
-            cuts.push("nodes");
-            frontier.push(id, ...queue.slice(q));
-            break outer;
-          }
-          if (performance.now() - started >= time_ms) {
-            cuts.push("time");
-            frontier.push(id, ...queue.slice(q));
-            break outer;
-          }
-          seen.set(n.id, { depth: s.depth + 1, via: { ...n.e, from: id } });
-          queue.push(n.id);
-        }
-      }
-      const items = [];
-      for (const [id, s] of seen) {
-        if (!s.depth) continue;
-        const n = G.nodes.get(id) || { id, kind: kindOf(id), name: id };
-        const { params, methods, fields, ctor, ext, impl, annos, lombok, ...display } = n;
-        items.push({ ...display, depth: s.depth, name: n.name || id, repo: n.repo || s.via.repo, file: n.file || null, line: n.line || s.via.line || null, test: !!n.test, via: `${s.via.kind} ${s.via.from}`, where: s.via.where, access: s.via.access, edge: { kind: s.via.kind, access: s.via.access, ambiguous: s.via.ambiguous, env: s.via.env, db: s.via.db, revision: s.via.revision, syntax: s.via.syntax } });
-      }
-      items.sort((a, b) => a.depth - b.depth || a.test - b.test || a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id));
-      const more = offset + limit < items.length;
-      if (more) cuts.push("output");
-      const reasons = [...new Set(cuts)], traversalComplete = !reasons.some((x) => x !== "output");
-      const resultGaps = [...new Map(gaps.map((g) => [JSON.stringify(g), g])).values()].map((g) => ({ ...g, ...g.candidates ? { candidates: g.candidates.slice(0, 10), candidateTotal: g.candidates.length } : {}, ...g.detail ? { detail: String(g.detail).slice(0, 512) } : {} }));
-      const pick = (k) => items.filter((i) => i.kind === k).map((i) => i.kind === "pgfn" || i.kind === "table" ? i.id : i.id.replace(/^\w+:/, "")).slice(0, 25);
-      if (cursor && !traversalComplete) throw new Error("impact continuation could not reproduce a complete traversal within its budget; increase time_ms or node_limit and restart");
-      const continuation = more && traversalComplete ? Buffer.from(JSON.stringify({ v: 1, graph: G.signature, query, offset: offset + limit })).toString("base64url") : void 0;
-      const next = traversalComplete ? void 0 : { target, env, repos, db, depth: Math.min(32, Math.max(depth + 1, depth * 2)), limit, node_limit: Math.min(1e5, node_limit * 2), time_ms: Math.min(5e3, time_ms * 2) };
-      const out2 = { ...base, complete: !reasons.length && !resultGaps.length, traversalComplete, counts: items.reduce((m, i) => (m[i.kind] = (m[i.kind] || 0) + 1, m), {}), endpoints: pick("endpoint"), topics: pick("topic"), tables: pick("table"), functions: pick("pgfn"), services: pick("svc"), es: pick("es"), tests: [...new Set(items.filter((i) => i.test).map((i) => i.classId || i.id.split("#")[0]))].slice(0, 25), db: facts, items: items.slice(offset, offset + limit), total: items.length, truncated: reasons.length > 0, cutReasons: reasons, frontier: [...new Set(frontier)].slice(0, 20), frontierTotal: new Set(frontier).size, continuation, next, gaps: resultGaps.slice(0, 20), gapTotal: resultGaps.length, summaryTruncated: items.length > 25, maxOutputBytes: max_output_bytes };
-      if (grep) {
-        const raw = G.nodes.get(r.start[0])?.legacyId || target, name = r.kind === "column" ? raw.split(".").pop() : raw.split("#").pop().replace(/\(.*$/, "");
-        try {
-          out2.mentions = name.length >= 3 ? CI.grep(G.keys, name, { limit: 10, perFile: 2 }).hits.map((h) => ({ ...h, text: String(h.text).slice(0, 500) })) : [];
-        } catch {
-          out2.mentions = [];
-        }
-      }
-      trimMetadata(out2, max_output_bytes - 32);
-      while (out2.items.length > 1 && Buffer.byteLength(JSON.stringify(out2)) > max_output_bytes - 512) out2.items.pop();
-      if (offset + out2.items.length < items.length) {
-        out2.complete = false;
-        out2.truncated = true;
-        if (!out2.cutReasons.includes("output")) out2.cutReasons.push("output");
-        if (traversalComplete) out2.continuation = Buffer.from(JSON.stringify({ v: 1, graph: G.signature, query, offset: offset + out2.items.length })).toString("base64url");
-        else out2.pagination = "requires-complete-traversal";
-      }
-      return boundResult(out2, max_output_bytes);
-    }
-    function trimMetadata(out2, budget) {
-      const bytes = () => Buffer.byteLength(JSON.stringify(out2));
-      if (bytes() > budget) {
-        out2.metadataTruncated = true;
-        for (const k of ["mentions", "gaps", "frontier", "endpoints", "topics", "tables", "functions", "services", "tests", "es", "resolved", "candidates", "nearest"]) {
-          if (!Array.isArray(out2[k])) continue;
-          while (out2[k].length > 1 && bytes() > budget) out2[k].pop();
-        }
-      }
-      if (bytes() > budget && out2.gaps?.length) out2.gaps = out2.gaps.map((g) => ({ kind: g.kind }));
-    }
-    function boundResult(out2, max = 32768) {
-      const budget = max - 32;
-      const bytes = () => Buffer.byteLength(JSON.stringify(out2));
-      if (out2.forward && bytes() > budget) {
-        while (out2.forward.effects.length && bytes() > budget) {
-          out2.forward.effects.pop();
-          out2.forward.omitted++;
-        }
-        if (bytes() > budget) out2.forward = { staticOnly: true, gaps: [{ kind: "effect-output-cut" }], effects: [] };
-      }
-      trimMetadata(out2, budget);
-      if (bytes() > budget) {
-        for (const k of ["mentions", "nearest", "frontier", "endpoints", "topics", "tables", "functions", "services", "tests", "es", "candidates"]) if (Array.isArray(out2[k])) out2[k] = [];
-      }
-      if (bytes() > budget) {
-        out2.outputBudgetExceeded = true;
-        out2.complete = false;
-        out2.truncated = true;
-        out2.items = [];
-        out2.continuation = void 0;
-        out2.next = { target: out2.target, env: out2.env, max_output_bytes: Math.min(262144, max * 2) };
-      }
-      if (bytes() > budget) throw new Error("impact identity/metadata exceeds max_output_bytes; narrow the target or raise the result budget");
-      out2.outputBytes = bytes();
-      out2.outputBytes = bytes();
-      if (bytes() > max) throw new Error("impact response exceeds its byte budget");
-      return out2;
-    }
-    function loadLegacy(opts = {}) {
-      const G = load(opts), names = /* @__PURE__ */ new Map(), legacy = { ...G, nodes: /* @__PURE__ */ new Map(), classes: /* @__PURE__ */ new Map(), rev: /* @__PURE__ */ new Map(), fwd: /* @__PURE__ */ new Map(), legacyAmbiguities: new Map([...G.aliases].filter(([name, ids]) => name.includes("#") && !name.includes("(") && ids.size > 1)) };
-      for (const [id, c] of G.classes) {
-        if (names.has(c.legacyId)) throw new Error(`Ambiguous legacy class ${c.legacyId}; choose one repo/revision with repos. Candidates: ${names.get(c.legacyId)}, ${id}`);
-        names.set(c.legacyId, id);
-        legacy.classes.set(c.legacyId, { ...c, id: c.legacyId });
-      }
-      const old = (id) => G.nodes.get(id)?.legacyId || id;
-      for (const [id, n] of G.nodes) {
-        const k = old(id);
-        if (!legacy.nodes.has(k)) legacy.nodes.set(k, { ...n, id: k });
-      }
-      for (const rows of G.fwd.values()) for (const e of rows) {
-        const x = { ...e, from: old(e.from), to: old(e.to) };
-        (legacy.fwd.get(x.from) || legacy.fwd.set(x.from, []).get(x.from)).push(x);
-        (legacy.rev.get(x.to) || legacy.rev.set(x.to, []).get(x.to)).push(x);
-      }
-      return legacy;
-    }
-    module2.exports = { load, loadLegacy, impact, resolveTarget, columnEdges, boundResult };
-  }
-});
-
-// lib/pgindex.js
-var require_pgindex = __commonJS({
-  "lib/pgindex.js"(exports2, module2) {
-    var path3 = require("path");
-    var { CACHE: CACHE2, readJson, writeJson, fileStamp } = require_util2();
-    var { sqlRefs, sqlCalls } = require_extract();
-    var file = (env) => path3.join(CACHE2, env, "pg", "_usage.json");
-    var ID = require_semantic_identity();
-    var norm = ID.norm;
-    var base = (s) => s.split(".").pop();
-    function namesOf(cat) {
-      const rel = /* @__PURE__ */ new Map(), fn = /* @__PURE__ */ new Map();
-      for (const t of cat.tables) {
-        const k = ID.qualified(t.schema, t.name);
-        rel.set(k, t.kind);
-      }
-      for (const f of cat.functions || []) {
-        const k = ID.qualified(f.schema, f.name);
-        fn.set(k, f.kind);
-      }
-      const byName = (rows) => {
-        const out2 = /* @__PURE__ */ new Map();
-        for (const row of rows) {
-          const key = ID.identifier(row.name), value = ID.qualified(row.schema, row.name), prior = out2.get(key);
-          if (!prior) out2.set(key, value);
-          else if (typeof prior === "string") {
-            if (prior !== value) out2.set(key, [prior, value]);
-          } else if (!prior.includes(value)) prior.push(value);
-        }
-        return out2;
-      };
-      let relBy, fnBy;
-      return { rel, fn, relBy: () => relBy ||= byName(cat.tables), fnBy: () => fnBy ||= byName(cat.functions || []) };
-    }
-    function resolve2(map, by, name, schemas = []) {
-      name = norm(name);
-      if (name.includes(".")) return map.has(name) ? { keys: [name] } : { keys: [] };
-      for (const s of [...schemas, "public"]) if (map.has(`${s}.${name}`)) return { keys: [`${s}.${name}`] };
-      const found = by().get(name), all = typeof found === "string" ? [found] : found || [];
-      return { keys: all, ambiguous: all.length > 1 };
-    }
-    var stripSqlComments = (s) => String(s || "").replace(/\/\*[\s\S]*?\*\//g, " ").replace(/--[^\n]*/g, " ");
-    var loc = (x) => x.file === "config" ? `config ${x.key || ""}` : x.file ? `${x.file}:${x.line}` : "";
-    function dbSide(cat, names, edges) {
-      const db = cat.db;
-      const push = (e) => edges.push({ db, source: "db", where: "", detail: "", ...e });
-      for (const t of cat.tables) {
-        const user = ID.qualified(t.schema, t.name);
-        for (const c of t.constraints || []) {
-          if (c.type === "f" && c.ref) push({ target: norm(c.ref), targetKind: names.rel.get(norm(c.ref)) || "table", user, userKind: t.kind, role: "references", detail: c.def, where: c.name });
-        }
-      }
-      for (const d of cat.viewDeps || []) {
-        const ref = norm(d.ref);
-        const fn = d.ref_kind === "function";
-        push({ target: ref, targetKind: fn ? names.fn.get(ref) || "function" : names.rel.get(ref) || "table", user: norm(d.view), userKind: names.rel.get(norm(d.view)) || "view", role: fn ? "calls" : "selects" });
-      }
-      for (const tr of cat.triggers || []) {
-        const table2 = norm(tr.table), fn = norm(tr.function);
-        const when = (tr.def.match(/\b(BEFORE|AFTER|INSTEAD OF)\b.*?\bON\b/i) || [""])[0].replace(/\s+ON$/i, "");
-        push({ target: fn, targetKind: "function", user: table2, userKind: "trigger", role: "executes", detail: `${tr.name} ${when}${tr.enabled ? "" : " (disabled)"}`, where: tr.name });
-        push({ target: table2, targetKind: names.rel.get(table2) || "table", user: fn, userKind: "function", role: "trigger", detail: `${tr.name} ${when}`, where: tr.name });
-      }
-      for (const f of cat.functions || []) {
-        if (!/^(sql|plpgsql)$/.test(f.lang)) continue;
-        const user = ID.qualified(f.schema, f.name);
-        const body = stripSqlComments(f.body);
-        const schemas = [ID.identifier(f.schema)];
-        const seen = /* @__PURE__ */ new Set();
-        const once = (e) => {
-          const k = `${e.target}|${e.role}`;
-          if (!seen.has(k)) {
-            seen.add(k);
-            push(e);
-          }
-        };
-        for (const r of sqlRefs(body)) {
-          if (r.access === "function") continue;
-          const { keys, ambiguous } = resolve2(names.rel, names.relBy, r.table, schemas);
-          for (const k of keys) once({ target: k, targetKind: names.rel.get(k), user, userKind: f.kind, role: r.access, ambiguous });
-        }
-        for (const c of sqlCalls(body)) {
-          const { keys, ambiguous } = resolve2(names.fn, names.fnBy, c, schemas);
-          for (const k of keys) if (k !== user) once({ target: k, targetKind: names.fn.get(k), user, userKind: f.kind, role: "calls", ambiguous });
-        }
-      }
-    }
-    function codeSide(cats, passports, edges) {
-      for (const p of passports) {
-        const e = p.effective || {};
-        const wanted = new Set((p.db?.datasources || []).map((d) => String(d.db || "").toLowerCase()).filter(Boolean));
-        const mine = cats.filter((c) => wanted.has(String(c.cat.database || "").toLowerCase()) || wanted.has(c.cat.db.toLowerCase()));
-        const targets = mine.length ? mine : cats;
-        const seen = /* @__PURE__ */ new Set();
-        const add = (x) => {
-          const k = `${x.db}|${x.target}|${x.role}|${x.where}`;
-          if (!seen.has(k)) {
-            seen.add(k);
-            edges.push(x);
-          }
-        };
-        for (const t of e.tables || []) {
-          if (!t.table) continue;
-          const role = t.access === "function" ? "calls" : t.access;
-          let found = false;
-          for (const { cat, names } of targets) {
-            const r = role === "calls" ? resolve2(names.fn, names.fnBy, t.table) : resolve2(names.rel, names.relBy, t.table);
-            for (const k of r.keys) {
-              found = true;
-              add({ target: k, targetKind: (role === "calls" ? names.fn : names.rel).get(k), db: cat.db, user: p.service, userKind: "service", role, detail: t.via + (t.sql ? `: ${t.sql}` : ""), where: loc(t), source: t.source || "code", ambiguous: r.ambiguous });
-            }
-          }
-          if (!found && role !== "calls") add({ target: norm(t.table), targetKind: "table", db: null, known: false, user: p.service, userKind: "service", role, detail: t.via + (t.sql ? `: ${t.sql}` : ""), where: loc(t), source: t.source || "code" });
-        }
-        for (const c of e.dbCalls || []) {
-          let found = false;
-          for (const { cat, names } of targets) {
-            const r = resolve2(names.fn, names.fnBy, c.name);
-            for (const k of r.keys) {
-              found = true;
-              add({ target: k, targetKind: names.fn.get(k), db: cat.db, user: p.service, userKind: "service", role: "calls", detail: c.via + (c.sql ? `: ${c.sql}` : ""), where: loc(c), source: c.source || "code", ambiguous: r.ambiguous });
-            }
-          }
-          if (!found && c.explicit) add({ target: norm(c.name), targetKind: "function", db: null, known: false, user: p.service, userKind: "service", role: "calls", detail: c.via, where: loc(c), source: c.source || "code" });
-        }
-      }
-    }
-    function build(env) {
-      const pg = require_pg();
-      const cats = pg.loadAll(env).map((cat) => ({ cat, names: namesOf(cat) }));
-      const store = require_pgstore().writer(file(env));
-      for (const name of ["edges", "columns", "gaps"]) store.ensure(name);
-      const edges = { length: 0, push(e) {
-        store.add("edges", e);
-        this.length++;
-      } };
-      try {
-        for (const { cat, names } of cats) dbSide(cat, names, edges);
-        const snapshot = require_edges().snapshot({ manual: false });
-        codeSide(cats, snapshot.rows.map((x) => x.passport).filter((p) => !p.env || p.env === env), edges);
-        for (const { cat } of cats) require_column_lineage().catalog(cat, env, { edge: (e) => store.add("columns", e), gap: (g) => store.add("gaps", g) });
-        const data = { identityVersion: "dt.identity/v1", builtAt: (/* @__PURE__ */ new Date()).toISOString(), env, passportSignature: snapshot.signature, dbs: cats.map((c) => c.cat.db) };
-        store.commit(data);
-        memo.delete(env);
-        return { edges: edges.length, dbs: data.dbs.length };
-      } catch (e) {
-        store.abort();
-        throw e;
-      }
-    }
-    function current(env, { rebuild = false } = {}) {
-      const d = load(env);
-      const synced = require_pg().loadAll(env).map((c) => c.syncedAt).sort().pop();
-      const stale = synced && (!d.builtAt || d.builtAt < synced) || d.passportSignature !== void 0 && d.passportSignature !== require_edges().snapshot({ manual: false }).signature;
-      if (stale && (rebuild || !d.builtAt)) {
-        build(env);
-        return load(env);
-      }
-      if (stale) Object.defineProperty(d, "stale", { value: `usage index built ${d.builtAt}, before the latest database sync or passport change: catalog_sync what=index rebuilds it`, configurable: true });
-      return d;
-    }
-    var memo = /* @__PURE__ */ new Map();
-    function load(env) {
-      const stamp = fileStamp(file(env));
-      if (!stamp) {
-        memo.delete(env);
-        return { edges: [] };
-      }
-      const m = memo.get(env);
-      if (m && m.stamp === stamp) return m.data;
-      const d = require_pgstore().load(file(env));
-      if (!d) {
-        memo.delete(env);
-        return { edges: [] };
-      }
-      memo.set(env, { stamp, data: d });
-      return d;
-    }
-    function matcher(name) {
-      let db = null, n = norm(name);
-      const m = n.match(/^([\w-]+):(.+)$/);
-      if (m) {
-        db = m[1];
-        n = m[2];
-      }
-      return (target, edgeDb) => (!db || edgeDb === db) && (n.includes(".") ? target === n : base(target) === n);
-    }
-    var ORDER = { service: 0, function: 1, procedure: 1, trigger: 2, view: 3, matview: 3, table: 4 };
-    var sortEdges = (rows) => rows.sort((a, b) => (ORDER[a.userKind] ?? 9) - (ORDER[b.userKind] ?? 9) || a.user.localeCompare(b.user) || a.role.localeCompare(b.role));
-    function indexed(env, name, direction) {
-      const S = require_catalog_store();
-      if (!S.matchesUsage(env, fileStamp(file(env)))) return null;
-      let cursor, rows = [];
-      do {
-        const page = S.page(env, "", { object: name, direction, cursor, limit: 500 });
-        if (!page) return null;
-        rows.push(...page.results);
-        cursor = page.nextCursor;
-        if (rows.length >= 1e4 && cursor) throw Object.assign(Error("Usage exceeds 10000 edges; use catalog_usage pages"), { code: "DT_RESULT_TOO_LARGE" });
-      } while (cursor);
-      return rows;
-    }
-    function usages(env, name) {
-      const hit = matcher(name);
-      if (isColumn(name)) return columnLineage(env, name).edges;
-      return sortEdges(require_overrides().usageProjection(env, indexed(env, name, "users") || current(env).edges.filter((e) => hit(e.target, e.db)), (e) => hit(e.target, e.db)));
-    }
-    function uses(env, name) {
-      const hit = matcher(name);
-      return require_overrides().usageProjection(env, indexed(env, name, "uses") || current(env).edges.filter((e) => hit(e.user, e.db)), (e) => hit(e.user, e.db)).sort((a, b) => a.target.localeCompare(b.target));
-    }
-    function usedBySummary(env, max = 8) {
-      const by = /* @__PURE__ */ new Map();
-      for (const e of load(env).edges) {
-        if (!e.db) continue;
-        const k = `${e.db}|${e.target}`;
-        const users = by.get(k) || by.set(k, /* @__PURE__ */ new Map()).get(k);
-        const label = `${{ service: "svc", function: "fn", procedure: "proc", trigger: "trigger", view: "view", matview: "matview", table: "fk" }[e.userKind] || e.userKind} ${e.user}`;
-        (users.get(label) || users.set(label, /* @__PURE__ */ new Set()).get(label)).add(e.role);
       }
       const out2 = /* @__PURE__ */ new Map();
-      for (const [k, users] of by) {
-        const parts = [...users].map(([label, roles]) => `${label}(${[...roles].join(",")})`);
-        out2.set(k, parts.slice(0, max).join("; ") + (parts.length > max ? `; +${parts.length - max} more` : ""));
-      }
-      return out2;
-    }
-    function describe(env, name, { body = true, bodyLimit } = {}) {
-      const hit = matcher(name);
-      const out2 = [];
-      for (const cat of require_pg().loadAll(env)) {
-        for (const t of cat.tables) {
-          const k = ID.qualified(t.schema, t.name);
-          if (!hit(k, cat.db)) continue;
-          out2.push({ db: cat.db, object: k, ...t, triggers: (cat.triggers || []).filter((x) => norm(x.table) === k) });
-        }
-        for (const f of cat.functions || []) {
-          const k = ID.qualified(f.schema, f.name);
-          if (!hit(k, cat.db)) continue;
-          const definition = {};
-          for (const key of Object.keys(f)) {
-            if (key === "body" && !body) continue;
-            const value = f[key];
-            definition[key] = key === "body" && bodyLimit && typeof value === "string" && value.length > bodyLimit ? Buffer.from(value.slice(0, bodyLimit)).toString("utf8") + `\u2026 (${value.length} chars)` : value;
-          }
-          out2.push({ db: cat.db, object: k, ...definition });
-        }
-      }
-      for (const o of out2) {
-        o.usedBy = sortEdges(require_overrides().usageProjection(env, indexed(env, o.db + ":" + o.object, "users") || load(env).edges.filter((e) => e.db === o.db && e.target === o.object), (e) => e.db === o.db && e.target === o.object));
-        o.uses = require_overrides().usageProjection(env, indexed(env, o.db + ":" + o.object, "uses") || load(env).edges.filter((e) => e.db === o.db && e.user === o.object), (e) => e.db === o.db && e.user === o.object);
-      }
-      if (!out2.length) {
-        const unknown = (indexed(env, name, "users") || load(env).edges.filter((e) => hit(e.target, null))).filter((e) => !e.db);
-        if (unknown.length) out2.push({ db: null, object: norm(name), kind: "unknown", note: "Named in code but not found in any synced database", usedBy: sortEdges(unknown), uses: [] });
-      }
-      return out2;
-    }
-    function isColumn(name) {
-      return String(name).replace(/^column:/, "").split(":").pop().split(".").length >= 3;
-    }
-    function columnLineage(env, name) {
-      const I = require_impact(), G = I.load({ env, target: `column:${String(name).replace(/^column:/, "")}` }), r = I.resolveTarget(G, `column:${String(name).replace(/^column:/, "")}`);
-      if (!r.start.length) return { protocol: "dt.column-lineage/v1", env, target: name, edges: [], complete: false, ambiguous: r.ambiguous || void 0, candidates: r.candidates || [], gaps: [{ kind: r.ambiguous ? "ambiguous-target" : "unknown-column" }] };
-      const edges = [], gaps = [...G.gaps], callers = [];
-      for (const id of r.start) {
-        const ce = I.columnEdges(G, id);
-        gaps.push(...ce.gaps);
-        for (const e of ce.edges) {
-          const n = G.nodes.get(e.from), object = require_semantic_identity().parsePg(id);
-          edges.push({ db: object.db, env, revision: e.revision || n?.revision || null, target: object.object, targetId: id, targetKind: "column", user: n?.object || e.from, userId: e.from, userKind: n?.kind || "code", access: e.access, role: e.access, file: e.file || n?.file || null, line: e.line || n?.line || null, where: e.where, source: e.repo?.startsWith("db:") ? "db" : "code", detail: e.syntax, ...e });
-          const visited = /* @__PURE__ */ new Set([e.from]), queue = [e.from];
-          while (queue.length && visited.size <= 1e3) {
-            const child = queue.shift();
-            for (const c of G.rev.get(child) || []) {
-              if (visited.has(c.from)) continue;
-              visited.add(c.from);
-              callers.push({ userId: c.from, via: child, role: c.kind, where: c.where, repo: c.repo, targetId: id });
-              queue.push(c.from);
-            }
-          }
-          if (queue.length) gaps.push({ kind: "caller-chain-limit", targetId: id });
-        }
-        for (const e of G.rev.get(id) || []) {
-          const field = G.nodes.get(e.from);
-          if (field?.kind !== "field") continue;
-          edges.push({ env, db: require_semantic_identity().parsePg(id).db, revision: field.revision, targetId: id, targetKind: "column", target: require_semantic_identity().parsePg(id).object, user: field.legacyId, userId: field.id, userKind: "field", role: "unknown", access: "unknown", source: "code", file: field.file, line: field.line, where: e.where, detail: "ORM column mapping; persistence behavior requires runtime verification" });
-          for (const use of G.rev.get(field.id) || []) if (["reads", "writes"].includes(use.kind)) {
-            const method = G.nodes.get(use.from);
-            edges.push({ env, db: require_semantic_identity().parsePg(id).db, revision: method?.revision, targetId: id, targetKind: "column", target: require_semantic_identity().parsePg(id).object, user: method?.legacyId || use.from, userId: use.from, userKind: "method", role: use.kind === "writes" ? "write" : "read", access: use.kind === "writes" ? "write" : "read", source: "code", file: method?.file, line: method?.line, where: use.where, detail: "ORM object field access", persistenceWriteVerified: false });
-          }
-          gaps.push({ kind: "orm-runtime-persistence", userId: field.id });
-        }
-      }
-      return { protocol: "dt.column-lineage/v1", identityVersion: "dt.identity/v1", env, target: name, resolved: r.start, edges, callers, complete: false, traversalComplete: !gaps.some((g) => g.kind === "caller-chain-limit"), gaps: [...new Map(gaps.map((g) => [JSON.stringify(g), g])).values()], coverage: { source: "cached-catalog-and-indexed-source", exhaustive: false, parser: "bounded-sql-lexer/v1", unknowns: ["dynamic-sql", "unindexed-repositories", "generated-code", "reflection", "ORM runtime persistence"] } };
-    }
-    module2.exports = { build, load, current, usages, uses, describe, usedBySummary, resolve: resolve2, namesOf, isColumn, columnLineage };
-  }
-});
-
-// lib/flows.js
-var require_flows = __commonJS({
-  "lib/flows.js"(exports2, module2) {
-    var X = require_extract();
-    var ENTRY_ANNOS = { Scheduled: "scheduled", EventListener: "event", TransactionalEventListener: "event", RabbitListener: "queue", JmsListener: "queue", SqsListener: "queue" };
-    var EXT = [
-      [/kafka\.core\.KafkaTemplate|StreamBridge|KafkaProducer|ReactiveKafkaProducerTemplate/, "kafka"],
-      [/RestTemplate|WebClient|RestClient|HttpClient|OkHttpClient|feign\./, "http"],
-      [/JdbcTemplate|JdbcClient|EntityManager|DataSource|JdbcOperations|MongoTemplate|R2dbcEntityTemplate/, "db"],
-      [/ElasticsearchOperations|ElasticsearchClient|RestHighLevelClient/, "es"],
-      [/RabbitTemplate|JmsTemplate|AmqpTemplate|SqsTemplate/, "queue"],
-      [/RedisTemplate|StringRedisTemplate|CacheManager/, "cache"],
-      [/ApplicationEventPublisher/, "event"]
-    ];
-    var SKIP_TYPES = /^(String|int|long|boolean|Integer|Long|Boolean|double|Double|Duration|BigDecimal)$/;
-    var base = (t) => String(t || "").replace(/<[\s\S]*$/, "").trim();
-    var elem = (t) => (String(t).match(/^(?:java\.util\.)?(?:List|Set|Collection|Iterable|Optional|ObjectProvider|Provider)\s*<\s*(?:\?\s*extends\s+)?([\w$.]+)/) || [])[1];
-    function flows(keys, { config = {}, maxDepth = 14, inventory = false, selected } = {}) {
-      const G = require_impact().loadLegacy({ repos: keys });
-      const unresolved = /* @__PURE__ */ new Set();
-      const resolve2 = X.resolver(config, unresolved);
-      const own = (id) => id && id.startsWith("ext:") && G.classes.has(id.slice(4)) ? id.slice(4) : id;
-      const cls = (methodId) => G.classes.get(methodId.split("#")[0]);
-      const entries = [];
-      for (const [from2, list] of G.fwd) {
-        for (const e of list) {
-          if (e.kind === "handler" && from2.startsWith("endpoint:")) entries.push({ entry: from2.slice(9), kind: "http", method: e.to });
-          if (e.kind === "consumes") entries.push({ entry: `kafka ${resolve2(e.to.slice(6))}`, kind: "kafka", method: from2, topic: resolve2(e.to.slice(6)) });
-        }
-      }
-      for (const c of G.classes.values()) {
-        if (c.test) continue;
-        for (const m of c.methods) for (const a of m.annos || []) if (ENTRY_ANNOS[a]) entries.push({ entry: `${ENTRY_ANNOS[a]} ${c.name}#${m.name}`, kind: ENTRY_ANNOS[a], method: `${c.id}#${m.name}` });
-      }
-      const seenEntry = /* @__PURE__ */ new Set();
-      const unique = entries.filter((e) => {
-        const k = `${e.entry}|${e.method}`;
-        if (seenEntry.has(k)) return false;
-        seenEntry.add(k);
-        return true;
-      });
-      if (inventory) return unique.flatMap((e) => {
-        const c = cls(e.method);
-        const matches = c?.methods.filter((m) => m.name === e.method.split("#")[1]) || [];
-        return (matches.length ? matches : [{}]).map((m) => ({ ...e, file: c?.file, repo: c?.repo, line: m.startLine, overloaded: matches.length > 1 || void 0 }));
-      });
-      return (selected ? unique.filter((e) => e.method === selected.method && e.entry === selected.entry) : unique).map((e) => ({ ...e, ...walk(G, e.method, { resolve: resolve2, own, cls, maxDepth, config }) }));
-    }
-    function walk(G, start, { resolve: resolve2, own, cls, maxDepth = 14 }) {
-      const depth = /* @__PURE__ */ new Map([[start, 0]]);
-      const order = [start];
-      for (let i = 0; i < order.length; i++) {
-        const id = order[i];
-        if (G.legacyAmbiguities?.has(id)) throw new Error(`Overloaded flow method ${id} requires a signature-aware flow adapter; inspect exact canonical impact candidates: ${[...G.legacyAmbiguities.get(id)].join(", ")}`);
-        if (depth.get(id) >= maxDepth) continue;
-        for (const e of G.fwd.get(id) || []) {
-          if (e.kind !== "calls" && e.kind !== "dispatch") continue;
-          const to = own(e.to);
-          if (!to.includes("#") || to.startsWith("ext:") || depth.has(to) || !cls(to)) continue;
-          depth.set(to, depth.get(id) + 1);
-          order.push(to);
-        }
-      }
-      const out2 = { produces: [], http: [], tables: [], functions: [], es: [], external: [] };
-      for (const id of order) for (const e of G.fwd.get(id) || []) if (e.kind === "possible-advice") {
-        (out2.possibleAdvice ||= []).push({ target: id, advice: e.to, phase: e.phase, where: e.where, repo: e.repo });
-      }
-      const push = (list, v) => {
-        if (!list.some((x) => JSON.stringify(x) === JSON.stringify(v))) list.push(v);
-      };
-      const table2 = (v) => {
-        const x = out2.tables.find((t) => t.table === v.table && t.access === v.access);
-        if (x) {
-          if (v.at && !x.at.includes(v.at)) x.at.push(v.at);
-          if (v.via && !x.via.includes(v.via)) x.via.push(v.via);
-        } else out2.tables.push({ table: v.table, access: v.access, via: v.via ? [v.via] : [], at: v.at ? [v.at] : [] });
-      };
-      for (const m of order) {
-        for (const e of G.fwd.get(m) || []) {
-          const to = own(e.to);
-          if (to.startsWith("table:")) table2({ table: to.slice(6), access: e.kind, at: e.where });
-          else if (to.startsWith("pgfn:")) push(out2.functions, { function: to.slice(5), at: e.where });
-          else if (to.startsWith("es:")) push(out2.es, { index: resolve2(to.slice(3)), at: e.where });
-          else if (to.startsWith("endpoint:")) push(out2.http, { call: to.slice(9), via: m.split(".").pop(), at: e.where });
-          else if (e.kind === "calls" && to.startsWith("ext:")) {
-            const t = to.slice(4).replace(/#.*$/, ""), kind = (EXT.find(([re2]) => re2.test(t)) || [])[1];
-            if (kind) push(out2.external, { kind, type: t.split(".").pop(), call: to.split("#")[1], arity: e.arity, from: m.split(".").pop(), at: e.where });
-          } else if (e.kind === "calls" && cls(to)?.role === "repository") {
-            const repo = cls(to);
-            for (const r of G.fwd.get(repo.id) || []) if (r.kind === "repository") {
-              const ent = G.classes.get(own(r.to));
-              if (ent?.table) table2({ table: ent.table, access: /^(save|delete|update|insert|persist|remove)/i.test(to.split("#")[1]) ? "write" : "read", via: `${repo.name}.${to.split("#")[1]}`, at: e.where });
-            }
+      for (const topic of topics) {
+        if (typeof topic?.topic !== "string" || !topic.topic) continue;
+        for (const p of paths(topic)) {
+          if (!p.types.some(scalar) || p.types.some((t) => t === "array" || t === "object")) continue;
+          const leaf = p.path.split(".").at(-1).replace(/(?:\[\])+$/, "");
+          for (const c of columns.get(normalized(leaf)) || []) {
+            const key = JSON.stringify([topic.topic, p.path, c.from]);
+            const evidence = [.../* @__PURE__ */ new Set([c.evidence, ...p.evidence, "Candidate only; confirm from service code or a schema contract before adding a match."])];
+            if (!out2.has(key)) out2.set(key, { topic: topic.topic, path: p.path, from: c.from, source: "candidate", verified: false, evidence });
+            else out2.get(key).evidence = [.../* @__PURE__ */ new Set([...out2.get(key).evidence, ...evidence])];
           }
         }
-        for (const e of G.rev.get(m) || []) if (e.kind === "produced-by") push(out2.produces, { topic: resolve2(e.from.slice(6)), raw: e.from.slice(6) !== resolve2(e.from.slice(6)) ? e.from.slice(6) : void 0, from: m.split(".").pop(), at: e.where });
       }
-      const beans = [];
-      for (const m of order) {
-        const c = cls(m);
-        if (c && c.kind === "class" && (c.bean || c.role === "controller" || c.role === "listener") && !beans.some((b) => b.id === c.id)) beans.push(c);
-      }
-      const DATA = /^(JdbcTemplate|NamedParameterJdbcTemplate|JdbcOperations|NamedParameterJdbcOperations|JdbcClient|DataSource|EntityManager)$/;
-      const onlyReads = (b) => {
-        const ms = order.filter((m) => m.startsWith(`${b.id}#`));
-        const acc = ms.flatMap((m) => (G.fwd.get(m) || []).filter((e) => String(e.to).startsWith("table:")).map((e) => e.kind));
-        return ms.length > 0 && acc.length > 0 && acc.every((k) => k === "read");
-      };
-      const daos = new Set(beans.filter((b) => b.role !== "controller" && b.role !== "listener" && [...b.bean ? b.ctor || [] : [], ...(b.fields || []).filter((f) => f.inject)].some((d) => DATA.test(base(d.type))) && onlyReads(b)).map((b) => b.id));
-      for (let i = beans.length - 1; i >= 0; i--) if (daos.has(beans[i].id)) beans.splice(i, 1);
-      const beanIds = new Set(beans.map((b) => b.id));
-      const infra = /* @__PURE__ */ new Set();
-      const implemented = (typeId) => beans.some((b) => (b.impl || []).map(own).includes(typeId) || (b.ext || []).map(own).includes(typeId));
-      const mocks = [], properties = [];
-      for (const b of beans) {
-        const deps = [...b.bean ? b.ctor || [] : [], ...(b.fields || []).filter((f) => f.inject)];
-        for (const d of deps) {
-          if (d.value) {
-            if (!properties.some((p) => p.key === d.value)) {
-              const v = resolve2(`\${${d.value}}`);
-              properties.push({ key: d.value, value: v === `\${${d.value}}` ? null : v, hasDefault: !!d.valueDefault, bean: b.name });
-            }
-            continue;
-          }
-          if (SKIP_TYPES.test(base(d.type))) continue;
-          if (/^(ObjectMapper|JsonMapper)$/.test(base(d.type))) {
-            infra.add("jackson");
-            continue;
-          }
-          const tid = own(d.typeId);
-          const el = elem(d.type);
-          if (el) {
-            continue;
-          }
-          if (tid && (beanIds.has(tid) || implemented(tid))) continue;
-          const dc = tid && G.classes.get(tid);
-          const why = dc ? dc.role === "repository" || daos.has(tid) ? daos.has(tid) ? "DAO (database)" : "repository (database)" : dc.role === "feign" ? "Feign client (HTTP)" : dc.kind === "interface" ? "interface with no implementation on this flow" : "bean not on this flow" : `external (${(EXT.find(([re2]) => re2.test(String(tid || d.type))) || [, "library"])[1]})`;
-          if (!mocks.some((x) => base(x.type) === base(d.type))) mocks.push({ type: d.type, typeId: tid || null, name: d.name, why, for: b.name });
-        }
-      }
-      const chain = order.map((m) => ({ method: m, depth: depth.get(m), repo: G.nodes.get(m)?.repo || cls(m)?.repo, at: G.nodes.get(m) ? `${G.nodes.get(m).file}:${G.nodes.get(m).line}` : null }));
-      return { chain, out: out2, beans: beans.map((b) => ({ id: b.id, name: b.name, role: b.role, repo: b.repo, file: b.file })), mocks, properties, infra: [...infra] };
+      return [...out2.values()].sort((a, b) => JSON.stringify([a.topic, a.path, a.from]).localeCompare(JSON.stringify([b.topic, b.path, b.from])));
     }
-    function from(keys, methodId, { config = {} } = {}) {
-      const G = require_impact().loadLegacy({ repos: keys });
-      const resolve2 = X.resolver(config, /* @__PURE__ */ new Set());
-      const own = (id) => id && id.startsWith("ext:") && G.classes.has(id.slice(4)) ? id.slice(4) : id;
-      return { entry: methodId, kind: "method", method: methodId, ...walk(G, methodId, { resolve: resolve2, own, cls: (m) => G.classes.get(m.split("#")[0]) }) };
-    }
-    function serviceConfig(root) {
-      const files = X.walk(root).filter((f) => /\.(ya?ml|properties)$/.test(f.path));
-      return X.loadConfig(files).merged;
-    }
-    module2.exports = { flows, from, walk, serviceConfig };
+    module2.exports = { paths, candidates, validatePath };
   }
 });
 
@@ -60792,7 +63148,7 @@ ${fs3.readFileSync(f, "utf8")}`).join("\n"));
     }
     function warm(id) {
       const cfg = require_config().getTests();
-      if (!cfg.compileCheck) return;
+      if (!require_test_targets().canCompile(cfg)) return;
       const W = require_workspace();
       let root;
       try {
@@ -60907,7 +63263,7 @@ ${fs3.readFileSync(f, "utf8")}`).join("\n"));
     }
     async function check(id, rels, { waitMs, fix } = {}) {
       const cfg = require_config().getTests();
-      if (!cfg.compileCheck) return null;
+      if (!require_test_targets().canCompile(cfg)) return null;
       const autofix = fix ?? cfg.compileFix;
       const W = require_workspace();
       const root = W.checkId(id).path;
@@ -68808,42 +71164,6 @@ var require_scenario_package = __commonJS({
   }
 });
 
-// lib/library-budget.js
-var require_library_budget = __commonJS({
-  "lib/library-budget.js"(exports2, module2) {
-    var E = require_execution();
-    async function bounded(title, ms, work) {
-      E.check();
-      if (ms <= 0) throw Error(title + " exceeded the library graph time budget");
-      const controller = new AbortController();
-      const timeout = title + " timed out after " + ms + " ms";
-      const timer = setTimeout(() => controller.abort(Error(timeout)), ms);
-      try {
-        return await E.run({ kind: "library", title, signal: controller.signal }, async () => {
-          const signal = E.signal();
-          let stop;
-          const interrupted = new Promise((_, reject) => {
-            stop = () => reject(E.abortError(signal.reason));
-            signal.addEventListener("abort", stop, { once: true });
-          });
-          try {
-            return await Promise.race([interrupted, work(signal)]);
-          } finally {
-            signal.removeEventListener("abort", stop);
-          }
-        });
-      } catch (e) {
-        E.check();
-        if (controller.signal.aborted) throw Error(timeout);
-        throw e;
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-    module2.exports = { bounded };
-  }
-});
-
 // lib/library-search.js
 var require_library_search = __commonJS({
   "lib/library-search.js"(exports2, module2) {
@@ -69886,7 +72206,7 @@ For service inventory use service_boundaries. Search cached find and published p
       if (name === "workspace_write" && args.files === void 0 && args.expected_revision === void 0 || name === "test_run" && args.files?.some((f) => f.expected_revision === void 0))
         throw invalid("Read first and supply expected_revision for every file, or null for a new file", "DT_ARGUMENT_INVALID");
       if (name === "test_run" && args.job) throw invalid("Task tests wait for their own job. Start a fresh run for publication proof.", "DT_ARGUMENT_INVALID");
-      if (name === "test_run" && !A.run({ ...taskScope(r), role: scope.role }, () => require_test_targets().isWorker(args.target)))
+      if (name === "test_run" && !A.run(taskScope(r), () => require_test_targets().isWorker(args.target)))
         args = { ...args, behavior: true, coverage: args.coverage ?? true };
       if (r.spec.env && ["change_investigate", "impact", "who_uses", "which_analyses_exist", "what_happens_from", "entry_exits", "where_value_flows", "data_trace"].includes(name) && !args.job) args = { ...args, env: r.spec.env };
       A.run(taskScope(r), () => require_task_investigation().check(r, name, args));
@@ -71114,1607 +73434,1098 @@ deleted file mode`) ? "deleted" : "modified";
   }
 });
 
-// lib/codegraph-read.js
-var require_codegraph_read = __commonJS({
-  "lib/codegraph-read.js"(exports2, module2) {
-    var fs3 = require("node:fs");
-    var { Reader, JSON_MODE } = require_pgstore();
-    var { fileStamp } = require_util2();
-    var memo = /* @__PURE__ */ new Map();
-    var failure = (message) => Object.assign(new Error(`Code graph: ${message}`), { code: "DT_CODE_GRAPH" });
-    var Cursor = class extends Reader {
-      constructor(file, offset = 0) {
-        super(file);
-        this.next = offset;
-      }
-      peek() {
-        if (this.lifecycle.terminal) throw failure("reader is closed");
-        if (this.pos === this.buf.length) {
-          const buffer = Buffer.allocUnsafe(64 * 1024), n = fs3.readSync(this.fd, buffer, 0, buffer.length, this.next);
-          this.next += n;
-          this.buf = buffer.subarray(0, n);
-          this.pos = 0;
-        }
-        return this.buf[this.pos];
-      }
-      get offset() {
-        return this.next - this.buf.length + this.pos;
-      }
-      // Discard a large top-level value without retaining its bytes. Individual
-      // class/edge records still go through the bounded JSON parser in Reader.
-      skip() {
-        this.space();
-        const first = this.peek(), container = first === 123 || first === 91;
-        if (first === void 0) throw failure("unexpected end of JSON");
-        let depth = 0, mode = JSON_MODE.VALUE;
-        for (; ; ) {
-          const b = this.peek();
-          if (b === void 0) {
-            if (mode !== JSON_MODE.VALUE || depth) throw failure("truncated JSON");
-            return;
-          }
-          if (mode === JSON_MODE.VALUE && !container && first !== 34 && [44, 93, 125, 32, 9, 10, 13].includes(b)) return;
-          this.pos++;
-          if (mode === JSON_MODE.ESCAPE) mode = JSON_MODE.STRING;
-          else if (mode === JSON_MODE.STRING) {
-            if (b === 92) mode = JSON_MODE.ESCAPE;
-            else if (b === 34) {
-              mode = JSON_MODE.VALUE;
-              if (!container && first === 34) return;
-            }
-          } else if (b === 34) mode = JSON_MODE.STRING;
-          else if (b === 123 || b === 91) {
-            if (++depth > 128) throw failure("nesting exceeds 128 levels");
-          } else if (b === 125 || b === 93) {
-            if (--depth === 0 && container) return;
-            if (depth < 0) throw failure("unexpected closing delimiter");
-          }
-        }
-      }
-    };
-    var graphError = (error) => error.code === "DT_CODE_GRAPH" ? error : failure(error.message.replace(/^Postgres catalog:\s*/, ""));
-    function load(file) {
-      const stamp = fileStamp(file), old = memo.get(file);
-      if (old?.stamp === stamp) {
-        memo.delete(file);
-        memo.set(file, old);
-        return old.value;
-      }
-      const cursor = new Cursor(file), value = {}, offsets = {};
-      try {
-        cursor.object((key) => {
-          cursor.space();
-          if ((key === "edges" || key === "preciseEdges") && cursor.peek() === 91) {
-            offsets[key] = cursor.offset;
-            cursor.skip();
-          } else if (["classes", "sql", "errors"].includes(key) && cursor.peek() === 91) {
-            const rows = [];
-            cursor.array((row) => rows.push(row));
-            value[key] = rows;
-          } else Object.defineProperty(value, key, { value: cursor.value(), enumerable: true, configurable: true, writable: true });
-        });
-        cursor.space();
-        if (cursor.peek() !== void 0) throw failure("trailing JSON data");
-        if (fileStamp(file) !== stamp) throw failure("index changed during read; retry the lookup");
-      } catch (error) {
-        throw graphError(error);
-      } finally {
-        cursor.close();
-      }
-      for (const [name, offset] of Object.entries(offsets)) value[name] = {
-        *[Symbol.iterator]() {
-          if (fileStamp(file) !== stamp) throw failure("index changed during edge traversal; retry the lookup");
-          const r = new Cursor(file, offset);
-          try {
-            r.expect(91);
-            r.space();
-            if (r.peek() === 93) return;
-            for (; ; ) {
-              yield r.value();
-              r.space();
-              if (r.peek() === 93) break;
-              r.expect(44);
-            }
-            if (fileStamp(file) !== stamp) throw failure("index changed during edge traversal; retry the lookup");
-          } catch (error) {
-            throw graphError(error);
-          } finally {
-            r.close();
-          }
-        }
-      };
-      memo.delete(file);
-      memo.set(file, { stamp, value });
-      while (memo.size > 2) memo.delete(memo.keys().next().value);
-      return value;
+// lib/test-targets.js
+var require_test_targets = __commonJS({
+  "lib/test-targets.js"(exports2, module2) {
+    var personal = () => require("node:worker_threads").getEnvironmentData("dt.personal") === true;
+    var crypto = require("crypto");
+    var os = require("os");
+    function stable(value) {
+      if (Array.isArray(value)) return "[" + value.map(stable).join(",") + "]";
+      if (value && typeof value === "object") return "{" + Object.keys(value).filter((k) => value[k] !== void 0).sort().map((k) => JSON.stringify(k) + ":" + stable(value[k])).join(",") + "}";
+      return JSON.stringify(value);
     }
-    module2.exports = { load, Cursor };
+    var digest = (value) => crypto.createHash("sha256").update(stable(value)).digest("hex");
+    var modes = ["fresh", "persistent", "template"];
+    function postgresPolicy(manifest) {
+      const allowed = manifest.postgresModes === void 0 ? modes : manifest.postgresModes;
+      if (!Array.isArray(allowed) || !allowed.includes("fresh") || allowed.some((m) => !modes.includes(m)))
+        throw Error("postgresModes must include fresh and may include persistent and template");
+      return { modes: allowed, default: "fresh", scope: "user, workspace and target", maxSnapshotMiB: 32 };
+    }
+    function postgresChoice(choice, policy) {
+      if (choice === void 0) return;
+      if (!policy || !choice || !policy.modes.includes(choice.mode))
+        throw Error("Select an allowed postgres mode on a reviewed Docker PostgreSQL target such as lab-pg");
+      const { mode, seed_path, name, revision, ttl_ms, prepare_only } = choice;
+      if (Object.keys(choice).some((k) => !["mode", "seed_path", "name", "revision", "ttl_ms", "prepare_only"].includes(k)))
+        throw Error("Unknown postgres option");
+      if (mode === "fresh" ? name !== void 0 : typeof name !== "string" || !/^[a-zA-Z0-9_-]{1,48}$/.test(name))
+        throw Error("persistent and template require a simple name, fresh never uses one");
+      if (seed_path !== void 0 && (typeof seed_path !== "string" || !/\.(?:sql|dump)$/.test(seed_path) || /[\\:]/.test(seed_path) || seed_path.split("/").some((s) => ["", ".", ".."].includes(s))))
+        throw Error("seed_path must be a relative workspace .sql or .dump file");
+      if (revision !== void 0 && (mode === "fresh" || typeof revision !== "string" || !(mode === "persistent" && revision === "new") && !/^[a-f0-9]{64}$/.test(revision)))
+        throw Error("Use revision=new for create-only or pin an existing PostgreSQL revision");
+      if (ttl_ms !== void 0 && (mode !== "persistent" || !Number.isInteger(ttl_ms) || ttl_ms < 6e4 || ttl_ms > 6048e5))
+        throw Error("Persistent database ttl_ms must be 60000..604800000");
+      if (prepare_only !== void 0 && (typeof prepare_only !== "boolean" || prepare_only && (mode !== "persistent" || !seed_path)))
+        throw Error("prepare_only requires persistent and seed_path");
+    }
+    function resolve2(id = "local", { env, fixturePath, fixtureRuntime, db, postgres, inspection = false } = {}) {
+      if (personal()) return require_personal().target(id, { env, fixturePath, fixtureRuntime, db, postgres });
+      const cfg = require_config().getTests();
+      const configured = cfg.targets || {};
+      const manifest = configured[id] || (id === "local" ? { reviewed: true, kind: "local", dependencies: [], effects: "workspace-and-scratch", runnerUrl: cfg.runnerUrl } : null);
+      if (!manifest) throw new Error(`unknown test target ${id}; test_targets lists reviewed execution targets`);
+      if (manifest.reviewed !== true) throw new Error(`test target ${id} is not reviewed`);
+      if (!["local", "captured-dev", "live-dev"].includes(manifest.kind)) throw new Error(`invalid test target kind ${manifest.kind}`);
+      const worker = manifest.worker;
+      if (!worker && process.env.DT_NATIVE_URL && (webui() || require_access().current().role !== "admin"))
+        throw require_access().deny("This account cannot run workspace code on the laptop. Omit target in test_run to use the paired PC native worker, or see test_targets.");
+      if (Object.hasOwn(manifest, "worker")) {
+        require_native_runner().validate(manifest);
+        if (fixturePath || fixtureRuntime || db) throw Error("The PC cannot mount a laptop database or fixture. Omit db, ddl_path, fixture_path and fixture_runtime. For an isolated PC database use postgres with mode=fresh and optional seed_path on a supported target.");
+        if (!inspection) require_native_runner().configured();
+      } else if (manifest.routes !== void 0) throw Error("Only a native worker target accepts routes");
+      if (!inspection && manifest.kind === "captured-dev" && !fixturePath && !fixtureRuntime) throw new Error(`test target ${id} requires fixture_path or fixture_runtime with captured source provenance`);
+      if (manifest.kind === "live-dev") {
+        if (manifest.allowLive !== true || !manifest.runnerUrl && !worker || !manifest.environment || !manifest.deployment?.revision || !manifest.dependencies?.length || !manifest.effects) throw new Error(`live-dev target ${id} requires allowLive, runnerUrl, environment, deployment.revision, dependencies and effects`);
+        if (fixturePath || fixtureRuntime || db) throw new Error("live-dev target cannot replace its declared dependencies with a scratch fixture or DDL database");
+        if (env && env !== manifest.environment) throw new Error(`catalog environment ${env} conflicts with target environment ${manifest.environment}`);
+      }
+      for (const dep of manifest.dependencies || []) if (!dep.id || !dep.kind || !dep.environment || !["read-only", "sandbox-write"].includes(dep.access)) throw new Error(`test target ${id} has an incomplete dependency declaration`);
+      const runnerUrl = manifest.runnerUrl || null;
+      if (runnerUrl && !/^https?:\/\//.test(runnerUrl)) throw new Error("target runnerUrl must be HTTP(S)");
+      if (runnerUrl) {
+        const endpoint = new URL(runnerUrl);
+        if (endpoint.username || endpoint.password) throw new Error("target runnerUrl must not contain embedded credentials; use runnerToken");
+      }
+      if (fixtureRuntime && (manifest.kind === "live-dev" || runnerUrl)) throw new Error("fixture_runtime requires a local or captured-dev target executing on this host");
+      let policy = worker && manifest.postgres === true && manifest.kind === "local" && require_config().load().raw.execution.workers[worker].transport === "openssh" ? postgresPolicy(manifest) : null;
+      if (webui() && ["lab-executor", "lab-vpn"].includes(id) && worker === "lab" && manifest.kind === "live-dev" && manifest.routes?.length === 1 && require_config().load().raw.execution.routes[manifest.routes[0]].network === true) {
+        const pg = configured["lab-pg"];
+        if (pg?.worker === "lab" && pg.postgres === true && pg.kind === "local" && pg.reviewed === true && !pg.resolveDependencies && pg.principals?.includes("lab-ui")) {
+          const scratch = resolve2("lab-pg", { inspection: true }).metadata.postgres;
+          if (scratch) policy = { ...scratch, default: "none", optional: true, scope: "user, workspace, target and environment" };
+        }
+      }
+      postgresChoice(postgres, policy);
+      const metadata = {
+        ...policy && { postgres: policy },
+        ...worker && {
+          network: !manifest.routes?.length ? "offline" : require_config().load().raw.execution.routes[manifest.routes[0]].executorRouting ? "executor DNS and TCP" : "pinned VPN",
+          dependencyDownloads: manifest.resolveDependencies === true
+        },
+        id,
+        kind: manifest.kind,
+        manifestSha256: digest(manifest),
+        environment: manifest.environment || null,
+        sourceEnvironment: env || null,
+        deployment: manifest.deployment ? Object.fromEntries(["service", "revision", "version", "imageDigest"].filter((k) => manifest.deployment[k] !== void 0).map((k) => [k, manifest.deployment[k]])) : null,
+        host: worker ? { placement: "remote", worker } : runnerUrl ? { placement: "remote", origin: new URL(runnerUrl).origin } : { placement: "local", hostname: os.hostname() },
+        dependencies: (manifest.dependencies || []).map(({ id: id2, kind, environment, access }) => ({ id: id2, kind, environment, access })),
+        effects: manifest.effects || "workspace-and-scratch",
+        isolation: worker ? require_config().load().raw.execution.workers[worker].transport === "trusted-local" ? "trusted local process, no sandbox" : "worker Docker container" : "build process with cleaned environment; host filesystem and network are not sandboxed by this profile",
+        attestation: { deploymentVerified: false, runtimeReadsVerified: false },
+        provenance: manifest.kind === "live-dev" ? "configured live deployment and dependencies; execution is not a deployment attestation" : fixturePath ? "captured fixture replay on isolated dependencies" : db ? "scratch database from catalog or saved DDL" : "project local dependencies; env alone does not select a live deployment"
+      };
+      return { metadata, ...worker ? { worker } : {}, env: { ...manifest.env || {} }, runnerUrl, runnerToken: manifest.runnerToken || cfg.runnerToken, requireRunner: !!(runnerUrl || worker), forceLocal: !runnerUrl && !worker };
+    }
+    function webui() {
+      if (personal()) return false;
+      const who = require_access().current();
+      return !!process.env.DT_NATIVE_URL && who.principalId === "lab-ui";
+    }
+    function canCompile(cfg = require_config().getTests()) {
+      if (personal()) {
+        const plan = require_placement().resolve(require_personal().settings());
+        return cfg.compileCheck && plan.runOn === "local" && plan.networkVia === "direct";
+      }
+      return cfg.compileCheck && (!process.env.DT_NATIVE_URL || !webui() && require_access().current().role === "admin");
+    }
+    function defaultTarget() {
+      if (personal()) return require_placement().build(require_personal().settings()).id;
+      if (!webui()) return "local";
+      const cfg = require_config().load().raw.tests;
+      return cfg?.webuiTarget ?? "lab-offline";
+    }
+    function isWorker(id = defaultTarget()) {
+      if (personal()) return !!resolve2(id).worker;
+      return !!require_config().load().raw.tests?.targets?.[id]?.worker;
+    }
+    function buildAccess() {
+      const A = require_access(), who = A.current(), C = require_config();
+      const enabled = require_tools().enabled(C.getTools());
+      function status(name) {
+        try {
+          A.checkTool(name);
+        } catch {
+          return "not granted to this account";
+        }
+        return enabled({ name, group: "code" }) ? "enabled" : "disabled in home tool settings";
+      }
+      const names = ["workspace_create", "workspace_open", "workspace_resume", "workspace_write", "workspace_terminal", "test_run", "test_targets"];
+      return {
+        account: who.principalId,
+        role: who.role,
+        environments: C.envNames(),
+        tools: Object.fromEntries(names.map((name) => [name, status(name)]))
+      };
+    }
+    function terminalTests() {
+      return personal() || webui();
+    }
+    function selection() {
+      if (personal()) {
+        const cfg = require_personal().settings(), placement = require_placement();
+        const chosen = placement.resolve(cfg);
+        try {
+          return { ...chosen, defaultTarget: placement.build(cfg).id };
+        } catch (error) {
+          return { ...chosen, defaultTarget: null, reason: error.message };
+        }
+      }
+      const id = defaultTarget();
+      const target = require_config().load().raw.tests?.targets?.[id];
+      const info = {
+        defaultTarget: id,
+        access: buildAccess(),
+        usage: "Call test_run with workspace only for all tests. A target selects where tests run and which network and services they can use. Omit it for the default."
+      };
+      if (!webui()) return info;
+      return { ...info, ...!target?.routes?.length && {
+        networkSetup: "Offline. For Nexus restart the laptop with executor.ps1 connect -Builder pc -ExecutorNetwork."
+      } };
+    }
+    function list() {
+      if (personal()) return require_personal().plans().map((p) => ({ ...p, availability: "configured" }));
+      const cfg = require_config().getTests();
+      const ids = webui() ? [.../* @__PURE__ */ new Set([defaultTarget(), ...Object.keys(cfg.targets || {}).filter((id) => cfg.targets[id]?.worker)])] : ["local", ...Object.keys(cfg.targets || {}).filter((id) => id !== "local")];
+      return ids.map((id) => {
+        try {
+          const metadata = resolve2(id, { inspection: true }).metadata;
+          return { ...metadata, available: true, availability: "manifest-valid; runner/dependency reachability checked on execution", ...metadata.kind === "captured-dev" ? { requiredOneOf: ["fixture_path", "fixture_runtime"] } : {} };
+        } catch (e) {
+          return { id, kind: cfg.targets?.[id]?.kind, available: false, reason: e.message };
+        }
+      });
+    }
+    function jobKey(args) {
+      const clean = { ...args };
+      delete clean.job;
+      delete clean.all;
+      const cfg = require_config().getTests();
+      let workspace;
+      try {
+        const m = require_workspace().checkId(args.workspace);
+        workspace = { sha: m.sha, path: m.path, contents: require_testrun().fingerprint(m.path, { includeTests: true }) };
+      } catch {
+      }
+      return `tests:${args.workspace}:${digest({ args: clean, cfg, workspace })}`;
+    }
+    module2.exports = { personal, terminalTests, canCompile, webui, isWorker, buildAccess, defaultTarget, selection, postgresPolicy, postgresChoice, resolve: resolve2, list, stable, digest, jobKey };
   }
 });
 
-// lib/codeindex.js
-var require_codeindex = __commonJS({
-  "lib/codeindex.js"(exports2, module2) {
-    var fs3 = require("fs");
-    var path3 = require("path");
-    var crypto = require("crypto");
-    var { CACHE: CACHE2, readJson, writeJson, fileStamp } = require_util2();
-    var DIR = path3.join(CACHE2, "code");
-    var SKIP_DIRS = /* @__PURE__ */ new Set([".git", "target", "build", "node_modules", ".gradle", ".idea", "out", ".mvn", "dist", ".next", "coverage", "__pycache__"]);
-    var TEXT = /\.(java|kt|kts|groovy|scala|rs|c|cc|cpp|cxx|h|hh|hpp|hxx|cs|swift|rb|php|lua|ex|exs|zig|dart|ya?ml|properties|xml|sql|gradle|toml|json|md|txt|conf|[cm]?ts|[cm]?js|tsx|jsx|py|go|sh|html|css|proto|avsc|graphql|feature|csv|env|ftl|vm|mustache|j2|tf)$|(^|\/)(Dockerfile|Jenkinsfile|Makefile|mvnw|gradlew)$/i;
-    var MAX_FILE = 1 << 20;
-    function keyDir(key) {
-      if (typeof key !== "string" || key.split("/").some((s) => !s || s === "." || s === ".." || s.toLowerCase() === "_stories" || !/^[\w.@-]+$/.test(s))) throw Object.assign(new Error("Invalid code index key"), { code: "DT_ARGUMENT_INVALID" });
-      if (/^work\//i.test(key) && !key.startsWith("work/")) throw Object.assign(new Error("Workspace index keys use lowercase work/"), { code: "DT_ARGUMENT_INVALID" });
-      return path3.join(key.startsWith("work/") ? require_access().scopedDirectory(DIR) : DIR, ...key.split("/"));
+// lib/personal.js
+var require_personal = __commonJS({
+  "lib/personal.js"(exports2, module2) {
+    var placement = require_placement();
+    var C = require_config();
+    var active;
+    function activate() {
+      active = JSON.stringify(settings());
+      require("node:worker_threads").setEnvironmentData("dt.personal", true);
     }
-    function walk(root) {
-      const out2 = [];
-      let reusable = true;
-      (function rec(dir) {
-        let entries;
-        try {
-          entries = fs3.readdirSync(dir, { withFileTypes: true });
-        } catch {
-          return;
+    async function ready() {
+      if (!process.env.DT_NATIVE_URL) return;
+      const r = await fetch(process.env.DT_NATIVE_URL + "/ready", {
+        method: "POST",
+        redirect: "error",
+        headers: { authorization: "Bearer " + process.env.DT_NATIVE_TOKEN },
+        signal: AbortSignal.timeout(3e3)
+      });
+      if (!r.ok) throw Error("Could not start worker connections");
+    }
+    function plans() {
+      const cfg = settings();
+      const ids = Object.keys(cfg.workers || {});
+      return [placement.build(), ...ids.flatMap((runOn) => ["offline", "local", "direct", ...ids.filter((id) => id !== runOn)].map((networkVia) => placement.build(cfg, { runOn, networkVia })))];
+    }
+    function target(id, opts) {
+      const [runOn, networkVia] = String(id).split("--via--");
+      const plan = id === "local" ? placement.build() : placement.build(settings(), { runOn, networkVia });
+      if (plan.id !== id) throw Error("Unknown personal placement");
+      const remote = plan.runOn !== "local";
+      if (remote && (opts.fixturePath || opts.fixtureRuntime || opts.db || opts.postgres))
+        throw Error("Personal workers do not mount laptop fixtures or database leases");
+      if (opts.postgres) throw Error("Postgres leases require the legacy launcher");
+      const metadata = {
+        ...plan,
+        sourceEnvironment: opts.env || null,
+        kind: "local",
+        network: plan.networkVia,
+        manifestSha256: require_test_targets().digest(plan),
+        host: remote ? { placement: "remote", worker: plan.runOn } : { placement: "local", hostname: require("node:os").hostname() }
+      };
+      return { metadata, ...remote ? { worker: plan.runOn } : {}, env: {}, forceLocal: !remote, requireRunner: remote, runnerUrl: null };
+    }
+    var schema = {
+      name: "dt",
+      description: 'Call a dev-tool operation. Start with name="tool_search", arguments={query:"..."}, then tool_describe with {name}. Set runOn and networkVia for test_run. pg_query runs on the laptop and supports networkVia.',
+      inputSchema: { type: "object", additionalProperties: false, required: ["name"], properties: {
+        name: { type: "string" },
+        arguments: { type: "object" },
+        runOn: { type: "string" },
+        networkVia: { type: "string" }
+      } }
+    };
+    function settings() {
+      const snapshot = C.load(), server = C.getServer();
+      if (snapshot.format !== "config.json" || snapshot.linkedRoot || server.securityProfile !== "local" || server.apiKey || server.accessTokens.length || snapshot.raw.server?.apiKey || snapshot.raw.server?.securityProfile === "team" || C.generation().lastError)
+        throw Error("Personal mode requires an unprotected local config.json. Use the existing launcher for protected profiles.");
+      const tests = C.getTests();
+      if (tests.runnerUrl || Object.keys(tests.targets).length)
+        throw Error("Legacy test targets and runner URLs require the existing launcher");
+      const settings2 = placement.validate(snapshot.raw.execution);
+      if (active && JSON.stringify(settings2) !== active) throw Error("Execution settings changed. Restart dt.");
+      return settings2;
+    }
+    function operation(params) {
+      const input = params?.arguments;
+      if (params?.name !== "dt" || !input || typeof input.name !== "string" || Object.keys(input).some((k) => !Object.hasOwn(schema.inputSchema.properties, k)) || input.arguments !== void 0 && (!input.arguments || typeof input.arguments !== "object" || Array.isArray(input.arguments)))
+        throw Error("Use dt with name and an arguments object");
+      const args = { ...input.arguments };
+      if (input.name === "test_run" && !args.job && !args.remote_history && !args.remote_run) {
+        if (args.target !== void 0) throw Error("Choose runOn and networkVia instead of target");
+        args.target = placement.build(settings(), input).id;
+      } else if (input.name === "pg_query") {
+        const plan = placement.resolve(settings(), { ...input, runOn: input.runOn === void 0 ? "local" : input.runOn });
+        if (plan.runOn !== "local" || plan.networkVia === "offline") throw Error("pg_query runs on the laptop and requires a network");
+        return { name: input.name, arguments: args, networkVia: plan.networkVia };
+      } else if (input.runOn !== void 0 || input.networkVia !== void 0) {
+        throw Error("Placement overrides require a new test_run");
+      }
+      return { name: input.name, arguments: args };
+    }
+    module2.exports = { settings, schema, operation, plans, target, activate, ready };
+  }
+});
+
+// lib/native-runner.js
+var require_native_runner = __commonJS({
+  "lib/native-runner.js"(exports2, module2) {
+    var crypto = require("node:crypto");
+    var A = require_access();
+    var E = require_execution();
+    function validate(target) {
+      const { worker, routes = [], environment: environment2, kind, principals } = target;
+      if (!/^[\w-]{1,64}$/.test(worker) || typeof worker !== "string" || target.runnerUrl || target.runnerToken)
+        throw Error("A native target needs exactly one worker and no legacy runner credentials");
+      const config = require_config().load().raw.execution;
+      if (!Object.hasOwn(config?.workers || {}, worker)) throw Error("Unknown native worker");
+      if (environment2) A.checkEnv(environment2);
+      if (!Array.isArray(principals) || !principals.includes(A.current().principalId))
+        throw A.deny("Native target requires an explicit principal grant");
+      if (!Array.isArray(routes) || routes.length > 8 || new Set(routes).size !== routes.length)
+        throw Error("Invalid native route list");
+      if (target.gradleBuildCache !== void 0 && (typeof target.gradleBuildCache !== "boolean" || target.gradleBuildCache && kind !== "local"))
+        throw Error("Gradle build cache requires a local target");
+      if (target.resolveDependencies && !routes.length) throw Error("Dependency downloads require reviewed routes");
+      if (kind === "local" && !routes.length && !Object.keys(target.env || {}).length) return;
+      if (kind !== "live-dev" || !routes.length || target.effects !== "read-only" || target.postgres || config.workers[worker].transport !== "openssh") throw Error("Only reviewed live-dev laptop routes are supported");
+      for (const id of routes) {
+        const route = config.routes?.[id];
+        if (route?.network === true && (routes.length !== 1 || Object.keys(target.env || {}).length))
+          throw Error("A laptop network requires a single reviewed route with no injected bindings");
+        if (typeof id !== "string" || !route || route.worker !== worker || route.environment !== environment2 || !target.dependencies?.some((d) => d.id === route.dependency && d.environment === environment2 && d.kind === (route.network === true ? "vpn-network" : "https") && d.access === "read-only"))
+          throw Error("Route must match a reviewed HTTPS or VPN network dependency on this worker");
+      }
+      for (const [k, v] of Object.entries(target.env || {})) {
+        if (!/^[A-Z_]+_URL$/.test(k) || typeof v !== "string" || !v.startsWith("https://"))
+          throw Error("Native targets accept only HTTPS URL bindings");
+      }
+    }
+    function configured() {
+      if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.DT_NATIVE_URL || "") || !process.env.DT_NATIVE_TOKEN)
+        throw Error("Native coordinator unavailable. Start with executor up. No local fallback.");
+    }
+    var restartMessage = "The paired configuration or credentials changed. Stop the laptop executor and restart it with executor.ps1 connect on Windows or ./executor up with the paired home on macOS. No PC restart is needed.";
+    async function configuration() {
+      try {
+        const { current } = await request("/configuration", "GET", void 0, 2500);
+        if (typeof current === "boolean") return current ? { current } : { current, reason: restartMessage };
+      } catch {
+      }
+      return { current: null, reason: "Cannot verify laptop settings. Use test_targets with probe set to the default target." };
+    }
+    async function request(route, method, data, timeout = 35e3, worker = data?.worker) {
+      if (require("node:worker_threads").getEnvironmentData("dt.personal")) {
+        const workers = Object.keys(require_personal().settings().workers || {});
+        if (!worker) {
+          if (route === "/configuration") worker = workers[0];
+          else if (route.startsWith("/job/") || route.startsWith("/executions/")) {
+            const pages = await Promise.all(workers.map((id) => request(route, method, data, timeout, id)));
+            if (route.startsWith("/job/")) return pages.find(Boolean) || null;
+            return { items: pages.flatMap((p) => p.items), retired: pages.flatMap((p) => p.retired) };
+          }
         }
-        for (const e of entries) {
-          const full = path3.join(dir, e.name);
-          if (e.isSymbolicLink()) reusable = false;
-          if (e.isDirectory()) {
-            if (!SKIP_DIRS.has(e.name) && !e.name.startsWith(".")) rec(full);
+        if (!workers.includes(worker)) throw Error("Choose a configured worker");
+        route = "/peer/" + worker + route;
+      }
+      configured();
+      const response = await fetch(process.env.DT_NATIVE_URL + route, {
+        method,
+        redirect: "error",
+        signal: AbortSignal.timeout(timeout),
+        headers: { authorization: "Bearer " + process.env.DT_NATIVE_TOKEN, "content-type": "application/json" },
+        body: data && JSON.stringify(data)
+      });
+      if (!response.ok) {
+        const reason = (await response.text()).slice(0, 512);
+        if (/changed config/.test(reason)) throw Error(restartMessage);
+        throw Error("Native executor: " + reason);
+      }
+      return response.json();
+    }
+    function scope(workspace, target) {
+      return crypto.createHash("sha256").update(JSON.stringify([A.current().scopeKey, workspace, target])).digest("hex");
+    }
+    function jobOwner() {
+      const { scopeKey, webui } = A.current();
+      return crypto.createHash("sha256").update(JSON.stringify([scopeKey, webui?.user || null])).digest("hex");
+    }
+    function schedulingLane() {
+      const { principalId, webui } = A.current();
+      return { principal: crypto.createHash("sha256").update(JSON.stringify([principalId, webui?.user || null])).digest("hex"), story: jobOwner() };
+    }
+    var jobId = /^[a-zA-Z0-9]{8,64}$/;
+    var sameUser = (item) => (item.owner?.webui?.user || null) === (A.current().webui?.user || null);
+    function authorize(binding, { workspace, local } = {}, cache) {
+      A.checkTool("test_run");
+      if (workspace !== void 0 && binding.workspace !== workspace) throw Error("test job belongs to a different workspace");
+      if (local && !local.key.startsWith("tests:" + binding.workspace + ":")) throw A.deny();
+      if (!cache?.workspaces.has(binding.workspace)) {
+        require_workspace().checkId(binding.workspace, { recordUse: false });
+        cache?.workspaces.add(binding.workspace);
+      }
+      const t = cache?.targets.get(binding.target) || require_test_targets().resolve(binding.target);
+      cache?.targets.set(binding.target, t);
+      const key = scope(binding.workspace, binding.target);
+      if (binding.scope !== key || t.worker !== binding.worker) throw A.deny();
+      return t;
+    }
+    async function job(id, { cancel = false, workspace, local } = {}) {
+      if (!process.env.DT_NATIVE_URL || typeof id !== "string" || !jobId.test(id)) return null;
+      if (local && !sameUser(local)) throw A.deny();
+      if (local && !local.key?.startsWith("tests:")) return null;
+      const route = "/job/" + jobOwner() + "/" + id;
+      const binding = await request(route, "GET");
+      if (!binding) return null;
+      const t = authorize(binding, { workspace, local });
+      const key = binding.scope;
+      const v = await request(route + "/" + key, cancel ? "DELETE" : "GET", void 0, void 0, binding.worker);
+      if (v.remote.run !== binding.run || v.id !== id) throw A.deny();
+      if (t.metadata.manifestSha256 !== binding.targetRevision) v.remote.targetChanged = true;
+      const iso = (seconds) => new Date(seconds * 1e3).toISOString();
+      v.startedAt = local?.startedAt || iso(v.started);
+      if (!["running", "cancelling"].includes(v.state)) v.endedAt = iso(v.updated);
+      v.log = local?.log || v.remote.events.map((e) => iso(e.at) + " " + e.state);
+      if (local?.key) v.key = local.key;
+      if (v.state === "done" && local?.state === "done" && local.result?.execution?.host?.run === binding.run && local.result.execution.host.manifest === v.remote.manifest && local.result.outcome === v.result.outcome && ["passed", "failed", "errors", "skipped"].every((k) => local.result.counts?.[k] === v.result.counts[k])) {
+        v.result = local.result;
+      }
+      const privacy = require_execution_privacy();
+      return privacy.clean(v, (s) => privacy.mask(s, Object.values(t.env)));
+    }
+    async function controlJob(id, { cancel = false, reason } = {}) {
+      const J = require_jobs();
+      const local = J.get(id);
+      return await job(id, { local, cancel }) || (cancel ? J.cancel(id, reason) : local);
+    }
+    function executionContext(id) {
+      const record = E.get("job:" + id);
+      if (!record) return {};
+      const { parentId, revision, registryRevision, traceId, spanId, processId, startedAt } = record;
+      return { parentId, revision, registryRevision, traceId, spanId, processId, startedMs: Date.parse(startedAt) };
+    }
+    function executionView(record, binding, target, local) {
+      const { startedMs, endedMs, ...item } = record;
+      if (item.remote.run !== binding.run || item.id !== "job:" + item.job || item.workspace !== binding.workspace || item.target !== binding.target) throw A.deny();
+      if (target.metadata.manifestSha256 !== binding.targetRevision) item.remote.targetChanged = true;
+      const { principalId, storyId, scopeKey, multiUser, webui } = A.current();
+      item.owner = { principalId, storyId, scopeKey, multiUser, ...webui && { webui: { chat: webui.chat, user: webui.user } } };
+      item.title = item.tool = "tests in " + item.workspace;
+      item.parentId ??= local?.parentId ?? null;
+      item.startedAt = new Date(startedMs).toISOString();
+      if (endedMs !== void 0) item.endedAt = new Date(endedMs).toISOString();
+      item.ms = Math.max(0, (endedMs ?? Date.now()) - startedMs);
+      return item;
+    }
+    async function execution(id, { cancel = false, reason } = {}) {
+      const fallback = () => cancel ? E.cancel(id, reason) : E.get(id);
+      if (!process.env.DT_NATIVE_URL) return fallback();
+      const local = E.get(id);
+      if (local && !sameUser(local)) throw A.deny();
+      const key = typeof id === "string" && id.startsWith("job:") && id.slice(4);
+      if (!key || !jobId.test(key)) return fallback();
+      const route = "/" + jobOwner() + "/" + key;
+      const binding = await request("/job" + route, "GET");
+      if (!binding) return fallback();
+      const t = authorize(binding);
+      const record = await request("/execution" + route + "/" + binding.scope, cancel ? "DELETE" : "GET", void 0, void 0, binding.worker);
+      if (record.id !== id) throw A.deny();
+      const result = executionView(record, binding, t, local);
+      if (cancel) result.stopped = 0;
+      return result;
+    }
+    async function recent({ limit = 100, jobLimit = 0 } = {}) {
+      const J = require_jobs();
+      if (!process.env.DT_NATIVE_URL) return {
+        executions: limit ? E.list({ limit }) : [],
+        jobs: jobLimit ? J.list(jobLimit) : []
+      };
+      limit = Math.max(0, Math.min(500, limit));
+      const executions = new Map((limit ? E.list({ limit: 500 }) : []).filter(sameUser).map((e) => [e.id, e]));
+      const jobs = new Map((jobLimit ? J.list(100) : []).filter(sameUser).map((j) => [j.id, j]));
+      const ids = /* @__PURE__ */ new Set([...jobs.keys(), ...[...executions.keys()].filter((id) => id.startsWith("job:")).map((id) => id.slice(4))]);
+      const page = await request("/executions/" + jobOwner(), "POST", {
+        limit: Math.max(limit, jobLimit, 1),
+        jobs: [...ids].filter((id) => jobId.test(id))
+      });
+      for (const id of page.retired) {
+        executions.delete("job:" + id);
+        jobs.delete(id);
+      }
+      const cache = { workspaces: /* @__PURE__ */ new Set(), targets: /* @__PURE__ */ new Map() };
+      for (const { binding, execution: record } of page.items) {
+        const local = executions.get(record.id);
+        const prior = jobs.get(record.job);
+        executions.delete(record.id);
+        jobs.delete(record.job);
+        let target;
+        try {
+          target = authorize(binding, { local: prior }, cache);
+        } catch {
+          continue;
+        }
+        const v = executionView(record, binding, target, local);
+        if (limit) executions.set(v.id, v);
+        if (jobLimit) {
+          const { id, job: job2, source, kind, tool, children, resources, ...meta } = v;
+          jobs.set(job2, {
+            ...meta,
+            id: job2,
+            executionId: id,
+            log: [],
+            key: prior?.key,
+            cleanup: { state: v.state, children, resources, incomplete: Number(v.remote.cleanupPending) }
+          });
+        }
+      }
+      const newest = (rows, n) => [...rows.values()].sort((a, b) => String(b.startedAt || "").localeCompare(String(a.startedAt || ""))).slice(0, n);
+      return { executions: newest(executions, limit), jobs: newest(jobs, jobLimit) };
+    }
+    function serviceTargets() {
+      const targets = require_test_targets();
+      const pg = targets.resolve("lab-pg"), offline = targets.resolve("lab-offline");
+      if (pg.worker !== "lab" || offline.worker !== "lab" || !pg.metadata.postgres || offline.metadata.postgres || pg.metadata.kind !== "local" || offline.metadata.kind !== "local") throw Error("Use reviewed lab-pg and lab-offline Docker targets");
+    }
+    function serviceRequest(action) {
+      serviceTargets();
+      return request("/environment", "POST", { owner: schedulingLane().principal, action });
+    }
+    function environment(name, a) {
+      const { id, definition, expected_revision, idempotency_key, expected_generation } = a;
+      if (a.version === 1 || a.warm || a.worker || a.service || a.reveal_secrets || a.write_path || a.read_path || a.job)
+        throw Error("Unsupported option for a native dependency environment");
+      const selected = () => ({ op: id?.startsWith("native-def-") ? "definition" : "status", id });
+      switch (name) {
+        case "service_env_plan":
+          if (id && definition) throw Error("Select one definition or id");
+          return serviceRequest(id ? selected() : definition ? { op: "plan", definition } : { op: "catalog" });
+        case "service_env_save":
+          if (id !== void 0 && id !== "native-def-" + definition.name) throw Error("Native definition id must match its name");
+          return serviceRequest({ op: "save", definition, expected_revision });
+        case "service_env_start":
+          return serviceRequest({ op: "start", definition, idempotency_key });
+        case "service_env_status":
+          return serviceRequest(id ? selected() : { op: "list" });
+        case "service_env_logs":
+          return serviceRequest({ op: "logs", id, lines: a.lines });
+        case "service_env_bindings":
+          return serviceRequest({ op: "bindings", id });
+        case "service_env_control":
+          if (!Number.isSafeInteger(expected_generation)) throw Error("Provide expected_generation from service_env_status");
+          return serviceRequest({ op: "control", id, expected_generation, action: a.action, ttl_ms: a.ttl_ms });
+        case "service_env_request":
+          if (a.kind !== "observe" || !a.object || !Number.isSafeInteger(expected_generation) || Object.keys(a).some((k) => !["id", "kind", "object", "expected_generation", "limit", "timeout_ms", "all"].includes(k)))
+            throw Error("Use kind=observe with object and expected_generation for a native lease");
+          return serviceRequest({ op: "observe", id, expected_generation, object: a.object });
+        default:
+          throw Error("Unsupported native environment action");
+      }
+    }
+    async function checkLease(a) {
+      const ref = a.service_lease;
+      if (a.target !== "lab-offline" || a.remote_run || a.remote_history || a.job || a.postgres || a.fixture_bindings || a.fixture_template || a.fixture_runtime || a.fixture_path || a.db || a.ddl_path)
+        throw Error("Use service_lease on lab-offline without another database, fixture or live target");
+      const { service_lease: bound } = await require_tools().call("service_env_bindings", { id: ref.id });
+      if (!bound || bound.id !== ref.id || bound.generation !== ref.generation || bound.binding !== ref.binding)
+        throw Error("Stale or incorrect service_lease, read service_env_bindings again");
+    }
+    function reportInfo(status) {
+      const admission = { ...status.lease && { serviceLease: status.lease }, ...status.admission && { admission: status.admission }, ...status.postgres && { postgres: status.postgres } };
+      if (!status.artifact || status.cleanup_pending) return admission;
+      const { sha256, bytes, parts } = status.artifact;
+      return {
+        ...admission,
+        reportBundle: { sha256, bytes, parts: parts.length, source: status.cached ? "coordinator" : "worker" },
+        ...Number.isInteger(status.gradle_compile_hits) && { gradleCompileHits: status.gradle_compile_hits }
+      };
+    }
+    async function run({ id, nativeJob, serviceLease, postgres, root, target, tool, module: module3, selectors, timeoutMs, log }) {
+      const run2 = crypto.randomBytes(32).toString("hex");
+      const key = scope(id, target.metadata.id);
+      const route = "/run/" + key + "/" + run2;
+      const signal = E.signal();
+      const cancel = () => request(route, "DELETE", void 0, void 0, target.worker).catch(() => log("Remote cancellation pending: " + run2));
+      const deadline = Date.now() + Math.min(timeoutMs, 36e5) + 6e4;
+      log("Native run " + run2);
+      E.check();
+      signal?.addEventListener("abort", cancel, { once: true });
+      try {
+        const repository = require_buildenv().remoteGradle(target.metadata.id, tool);
+        const receipt = await request("/build", "POST", {
+          ...repository && { repository },
+          ...serviceLease && { lease: serviceLease },
+          run: run2,
+          scope: key,
+          root,
+          target: target.metadata.id,
+          worker: target.worker,
+          tool,
+          module: module3,
+          selectors,
+          timeout_ms: timeoutMs,
+          bindings: target.env,
+          ...postgres && { database: postgres },
+          ...process.env.DT_NATIVE_ADMISSION === "1" && { lane: schedulingLane() },
+          ...nativeJob && { job: { context: executionContext(nativeJob), owner: jobOwner(), job: nativeJob, workspace: id, targetRevision: target.metadata.manifestSha256, profile: tool } }
+        }, Math.max(6e4, Math.min(timeoutMs, 36e5)));
+        log("Uploaded " + receipt.uploaded + " of " + receipt.files + " source blobs");
+        if (receipt.acknowledged === false) log("Waiting for confirmation of the original dispatch " + run2);
+        let last;
+        for (; ; ) {
+          E.check();
+          if (Date.now() > deadline) throw Error("Worker outcome unknown, inspect " + run2);
+          let status;
+          try {
+            status = await request(route + "?profile=" + tool, "GET", void 0, void 0, target.worker);
+          } catch (error) {
+            log("Waiting for worker reconnect: " + error.message);
+            await require_limit().sleep(2e3, signal);
             continue;
           }
-          const rel = path3.relative(root, full).split(path3.sep).join("/");
-          if (!e.isFile() || !TEXT.test(rel)) continue;
-          const st = fs3.statSync(full);
-          if (st.size <= MAX_FILE) out2.push({ path: rel, size: st.size, stamp: `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}` });
-        }
-      })(root);
-      Object.defineProperty(out2, "reusable", { value: reusable });
-      return out2.sort((a, b) => a.path < b.path ? -1 : 1);
-    }
-    var lower = (b) => b >= 65 && b <= 90 ? b + 32 : b;
-    function trigramsOf(buf, seen, fileId, add) {
-      if (buf.length < 3) return;
-      let a = lower(buf[0]), b = lower(buf[1]);
-      for (let i = 2; i < buf.length; i++) {
-        const c = lower(buf[i]);
-        const k = a << 16 | b << 8 | c;
-        if (seen.get(k) !== fileId) {
-          seen.set(k, fileId);
-          add(k);
-        }
-        a = b;
-        b = c;
-      }
-    }
-    function varint(out2, n) {
-      while (n > 127) {
-        out2.push(n & 127 | 128);
-        n >>>= 7;
-      }
-      out2.push(n);
-    }
-    function writeTrigrams(file, postings) {
-      const keys = [...postings.keys()].sort((x, y) => x - y);
-      const data = [];
-      const offsets = new Uint32Array(keys.length + 1);
-      keys.forEach((k, i) => {
-        offsets[i] = data.length;
-        let prev = -1;
-        for (const id of postings.get(k)) {
-          varint(data, id - prev);
-          prev = id;
-        }
-      });
-      offsets[keys.length] = data.length;
-      const head = Buffer.alloc(8);
-      head.write("DTG1", 0);
-      head.writeUInt32LE(keys.length, 4);
-      fs3.writeFileSync(file, Buffer.concat([head, Buffer.from(new Uint32Array(keys).buffer), Buffer.from(offsets.buffer), Buffer.from(data)]));
-    }
-    function readTrigrams(file) {
-      const buf = fs3.readFileSync(file);
-      if (buf.toString("latin1", 0, 4) !== "DTG1") throw new Error(`${file}: not a trigram index`);
-      const n = buf.readUInt32LE(4);
-      const copy = (off, len) => new Uint32Array(buf.buffer.slice(buf.byteOffset + off, buf.byteOffset + off + len * 4));
-      return { keys: copy(8, n), offsets: copy(8 + n * 4, n + 1), data: buf.subarray(8 + n * 8 + 4) };
-    }
-    function posting(t, key) {
-      let lo = 0, hi = t.keys.length - 1;
-      while (lo <= hi) {
-        const mid = lo + hi >> 1, k = t.keys[mid];
-        if (k === key) {
-          const out2 = [];
-          let p = t.offsets[mid], prev = -1;
-          const end = t.offsets[mid + 1];
-          while (p < end) {
-            let n = 0, shift = 0, b;
-            do {
-              b = t.data[p++];
-              n |= (b & 127) << shift;
-              shift += 7;
-            } while (b & 128);
-            prev += n;
-            out2.push(prev);
+          const msg = status.state + " " + status.message + " " + status.output.trim().split("\n").at(-1).slice(-180);
+          if (last !== msg) {
+            log(msg);
+            last = msg;
           }
-          return out2;
+          if (!["running", "queued"].includes(status.state)) {
+            if (status.state === "cancelled") throw E.abortError("Worker " + run2 + " cancelled");
+            if (status.state !== "finished" && status.state !== "timeout") throw Error("Worker " + run2 + " " + status.state + ": " + status.message);
+            if (!Array.isArray(status.cases)) throw Error("Native coordinator did not supply verified test cases");
+            const runner = { placement: "remote", worker: target.worker, run: run2, generation: receipt.generation, manifest: receipt.manifest, sourceRevision: receipt.revision, uploaded: receipt.uploaded, files: receipt.files, ...reportInfo(status) };
+            return {
+              runner,
+              code: status.code ?? -1,
+              ms: status.elapsed_ms,
+              killed: status.state === "timeout",
+              out: status.output,
+              cases: status.cases
+            };
+          }
+          await require_limit().sleep(500, signal);
         }
-        if (k < key) lo = mid + 1;
-        else hi = mid - 1;
-      }
-      return [];
-    }
-    function build(root, key, meta = {}, opts = {}) {
-      const T = require_trace4();
-      const c = T.current();
-      const t0 = Date.now();
-      try {
-        const r = buildIndex(root, key, meta, opts);
-        if (c) c.steps.push({ name: "code index", ms: Date.now() - t0, ok: true, depth: c.depth, detail: `${key}: ${r.files} files, ${r.classes} classes` });
-        if (Date.now() - t0 > 1e3 && c) T.note(`code index of ${key}: ${r.files} files in ${T.secs(Date.now() - t0)}`);
-        return r;
       } catch (e) {
-        if (c) c.steps.push({ name: "code index", ms: Date.now() - t0, ok: false, depth: c.depth, error: e.message });
+        if (signal?.aborted) await cancel();
+        e.message += " (native run " + run2 + ")";
+        throw e;
+      } finally {
+        signal?.removeEventListener("abort", cancel);
+      }
+    }
+    async function inspect({ workspace, target, remote_run, remote_cancel, remote_after = 0 }) {
+      require_workspace().checkId(workspace);
+      const t = require_test_targets().resolve(target);
+      if (!t.worker || !/^[a-f0-9]{64}$/.test(remote_run)) throw Error("A worker target and valid remote run are required");
+      if (!Number.isSafeInteger(remote_after) || remote_after < 0) throw Error("Invalid remote event cursor");
+      const route = "/run/" + scope(workspace, target) + "/" + remote_run;
+      const s = await request(remote_cancel ? route : route + "?after=" + remote_after, remote_cancel ? "DELETE" : "GET", void 0, void 0, t.worker);
+      const events = s.events || [];
+      const privacy = require_execution_privacy();
+      return privacy.clean({
+        workspace,
+        target,
+        remote_run,
+        state: s.state,
+        code: s.code,
+        ms: s.elapsed_ms,
+        message: s.message,
+        cleanupPending: s.cleanup_pending,
+        tail: s.output.slice(-4e3),
+        reports: s.reports,
+        ...reportInfo(s),
+        ...!remote_cancel && { events, nextAfter: events.at(-1)?.seq ?? remote_after }
+      }, (v) => privacy.mask(v, Object.values(t.env)));
+    }
+    async function probe(id, tool = "gradle", workspace) {
+      const target = require_test_targets().resolve(id);
+      if (!target.worker || !["node", "gradle", "maven"].includes(tool))
+        throw Error("Probe requires a native worker target and node, gradle or maven");
+      let database_owner;
+      if (workspace !== void 0) {
+        A.checkTool("test_run");
+        require_workspace().checkId(workspace);
+        if (!target.metadata.postgres) throw Error("List saved databases with a PostgreSQL target");
+        database_owner = crypto.createHash("sha256").update("postgres-v1/" + scope(workspace, id) + "/" + schedulingLane().principal).digest("hex");
+      }
+      const result = await request("/probe", "POST", { target: id, worker: target.worker, tool, bindings: target.env, database_owner }, 4e4);
+      if (result.gradleRepositorySupported !== void 0) {
+        const details = {};
+        const repo = require_buildenv().remoteGradle(id, tool, details);
+        result.gradleRepository = { ...details, properties: Object.keys(repo?.properties || {}), variables: Object.keys(repo?.env || {}) };
+        if (repo && !result.gradleRepositorySupported) result.ready = false;
+      }
+      return result;
+    }
+    async function history({ workspace, target }) {
+      require_workspace().checkId(workspace);
+      const t = require_test_targets().resolve(target);
+      if (!t.worker) throw Error("Remote history requires a worker target");
+      const result = await request("/history/" + scope(workspace, target), "GET", void 0, void 0, t.worker);
+      return { workspace, target, ...result };
+    }
+    var dial = (worker, host, port) => request("/dial", "POST", { host, port }, 15e3, worker);
+    module2.exports = { dial, configuration, environment, checkLease, run, job, controlJob, execution, recent, configured, validate, inspect, probe, history };
+  }
+});
+
+// lib/peer-socket.js
+var require_peer_socket = __commonJS({
+  "lib/peer-socket.js"(exports2, module2) {
+    var routes = new (require("node:async_hooks")).AsyncLocalStorage();
+    var current = () => routes.getStore() || "direct";
+    var via = (peer, fn) => routes.run(peer, fn);
+    async function open(worker, { host, port, path: path3 }) {
+      if (path3 || host.length !== 1) throw Error("Worker routing needs one TCP database host");
+      const link = await require_native_runner().dial(worker, host[0], Number(port[0]));
+      const socket = require("node:net").createConnection(link.port, "127.0.0.1");
+      return new Promise((resolve2, reject) => {
+        const timer = setTimeout(() => socket.destroy(Error("Worker socket timed out")), 5e3);
+        const fail = (err) => {
+          clearTimeout(timer);
+          socket.destroy();
+          reject(err || Error("Worker socket closed"));
+        };
+        socket.once("error", fail).once("close", fail);
+        socket.once("readable", () => {
+          if (socket.read(1)?.[0] !== 1) return fail(Error("Worker connection rejected"));
+          clearTimeout(timer);
+          socket.off("error", fail).off("close", fail);
+          resolve2(socket);
+        });
+        socket.write(link.key);
+      });
+    }
+    module2.exports = { via, current, open };
+  }
+});
+
+// lib/pg.js
+var require_pg = __commonJS({
+  "lib/pg.js"(exports2, module2) {
+    var path3 = require("path");
+    var postgres = require_src10();
+    var { getEnv: getEnv2, getTimeouts } = require_config();
+    var { CACHE: CACHE2, pool, writeJson, readJson } = require_util2();
+    var conns = /* @__PURE__ */ new Map();
+    function connect(url) {
+      const peer = require_peer_socket();
+      const via = peer.current();
+      const key = JSON.stringify([via, url]);
+      if (!conns.has(key)) {
+        conns.set(key, postgres(url, {
+          ...via !== "direct" && { socket: (opts) => peer.open(via, opts) },
+          max: 4,
+          idle_timeout: 30,
+          connect_timeout: 10,
+          onnotice: () => {
+          },
+          connection: {
+            application_name: "dev-tool",
+            statement_timeout: getTimeouts().pgQueryMs,
+            default_transaction_read_only: "on"
+          }
+        }));
+      }
+      return conns.get(key);
+    }
+    async function guarded(sql, ms, kind, run) {
+      return require_telemetry().run("postgres.transaction", { "dt.kind": "database" }, () => guardedOperation(sql, ms, kind, run));
+    }
+    async function guardedOperation(sql, ms, kind, run) {
+      const lifecycle = require_state_machine2().create(require_lifecycles().transaction);
+      const E = require_execution();
+      E.check();
+      const signal = E.signal(), queries = /* @__PURE__ */ new Set(), cancelled = /* @__PURE__ */ new WeakSet();
+      const cancel = () => {
+        for (const q of queries) if (typeof q?.cancel === "function" && !cancelled.has(q)) try {
+          cancelled.add(q);
+          Promise.resolve(q.cancel()).catch(() => {
+          });
+        } catch {
+        }
+      };
+      const release = E.resource(cancel);
+      signal?.addEventListener("abort", cancel, { once: true });
+      const remember = (q) => {
+        queries.add(q);
+        return q;
+      };
+      try {
+        const result = await sql.begin("read only", async (t) => {
+          lifecycle.to("reading");
+          E.check();
+          const guarded2 = new Proxy(t, { apply: (fn, self2, args) => remember(Reflect.apply(fn, self2, args)), get: (target, key) => key === "unsafe" ? (...args) => remember(target.unsafe(...args)) : Reflect.get(target, key) });
+          await guarded2.unsafe(`set local statement_timeout = ${Math.max(1e3, Math.floor(ms))}`);
+          E.check();
+          const value = await run(guarded2);
+          E.check();
+          return value;
+        });
+        lifecycle.to("committed");
+        return result;
+      } catch (e) {
+        lifecycle.to(signal?.aborted ? "cancelled" : "rolled-back");
+        if (e.code === "57014") e.message = `${e.message} (the ${kind} limit is ${Math.round(ms / 1e3)} s: raise timeouts.${kind === "index" ? "pgIndexMs" : "pgQueryMs"} in config.json, or DT_PG_${kind === "index" ? "INDEX" : "QUERY"}_TIMEOUT_MS)`;
+        throw e;
+      } finally {
+        release();
+        signal?.removeEventListener("abort", cancel);
+      }
+    }
+    async function closeAll() {
+      await Promise.all([...conns.values()].map((c) => c.end({ timeout: 2 })));
+      conns.clear();
+    }
+    function databases(envName) {
+      const env = getEnv2(envName);
+      const byUrl = /* @__PURE__ */ new Map();
+      for (const [name, url] of Object.entries(env.pg)) {
+        if (!url) continue;
+        const dbInUrl = url.replace(/\?.*$/, "").split("/").pop();
+        if (!byUrl.has(url) || name === dbInUrl) byUrl.set(url, name);
+      }
+      return [...byUrl].map(([url, name]) => ({ name, url }));
+    }
+    var indexFile = (env) => path3.join(CACHE2, env, "pg", "_index.json");
+    function resolveDb(envName, sql, db) {
+      const env = getEnv2(envName);
+      if (db) {
+        if (!env.pg[db]) throw new Error(`No URL for db "${db}" in ${env.envFile}. Known: ${Object.keys(env.pg).filter((k) => env.pg[k]).join(", ")}`);
+        return { db, reason: "explicit" };
+      }
+      const index = readJson(indexFile(envName), {});
+      const schemas = [...sql.matchAll(/\b([a-z_][a-z0-9_]*)\s*\.\s*"?[a-z_]/gi)].map((m) => m[1].toLowerCase());
+      for (const s of schemas) {
+        const dbs = (index.schemas || {})[s];
+        if (dbs && dbs.length) return { db: dbs[0], reason: `schema ${s}` + (dbs.length > 1 ? ` (also in ${dbs.slice(1).join(", ")})` : "") };
+        if (env.pg[s]) return { db: s, reason: `db named ${s}` };
+      }
+      return { db: env.defaultDb, reason: "default" };
+    }
+    async function query(envName, sql, { db, params, maxRows } = {}) {
+      const env = getEnv2(envName);
+      const target = resolveDb(envName, sql, db);
+      const url = env.pg[target.db];
+      if (!url) throw new Error(`No URL for db "${target.db}" (${env.envFile} missing or incomplete)`);
+      const started = Date.now();
+      let truncated = false;
+      const rows = await guarded(connect(url), getTimeouts().pgQueryMs, "query", async (t) => {
+        if (maxRows === void 0) return t.unsafe(sql, params || []);
+        if (!Number.isInteger(maxRows) || maxRows < 1 || maxRows > 1e4) throw Error("maxRows must be 1..10000");
+        const result = [];
+        let bytes = 0;
+        for await (const batch of t.unsafe(sql, params || []).cursor(Math.min(100, maxRows + 1))) {
+          for (const row of batch) {
+            bytes += Buffer.byteLength(JSON.stringify(row));
+            if (result.length >= maxRows || bytes > 1048576) {
+              truncated = true;
+              break;
+            }
+            result.push(row);
+          }
+          if (truncated) break;
+        }
+        return result;
+      });
+      return { env: envName, db: target.db, route: target.reason, ms: Date.now() - started, rowCount: rows.count ?? rows.length, ...maxRows !== void 0 ? { truncated, maxRows } : {}, rows: [...rows] };
+    }
+    var CATALOG_SQL = `
+select n.nspname as schema, c.relname as name,
+  case c.relkind when 'r' then 'table' when 'p' then 'table' when 'v' then 'view'
+                 when 'm' then 'matview' when 'f' then 'foreign' end as kind,
+  obj_description(c.oid, 'pg_class') as comment,
+  greatest(c.reltuples, 0)::bigint as est_rows,
+  (select coalesce(json_agg(json_build_object(
+      'name', a.attname, 'type', format_type(a.atttypid, a.atttypmod),
+      'nullable', not a.attnotnull, 'default', pg_get_expr(d.adbin, d.adrelid),
+      'identity', nullif(a.attidentity, ''), 'generated', nullif(a.attgenerated, ''),
+      'comment', col_description(c.oid, a.attnum)) order by a.attnum), '[]')
+     from pg_attribute a left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
+    where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped) as columns,
+  (select coalesce(json_agg(json_build_object('name', k.conname, 'type', k.contype, 'def', pg_get_constraintdef(k.oid),
+      'ref', (select rn.nspname || '.' || rc.relname from pg_class rc join pg_namespace rn on rn.oid = rc.relnamespace where rc.oid = k.confrelid)) order by k.conname), '[]')
+     from pg_constraint k where k.conrelid = c.oid) as constraints,
+  (select coalesce(json_agg(pg_get_indexdef(i.indexrelid) order by i.indexrelid::regclass::text), '[]')
+     from pg_index i where i.indrelid = c.oid) as indexes,
+  case when c.relkind in ('v', 'm') then pg_get_viewdef(c.oid) end as definition
+from pg_class c join pg_namespace n on n.oid = c.relnamespace
+where c.relkind in ('r','p','v','m','f') and not c.relispartition
+  and n.nspname not in ('pg_catalog', 'information_schema')
+  and n.nspname not like 'pg\\_toast%' and n.nspname not like 'pg\\_temp%'
+order by 1, 2`;
+    var FUNCTIONS_SQL = `
+select n.nspname as schema, p.proname as name,
+  case p.prokind when 'p' then 'procedure' when 'a' then 'aggregate' when 'w' then 'window' else 'function' end as kind,
+  pg_get_function_identity_arguments(p.oid) as args,
+  pg_get_function_arguments(p.oid) as signature,
+  pg_get_function_result(p.oid) as returns,
+  (select coalesce(json_agg(json_build_object(
+      'name', coalesce(p.proargnames[i], ''),
+      'type', format_type(t, null),
+      'mode', case coalesce(p.proargmodes[i], 'i') when 'i' then 'in' when 'o' then 'out' when 'b' then 'inout' when 'v' then 'variadic' when 't' then 'table' end
+    ) order by i), '[]')
+     from unnest(coalesce(p.proallargtypes, string_to_array(nullif(p.proargtypes::text, ''), ' ')::oid[])) with ordinality as a(t, i)) as arg_list,
+  l.lanname as lang,
+  case p.provolatile when 'i' then 'immutable' when 's' then 'stable' else 'volatile' end as volatility,
+  p.prosecdef as security_definer,
+  obj_description(p.oid, 'pg_proc') as comment,
+  p.prosrc as body
+from pg_proc p join pg_namespace n on n.oid = p.pronamespace join pg_language l on l.oid = p.prolang
+where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\\_%'
+  and l.lanname not in ('c', 'internal')
+  and not exists (select 1 from pg_depend d where d.objid = p.oid and d.deptype = 'e')   -- skip extension functions
+order by 1, 2`;
+    var VIEW_DEPS_SQL = `
+select distinct vn.nspname || '.' || v.relname as view,
+  coalesce(rn.nspname || '.' || rc.relname, pn.nspname || '.' || pp.proname) as ref,
+  case when rc.oid is not null then 'relation' else 'function' end as ref_kind
+from pg_depend d
+join pg_rewrite r on r.oid = d.objid and d.classid = 'pg_rewrite'::regclass
+join pg_class v on v.oid = r.ev_class
+join pg_namespace vn on vn.oid = v.relnamespace
+left join pg_class rc on d.refclassid = 'pg_class'::regclass and rc.oid = d.refobjid
+left join pg_namespace rn on rn.oid = rc.relnamespace
+left join pg_proc pp on d.refclassid = 'pg_proc'::regclass and pp.oid = d.refobjid
+left join pg_namespace pn on pn.oid = pp.pronamespace
+where d.refobjid <> v.oid and (rc.oid is not null or pp.oid is not null)
+  and vn.nspname not in ('pg_catalog', 'information_schema')
+  and coalesce(rn.nspname, pn.nspname) not in ('pg_catalog', 'information_schema')
+order by 1, 2`;
+    var TRIGGERS_SQL = `
+select tn.nspname || '.' || tc.relname as table, t.tgname as name, pn.nspname || '.' || p.proname as function,
+  pg_get_triggerdef(t.oid) as def, t.tgenabled <> 'D' as enabled
+from pg_trigger t
+join pg_class tc on tc.oid = t.tgrelid join pg_namespace tn on tn.oid = tc.relnamespace
+join pg_proc p on p.oid = t.tgfoid join pg_namespace pn on pn.oid = p.pronamespace
+where not t.tgisinternal and tn.nspname not in ('pg_catalog', 'information_schema')
+order by 1, 2`;
+    var TYPES_SQL = `
+select n.nspname as schema, t.typname as name, case t.typtype when 'e' then 'enum' else 'domain' end as kind,
+  (select coalesce(json_agg(e.enumlabel order by e.enumsortorder), '[]') from pg_enum e where e.enumtypid = t.oid) as labels,
+  case when t.typtype = 'd' then format_type(t.typbasetype, t.typtypmod) end as base,
+  t.typnotnull as not_null, t.typdefault as default,
+  (select coalesce(json_agg(pg_get_constraintdef(c.oid)), '[]') from pg_constraint c where c.contypid = t.oid) as checks
+from pg_type t join pg_namespace n on n.oid = t.typnamespace
+where t.typtype in ('e', 'd') and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\\_%'
+  and not exists (select 1 from pg_depend d where d.objid = t.oid and d.deptype = 'e')
+order by 1, 2`;
+    var SEQUENCES_SQL = `
+select schemaname as schema, sequencename as name, data_type::text as type, start_value::text as start, increment_by::text as increment
+from pg_sequences where schemaname not in ('pg_catalog', 'information_schema') order by 1, 2`;
+    var EXTENSIONS_SQL = `select extname as name, extversion as version from pg_extension where extname <> 'plpgsql' order by 1`;
+    var dbFile = (envName, name) => path3.join(CACHE2, envName, "pg", `${name}.json`);
+    async function syncDb(envName, { name, url }) {
+      const sql = connect(url);
+      const started = Date.now();
+      const ms = getTimeouts().pgIndexMs;
+      const q = (text) => guarded(sql, ms, "index", (t) => t.unsafe(text));
+      const store = require_pgstore().writer(dbFile(envName, name));
+      const counts = {}, tables = [];
+      try {
+        const [meta] = await q("select current_database() as database, version() as version");
+        for (const [section, query2, optional] of [
+          ["tables", CATALOG_SQL],
+          ["functions", FUNCTIONS_SQL],
+          ["viewDeps", VIEW_DEPS_SQL],
+          ["triggers", TRIGGERS_SQL],
+          ["types", TYPES_SQL, true],
+          ["sequences", SEQUENCES_SQL, true],
+          ["extensions", EXTENSIONS_SQL, true]
+        ]) {
+          store.ensure(section);
+          counts[section] = 0;
+          try {
+            const bounded = `select case when octet_length(row_to_json(dt_row)::text) <= ${require_pgstore().LIMIT} then row_to_json(dt_row) else json_build_object('__dt_catalog_too_large', true) end as object from (${query2}) dt_row`;
+            await guarded(sql, ms, "index", (t) => t.unsafe(bounded).cursor(1, (rows) => {
+              for (const { object: row } of rows) {
+                if (row.__dt_catalog_too_large) throw Object.assign(new Error(`Postgres catalog ${name}: one ${section} object exceeds 8 MiB; previous catalog preserved`), { code: "DT_PG_CATALOG" });
+                store.add(section, row);
+                counts[section]++;
+                if (section === "tables") tables.push({ schema: row.schema, name: row.name, kind: row.kind });
+              }
+            }));
+          } catch (e) {
+            if (!optional || counts[section] || !/^[0-9A-Z]{5}$/.test(e.code || "")) throw e;
+          }
+        }
+        const dictionaries = await dictionaryRows(q, tables);
+        const fs3 = require("fs"), side = dictFile(envName, name);
+        fs3.mkdirSync(path3.dirname(side), { recursive: true });
+        writeJson(side, Object.fromEntries(Object.entries(dictionaries).filter(([, d]) => d.rows).map(([k, d]) => [k, { columns: d.columns, rows: d.rows }])));
+        store.ensure("dictionaries");
+        for (const [key, { rows, columns, ...d }] of Object.entries(dictionaries)) store.add("dictionaries", { ...d, ...rows ? { count: rows.length } : {}, $key: key });
+        const elapsed = Date.now() - started;
+        store.commit({ db: name, database: meta.database, version: meta.version, syncedAt: (/* @__PURE__ */ new Date()).toISOString(), ms: elapsed });
+        return { ...counts, dictionaries: Object.keys(dictionaries).length, ms: elapsed };
+      } catch (e) {
+        store.abort();
         throw e;
       }
     }
-    function buildIndex(root, key, meta = {}, { extracted, force = false, _output, publishAlias = true } = {}) {
-      if (!_output && !meta.workspace && !key.startsWith("work/") && /^[a-f0-9]{40}$/i.test(meta.sha || "")) {
-        return buildVersion(root, key, meta, { extracted, force, publishAlias });
-      }
-      const started = Date.now();
-      const files = walk(root);
-      const dir = _output || keyDir(key);
-      const input = crypto.createHash("sha256").update(JSON.stringify([3, path3.resolve(root), meta, extracted ?? null])).digest("hex");
-      const prev = !_output && !force && files.reusable ? load(key) : null;
-      if (prev?.input === input && prev.list.length === files.length && files.every((f, i) => f.path === prev.list[i].path && f.stamp === prev.list[i].stamp) && fs3.existsSync(path3.join(dir, "tri.bin")) && fs3.existsSync(path3.join(dir, "graph.json"))) {
-        const { list: _, dir: _dir, tri: _tri, graph: _graph, ...info2 } = prev;
-        return { ...info2, reused: true, ms: Date.now() - started };
-      }
-      const postings = /* @__PURE__ */ new Map(), seen = /* @__PURE__ */ new Map();
-      const sourceHash = crypto.createHash("sha256");
-      let bytes = 0;
-      const texts = /* @__PURE__ */ new Map();
-      files.forEach((f, id) => {
-        const buf = fs3.readFileSync(path3.join(root, f.path));
-        sourceHash.update(f.path).update("\0").update(buf).update("\0");
-        if (buf.includes(0)) {
-          f.binary = true;
-          return;
-        }
-        bytes += buf.length;
-        let lines = 1;
-        for (let i = 0; i < buf.length; i++) if (buf[i] === 10) lines++;
-        f.lines = lines;
-        trigramsOf(buf, seen, id, (k) => {
-          const p = postings.get(k);
-          if (p) p.push(id);
-          else postings.set(k, [id]);
-        });
-        if (/\.(java|kt|groovy)$/.test(f.path)) texts.set(f.path, buf.toString("utf8"));
-      });
-      fs3.mkdirSync(dir, { recursive: true });
-      writeTrigrams(path3.join(dir, "tri.bin"), postings);
-      const sourceDigest2 = sourceHash.digest("hex");
-      const graph = require_codegraph().build(root, texts, { ...meta, sourceDigest: sourceDigest2 }, extracted);
-      fs3.writeFileSync(path3.join(dir, "graph.json"), JSON.stringify(graph));
-      const info = { key, root, ...meta, input, sourceDigest: sourceDigest2, builtAt: (/* @__PURE__ */ new Date()).toISOString(), files: files.length, bytes, trigrams: postings.size, classes: graph.classes.length, edges: graph.edges.length, ms: Date.now() - started };
-      writeJson(path3.join(dir, "files.json"), { ...info, list: files });
-      memo.delete(keyDir(key));
-      return info;
-    }
-    var VERSION_FORMAT = 2;
-    function atomicJson(file, value) {
-      require_atomic_file().atomicFile(file, JSON.stringify(value));
-    }
-    function sourceDigest(root, files = walk(root)) {
-      const hash = crypto.createHash("sha256");
-      for (const f of files) hash.update(f.path).update("\0").update(fs3.readFileSync(path3.join(root, f.path))).update("\0");
-      return hash.digest("hex");
-    }
-    function buildVersion(root, key, meta, { extracted, force, publishAlias }) {
-      const lifecycle = require_state_machine2().create(require_lifecycles().publication);
-      const started = Date.now(), files = walk(root);
-      const { ref, ...identity } = meta;
-      if (extracted?.stats) extracted = { ...extracted, stats: { ...extracted.stats, ms: void 0 } };
-      const input = crypto.createHash("sha256").update(JSON.stringify([VERSION_FORMAT, path3.resolve(root), identity, extracted ?? null])).digest("hex");
-      const manifest = crypto.createHash("sha256").update(JSON.stringify(files)).digest("hex");
-      let previous;
+    function dictionaryConfig() {
+      let c = {};
       try {
-        previous = load(key);
-      } catch (e) {
-        if (e.message !== "Missing immutable code index") throw e;
+        c = require_config().load().raw.pg || {};
+      } catch {
       }
-      const complete = (i) => i && fs3.existsSync(i.root) && ["graph.json", "tri.bin"].every((f) => fs3.existsSync(path3.join(i.dir, f)));
-      const summary = (idx, reused) => {
-        const { list: list2, dir, tri, graph, ...info } = idx;
-        return { ...info, key, ref, reused, ms: Date.now() - started };
+      return {
+        re: new RegExp(process.env.DT_PG_DICTIONARIES || c.dictionaries || "^d_", "i"),
+        max: Number(process.env.DT_PG_DICTIONARY_ROWS || c.dictionaryRows || 1e4),
+        bytes: Number(process.env.DT_PG_DICTIONARY_BYTES || c.dictionaryBytes || 32e6)
       };
-      if (!force && files.reusable && complete(previous) && previous.versionInput === input && previous?.manifest === manifest) {
-        lifecycle.to("reused");
-        lifecycle.to("published");
-        return summary(previous, true);
-      }
-      const content = sourceDigest(root, files);
-      const fingerprint = crypto.createHash("sha256").update(JSON.stringify([VERSION_FORMAT, identity, extracted ?? null, content])).digest("hex").slice(0, 24);
-      const revisionKey = `${key}@${meta.sha.toLowerCase()}-${fingerprint}`, final = keyDir(revisionKey);
-      const publish = () => {
-        try {
-          if (!publishAlias) {
-            lifecycle.to("published");
-            return load(revisionKey);
-          }
-          atomicJson(path3.join(keyDir(key), "files.json"), { alias: revisionKey, versionInput: input, manifest, ref });
-          memo.delete(keyDir(key));
-          const result = { ...load(revisionKey), key, immutable: false, versionInput: input, manifest, ref };
-          lifecycle.to("published");
-          return result;
-        } catch (error) {
-          lifecycle.to("alias-failed");
-          throw error;
-        }
-      };
-      const existing = load(revisionKey);
-      if (complete(existing)) {
-        if (!existing.immutable || existing.sourceDigest !== content) throw new Error("Invalid immutable code index");
-        lifecycle.to("reused");
-        return summary(publish(), true);
-      }
-      const staging = final + ".tmp-" + crypto.randomUUID();
-      lifecycle.to("staging");
-      try {
-        const info = buildIndex(root, key, meta, { extracted, force: true, _output: staging });
-        if (info.sourceDigest !== content) throw new Error("Source changed while indexing; retry after the checkout settles");
-        const source = path3.join(staging, "source"), copied = crypto.createHash("sha256");
-        for (const f of files) {
-          const data = fs3.readFileSync(path3.join(root, f.path)), target = path3.join(source, f.path);
-          copied.update(f.path).update("\0").update(data).update("\0");
-          fs3.mkdirSync(path3.dirname(target), { recursive: true });
-          fs3.writeFileSync(target, data);
-        }
-        if (copied.digest("hex") !== content) throw new Error("Source changed while snapshotting; previous index retained");
-        const raw = readJson(path3.join(staging, "files.json"));
-        atomicJson(path3.join(staging, "files.json"), { ...raw, key: revisionKey, baseKey: key, revisionKey, immutable: true, root: path3.join(final, "source") });
-        lifecycle.to("verified");
-        if (fs3.existsSync(final)) {
-          if (existing && (!existing.immutable || existing.sourceDigest !== content)) throw Error("Invalid immutable code index");
-          for (const name of ["source", "tri.bin", "graph.json", "files.json"]) {
-            const dest = path3.join(final, name);
-            if (!fs3.existsSync(dest)) {
-              try {
-                fs3.renameSync(path3.join(staging, name), dest);
-              } catch (e) {
-                if (!fs3.existsSync(dest)) throw e;
-              }
-            }
-          }
-        } else try {
-          fs3.renameSync(staging, final);
-        } catch (error) {
-          const winner = load(revisionKey);
-          if (!winner?.immutable || winner.sourceDigest !== content) throw error;
-        }
-        lifecycle.to("committed");
-        return summary(publish(), false);
-      } catch (error) {
-        if (!lifecycle.terminal) lifecycle.to("aborted");
-        throw error;
-      } finally {
-        fs3.rmSync(staging, { recursive: true, force: true });
-      }
     }
-    var memo = /* @__PURE__ */ new Map();
-    function load(key) {
-      if (String(key).startsWith("work/") && require_access().current().scopeKey !== "legacy") {
-        try {
-          require_workspace().checkId(String(key).slice(5).split("@")[0]);
-        } catch {
-          return null;
-        }
-      }
-      const dir = keyDir(key);
-      const file = path3.join(dir, "files.json");
-      const filesStamp = fileStamp(file);
-      if (!filesStamp) {
-        memo.delete(keyDir(key));
-        return null;
-      }
-      const stamp = `${filesStamp}|${fileStamp(path3.join(dir, "graph.json"))}|${fileStamp(path3.join(dir, "tri.bin"))}`;
-      const m = memo.get(keyDir(key));
-      if (m && m.stamp === stamp) return m.value;
-      const files = readJson(file);
-      if (!files) {
-        memo.delete(keyDir(key));
-        return null;
-      }
-      if (files.alias) {
-        if (!files.alias.startsWith(key + "@") || !/@[a-f0-9]{40}-[a-f0-9]{24}$/.test(files.alias)) throw new Error("Invalid code index alias");
-        const target = load(files.alias);
-        if (!target) throw new Error("Missing immutable code index");
-        const value = { ...target, key, immutable: false, versionInput: files.versionInput, manifest: files.manifest, ref: files.ref };
-        Object.defineProperties(value, { trigrams_: { value: () => target.trigrams_() }, graph_: { value: () => target.graph_() }, impact_: { value: () => target.impact_() } });
-        return value;
-      }
-      const v = { ...files, dir, tri: null, graph: null };
-      Object.defineProperty(v, "trigrams_", { value: () => v.tri || (v.tri = held(v, "tri", path3.join(dir, "tri.bin"), readTrigrams)) });
-      Object.defineProperty(v, "graph_", { value: () => v.graph || (v.graph = held(v, "graph", path3.join(dir, "graph.json"), (f) => readJson(f, { classes: [], edges: [] }))) });
-      Object.defineProperty(v, "impact_", { value: () => {
-        const file2 = path3.join(dir, "graph.json");
-        const configured = Number(process.env.DT_CODE_GRAPH_STREAM_BYTES ?? 8 * 1024 * 1024);
-        const threshold = Number.isFinite(configured) && configured >= 0 ? configured : 8 * 1024 * 1024;
-        return fs3.statSync(file2).size > threshold ? require_codegraph_read().load(file2) : v.graph_();
-      } });
-      memo.set(keyDir(key), { stamp, value: v });
-      return v;
-    }
-    var heldLru = /* @__PURE__ */ new Map();
-    function held(v, field, file, read2) {
-      const value = read2(file), budget = Number(process.env.DT_GRAPH_CACHE_MB || 256) * 1e6;
+    async function dictionaryRows(q, tables) {
+      const { re: re2, max, bytes } = dictionaryConfig();
+      const out2 = {};
+      const qi = (n) => `"${String(n).replace(/"/g, '""')}"`;
+      const cell = (v) => v instanceof Date ? v.toISOString() : typeof v === "bigint" ? String(v) : v;
       let size = 0;
-      try {
-        size = fs3.statSync(file).size;
-      } catch {
-      }
-      const k = `${file}`;
-      heldLru.delete(k);
-      heldLru.set(k, { v, field, size });
-      let total = 0;
-      for (const x of heldLru.values()) total += x.size;
-      for (const [key, x] of heldLru) {
-        if (total <= budget || key === k) break;
-        x.v[x.field] = null;
-        heldLru.delete(key);
-        total -= x.size;
-      }
-      return value;
-    }
-    function list({ versions = false } = {}) {
-      const out2 = [];
-      function rec(dir, depth, base = DIR) {
-        let entries;
+      for (const t of tables) {
+        if (t.kind !== "table" || !re2.test(t.name)) continue;
+        const k = `${t.schema}.${t.name}`.toLowerCase();
+        if (size >= bytes) {
+          out2[k] = { skipped: `over pg.dictionaryBytes (${bytes})` };
+          continue;
+        }
         try {
-          entries = fs3.readdirSync(dir, { withFileTypes: true });
-        } catch {
-          return;
-        }
-        if (entries.some((e) => e.name === "files.json")) {
-          const key = path3.relative(base, dir).split(path3.sep).join("/");
-          const f = load(key);
-          if (f && (versions || !f.immutable)) {
-            const { list: _, dir: _dir, tri: _tri, graph: _graph, ...info } = f;
-            out2.push(info);
-          }
-          return;
-        }
-        if (depth < 3) {
-          for (const e of entries) if (e.isDirectory() && e.name.toLowerCase() !== "_stories" && !(base === DIR && depth === 0 && e.name === "work" && require_access().current().scopeKey !== "legacy") && !e.name.includes(".tmp-") && (versions || !/@[a-f0-9]{40}-[a-f0-9]{24}$/.test(e.name))) rec(path3.join(dir, e.name), depth + 1, base);
-        }
-      }
-      rec(DIR, 0);
-      const scoped = require_access().scopedDirectory(DIR);
-      if (scoped !== DIR) rec(path3.join(scoped, "work"), 1, scoped);
-      return out2.sort((a, b) => a.key.localeCompare(b.key));
-    }
-    var metadataMemo = /* @__PURE__ */ new Map();
-    var HEADER_END = Symbol("code index header");
-    function metadata(key, seen = /* @__PURE__ */ new Set()) {
-      if (seen.has(key)) throw new Error("Code index alias cycle");
-      seen.add(key);
-      if (key.startsWith("work/") && require_access().current().scopeKey !== "legacy") {
-        try {
-          require_workspace().checkId(key.slice(5).split("@")[0]);
-        } catch {
-          return null;
-        }
-      }
-      const dir = keyDir(key), file = path3.join(dir, "files.json"), stamp = fileStamp(file);
-      if (!stamp) return null;
-      let hit = metadataMemo.get(file);
-      if (hit?.stamp !== stamp) {
-        const reader = new (require_pgstore()).Reader(file), header = {};
-        try {
-          reader.object((name) => {
-            if (name === "list") throw HEADER_END;
-            header[name] = reader.value();
-          });
+          const rows = [...await q(`select * from ${qi(t.schema)}.${qi(t.name)} order by 1 limit ${max + 1}`)];
+          const columns = rows.length ? Object.keys(rows[0]) : [], values = rows.slice(0, max).map((r) => columns.map((c) => cell(r[c])));
+          size += JSON.stringify(values).length;
+          out2[k] = { columns, rows: values, ...rows.length > max ? { truncated: true } : {} };
         } catch (e) {
-          if (e !== HEADER_END) throw e;
-        } finally {
-          reader.close();
-        }
-        hit = { stamp, header };
-        metadataMemo.set(file, hit);
-        if (metadataMemo.size > 2048) metadataMemo.delete(metadataMemo.keys().next().value);
-      }
-      if (hit.header.alias) {
-        if (!hit.header.alias.startsWith(key + "@") || !/@[a-f0-9]{40}-[a-f0-9]{24}$/.test(hit.header.alias)) throw new Error("Invalid code index alias");
-        const target = metadata(hit.header.alias, seen);
-        return target ? { ...target, key, immutable: false, ref: hit.header.ref } : null;
-      }
-      return { ...hit.header, dir };
-    }
-    function inventory({ versions = false } = {}) {
-      const rows = [];
-      function visit(dir, depth, base = DIR) {
-        let entries;
-        try {
-          entries = fs3.readdirSync(dir, { withFileTypes: true });
-        } catch {
-          return;
-        }
-        if (entries.some((e) => e.name === "files.json")) {
-          const key = path3.relative(base, dir).split(path3.sep).join("/"), info = metadata(key);
-          if (info && (versions || !info.immutable)) rows.push(info);
-          return;
-        }
-        if (depth < 3) {
-          for (const e of entries) if (e.isDirectory() && e.name.toLowerCase() !== "_stories" && !(base === DIR && depth === 0 && e.name === "work" && require_access().current().scopeKey !== "legacy") && !e.name.includes(".tmp-") && (versions || !/@[a-f0-9]{40}-[a-f0-9]{24}$/.test(e.name))) visit(path3.join(dir, e.name), depth + 1, base);
+          out2[k] = { error: e.message };
         }
       }
-      visit(DIR, 0);
-      const scoped = require_access().scopedDirectory(DIR);
-      if (scoped !== DIR) visit(path3.join(scoped, "work"), 1, scoped);
-      return rows.sort((a, b) => a.key.localeCompare(b.key));
+      return out2;
     }
-    function selectMetadata(spec) {
-      const pats = [].concat(spec || []).flatMap((v) => String(v).split(",")).map((s) => s.trim()).filter(Boolean);
-      if (pats.length && pats.every((p) => /^[^*?]+@[a-f0-9]{40}-[a-f0-9]{24}$/.test(p))) return [...new Set(pats)].filter((p) => metadata(p));
-      const rows = inventory({ versions: pats.some((p) => p.includes("@")) });
-      if (!pats.length) return rows.filter((i) => !i.key.startsWith("work/")).map((i) => i.key);
-      const regex = (p) => new RegExp("^" + p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$", "i");
-      return rows.filter((i) => pats.some((p) => regex(p).test(i.key) || regex(p).test(i.repo || "") || i.workspace && regex(p).test(i.workspace))).map((i) => i.key);
-    }
-    function withLibrariesMetadata(keys) {
-      const set = new Set(keys), pending = [...keys];
-      for (let i = 0; i < pending.length; i++) for (const lib of metadata(pending[i])?.libs || []) if (lib.index && !set.has(lib.index) && metadata(lib.index)) {
-        set.add(lib.index);
-        pending.push(lib.index);
-      }
-      return [...set].filter((k) => !set.has(metadata(k)?.revisionKey) || metadata(k)?.revisionKey === k);
-    }
-    function release(key) {
-      const dir = keyDir(key), m = memo.get(dir);
-      if (m) {
-        m.value.graph = null;
-        m.value.tri = null;
-        memo.delete(dir);
-      }
-      for (const [k, v] of heldLru) if (k.startsWith(dir + path3.sep)) {
-        v.v[v.field] = null;
-        heldLru.delete(k);
-      }
-    }
-    function remove(key) {
-      fs3.rmSync(keyDir(key), { recursive: true, force: true });
-      memo.delete(keyDir(key));
-    }
-    function revisions(key, sha) {
-      const dir = keyDir(key), prefix = path3.basename(dir) + "@" + String(sha || "").toLowerCase();
-      let entries;
+    var dictFile = (envName, name) => path3.join(CACHE2, envName, "pg", `${name}.dictionaries.json`);
+    var dictMemo = /* @__PURE__ */ new Map();
+    function dictionaryData(envName, name) {
+      const f = dictFile(envName, name), fs3 = require("fs");
+      let stamp;
       try {
-        entries = fs3.readdirSync(path3.dirname(dir), { withFileTypes: true });
+        const st = fs3.statSync(f);
+        stamp = `${st.mtimeMs}:${st.size}`;
+      } catch {
+        return {};
+      }
+      const m = dictMemo.get(f);
+      if (m?.stamp === stamp) return m.data;
+      const data = require_pgstore().loadDictionary(f);
+      dictMemo.delete(f);
+      dictMemo.set(f, { stamp, data });
+      while (dictMemo.size > 2) dictMemo.delete(dictMemo.keys().next().value);
+      return data;
+    }
+    function loadDb(envName, name) {
+      const file = dbFile(envName, name);
+      const cat = require_pgstore().load(file);
+      if (!cat) return null;
+      for (const [k, d] of Object.entries(cat.dictionaries || {})) {
+        if (!d || Object.hasOwn(d, "rows")) continue;
+        let rows;
+        Object.defineProperty(d, "rows", { enumerable: false, configurable: true, get() {
+          if (rows) return rows;
+          const x = dictionaryData(envName, name)[k];
+          return rows = x ? x.rows.map((r) => Object.fromEntries(x.columns.map((c, i) => [c, r[i]]))) : void 0;
+        } });
+      }
+      return cat;
+    }
+    function loadAll(envName) {
+      return databases(envName).map((d) => loadDb(envName, d.name)).filter(Boolean);
+    }
+    async function sync(envName, { only, log = console.error } = {}) {
+      let dbs = databases(envName);
+      if (only) dbs = dbs.filter((d) => only.includes(d.name));
+      if (!dbs.length) throw new Error(only ? `No configured db named ${only.join(", ")} in ${envName}` : `No Postgres URLs for ${envName}: set DATABASE_URL_<NAME> in ${getEnv2(envName).envFile} (see .env.example)`);
+      const results = await pool(dbs, 8, async (d) => {
+        const r = await syncDb(envName, d);
+        log(`pg ${d.name}: ${r.tables} tables, ${r.functions} functions, ${r.triggers} triggers, ${r.ms}ms`);
+        return r;
+      });
+      for (const r of results) if (r.error) log(`pg ${r.item.name}: ERROR ${r.error.message}`);
+      writeIndex(envName);
+      await closeAll();
+      return results.map((r) => ({ db: r.item.name, ...r.error ? { error: r.error.message } : r.value }));
+    }
+    function writeIndex(envName) {
+      const schemas = {};
+      for (const cat of loadAll(envName)) for (const s of new Set(cat.tables.map((t) => t.schema))) (schemas[s] ??= []).push(cat.db);
+      writeJson(indexFile(envName), { syncedAt: (/* @__PURE__ */ new Date()).toISOString(), schemas });
+    }
+    function loadCached(env, { onError = (db, e) => console.error(`pg cache ${db}: ${e.message}`) } = {}) {
+      let files;
+      try {
+        files = require("fs").readdirSync(path3.join(CACHE2, env, "pg"));
       } catch {
         return [];
       }
-      return entries.filter((e) => e.isDirectory() && e.name.startsWith(prefix) && /@[a-f0-9]{40}-[a-f0-9]{24}$/.test(e.name)).map((e) => load([...key.split("/").slice(0, -1), e.name].join("/"))).filter((i) => i?.immutable && i.baseKey === key);
-    }
-    function select(spec) {
-      const pats = [].concat(spec || []).flatMap((s) => String(s).split(",")).map((s) => s.trim()).filter(Boolean);
-      if (pats.length && pats.every((p) => /^[^*?]+@[a-f0-9]{40}-[a-f0-9]{24}$/.test(p))) return [...new Set(pats)].filter((p) => load(p));
-      const all = list({ versions: pats.some((p) => p.includes("@")) });
-      if (!pats.length) return all.filter((i) => !i.key.startsWith("work/")).map((i) => i.key);
-      const re2 = (p) => new RegExp("^" + p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$", "i");
-      return all.filter((i) => pats.some((p) => re2(p).test(i.key) || re2(p).test(i.repo || "") || i.workspace && re2(p).test(i.workspace))).map((i) => i.key);
-    }
-    function withLibraries(keys) {
-      const selected = new Set(keys), pending = [...keys];
-      for (let i = 0; i < pending.length; i++) {
-        for (const lib of load(pending[i])?.libs || []) {
-          if (lib.index && !selected.has(lib.index) && load(lib.index)) {
-            selected.add(lib.index);
-            pending.push(lib.index);
-          }
-        }
-      }
-      return [...selected].filter((key) => !selected.has(load(key)?.revisionKey) || load(key)?.revisionKey === key);
-    }
-    function required(pattern, regex) {
-      if (!regex) return pattern.length >= 3 ? [[pattern]] : null;
-      const alts = splitAlternatives(pattern).flatMap(expandGroups);
       const out2 = [];
-      for (const alt of alts) {
-        const pieces = literalRuns(alt).filter((p) => p.length >= 3);
-        if (!pieces.length) return null;
-        out2.push(pieces);
+      for (const f of files.filter((f2) => f2.endsWith(".json") && !f2.startsWith("_") && !f2.endsWith(".dictionaries.json"))) {
+        const db = f.slice(0, -5);
+        try {
+          const cat = loadDb(env, db);
+          if (cat?.db && Array.isArray(cat.tables)) out2.push(cat);
+        } catch (e) {
+          onError(db, e);
+        }
       }
       return out2;
     }
-    function splitAlternatives(p) {
-      const out2 = [];
-      let depth = 0, cls = false, cur = "";
-      for (let i = 0; i < p.length; i++) {
-        const c = p[i];
-        if (c === "\\") {
-          cur += c + (p[i + 1] || "");
-          i++;
-          continue;
-        }
-        if (cls) {
-          if (c === "]") cls = false;
-          cur += c;
-          continue;
-        }
-        if (c === "[") cls = true;
-        else if (c === "(") depth++;
-        else if (c === ")") depth--;
-        else if (c === "|" && depth === 0) {
-          out2.push(cur);
-          cur = "";
-          continue;
-        }
-        cur += c;
+    function functionCounts(cat) {
+      const counts = /* @__PURE__ */ new Map();
+      for (const f of cat.functions || []) {
+        const key = `${f.schema}\0${f.name}`;
+        counts.set(key, (counts.get(key) || 0) + 1);
       }
-      out2.push(cur);
-      return out2;
+      return counts;
     }
-    function expandGroups(p) {
-      const m = p.match(/\(((?:\?:)?)((?:[\w-]+\|)+[\w-]+)\)(?![?*{])/);
-      if (!m) return [p];
-      const out2 = m[2].split("|").map((a) => p.slice(0, m.index) + a + p.slice(m.index + m[0].length));
-      return out2.length > 16 ? [p] : out2.flatMap(expandGroups).slice(0, 16);
-    }
-    function literalRuns(p) {
-      const runs = [];
-      let cur = "";
-      const end = () => {
-        if (cur) runs.push(cur);
-        cur = "";
-      };
-      for (let i = 0; i < p.length; i++) {
-        const c = p[i];
-        const next = p[i + 1];
-        const optional = next === "*" || next === "?" || next === "{" && /^\{0/.test(p.slice(i + 1));
-        if (c === "\\") {
-          const e = p[i + 1];
-          i++;
-          if (/[wWdDsSbBnrtfvux0-9pPk]/.test(e)) {
-            end();
-            continue;
-          }
-          if (p[i + 1] === "*" || p[i + 1] === "?") {
-            end();
-            continue;
-          }
-          cur += e;
-          continue;
-        }
-        if (c === "[") {
-          end();
-          while (i < p.length && p[i] !== "]") {
-            if (p[i] === "\\") i++;
-            i++;
-          }
-          continue;
-        }
-        if (c === "(") {
-          end();
-          let d = 0;
-          for (; i < p.length; i++) {
-            if (p[i] === "\\") {
-              i++;
-              continue;
-            }
-            if (p[i] === "(") d++;
-            if (p[i] === ")" && --d === 0) break;
-          }
-          continue;
-        }
-        if (".^$|)".includes(c)) {
-          end();
-          continue;
-        }
-        if ("*+?".includes(c)) {
-          end();
-          continue;
-        }
-        if (c === "{") {
-          end();
-          while (i < p.length && p[i] !== "}") i++;
-          continue;
-        }
-        if (optional) {
-          end();
-          continue;
-        }
-        cur += c;
-      }
-      end();
-      return runs;
-    }
-    function candidates(idx, plan, ignoreCase = true) {
-      const all = idx.list;
-      if (!plan) return all.map((_, i) => i).filter((i) => !all[i].binary);
-      const t = idx.trigrams_();
-      const set = /* @__PURE__ */ new Set();
-      for (const pieces of plan) {
-        let cur = null;
-        for (const piece of pieces) {
-          const b = Buffer.from(piece, "utf8");
-          for (let i = 0; i + 2 < b.length; i++) {
-            if (ignoreCase && (b[i] > 127 || b[i + 1] > 127 || b[i + 2] > 127)) continue;
-            const ids = posting(t, lower(b[i]) << 16 | lower(b[i + 1]) << 8 | lower(b[i + 2]));
-            cur = cur ? intersect(cur, ids) : ids;
-            if (!cur.length) break;
-          }
-          if (cur && !cur.length) break;
-        }
-        if (cur === null) return all.map((_, i) => i).filter((i) => !all[i].binary);
-        for (const id of cur) set.add(id);
-      }
-      return [...set].sort((a, b) => a - b);
-    }
-    function intersect(a, b) {
-      const out2 = [];
-      let i = 0, j = 0;
-      while (i < a.length && j < b.length) {
-        if (a[i] === b[j]) {
-          out2.push(a[i]);
-          i++;
-          j++;
-        } else if (a[i] < b[j]) i++;
-        else j++;
-      }
-      return out2;
-    }
-    function globRe(glob) {
-      const patterns = String(glob).split(",").map((x) => x.trim()).filter(Boolean).map((pattern) => {
-        let out2 = "";
-        for (let i = 0; i < pattern.length; i++) {
-          const c = pattern[i];
-          if (c === "*" && pattern[i + 1] === "*") {
-            i++;
-            if (pattern[i + 1] === "/") {
-              out2 += "(?:.*/)?";
-              i++;
-            } else out2 += ".*";
-          } else if (c === "*") out2 += "[^/]*";
-          else if (c === "?") out2 += "[^/]";
-          else out2 += c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        }
-        return out2;
-      });
-      return new RegExp("(?:^|/)(?:" + (patterns.join("|") || "(?!)") + ")$");
-    }
-    function grep(keys, pattern, { regex = false, ignoreCase = true, glob, context: context2 = 0, limit = 200, perFile = 20, tests = true } = {}) {
-      if (!pattern) throw new Error("pattern is empty");
-      const flags = ignoreCase ? "i" : "";
-      const re2 = regex ? new RegExp(pattern, flags) : new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), flags);
-      const reFile = new RegExp(re2.source, flags + "m");
-      const plan = required(pattern, regex);
-      const pathRe = glob ? globRe(glob) : null;
-      const hits = [];
-      let scanned = 0, candidateCount = 0, filesWithHits = 0, truncated = false;
-      const started = Date.now();
-      outer:
-        for (const key of keys) {
-          const idx = load(key);
-          if (!idx) continue;
-          const ids = candidates(idx, plan, ignoreCase);
-          candidateCount += ids.length;
-          for (const id of ids) {
-            const f = idx.list[id];
-            if (f.binary || pathRe && !pathRe.test(f.path) || !tests && /(^|\/)src\/(test|it)\//.test(f.path)) continue;
-            let text;
-            try {
-              text = fs3.readFileSync(path3.join(idx.root, f.path), "utf8");
-            } catch {
-              continue;
-            }
-            scanned++;
-            if (!reFile.test(text)) continue;
-            const lines = text.split("\n");
-            let n = 0;
-            for (let i = 0; i < lines.length; i++) {
-              if (!re2.test(lines[i])) continue;
-              const h = { repo: key, path: f.path, line: i + 1, text: lines[i].trim().slice(0, 300) };
-              if (context2) h.context = lines.slice(Math.max(0, i - context2), i + context2 + 1).join("\n");
-              hits.push(h);
-              n++;
-              if (hits.length >= limit) {
-                truncated = true;
-                filesWithHits++;
-                break outer;
-              }
-              if (n >= perFile) {
-                truncated = true;
-                break;
-              }
-            }
-            if (n) filesWithHits++;
-            if (!n && regex && /\\n|\[\\s/.test(pattern)) {
-              hits.push({ repo: key, path: f.path, line: 0, text: "(match spans lines)" });
-              filesWithHits++;
-            }
-          }
-        }
-      return { hits, files: filesWithHits, candidates: candidateCount, scanned, truncated, ms: Date.now() - started, plan: plan ? plan.map((p) => p.join(" & ")).join(" | ") : "all files" };
-    }
-    function read(key, rel, { from = 1, to, expected_source_digest } = {}) {
-      const idx = load(key);
-      if (!idx) throw new Error(`no index ${key}`);
-      const changed = () => Object.assign(new Error("Indexed source changed since this evidence was retained; select the matching revision or rebuild the investigation."), { code: "DT_SOURCE_CHANGED", statusCode: 409 });
-      if (expected_source_digest && expected_source_digest !== idx.sourceDigest) throw changed();
-      const full = key.startsWith("work/") ? require_workspace().resolvePath(require_workspace().checkId(key.slice(5).split("@")[0]), rel).full : path3.resolve(idx.root, rel);
-      if (!full.startsWith(path3.resolve(idx.root) + path3.sep)) throw new Error("path outside the repo");
-      let current = idx.root;
-      for (const part of ["", ...path3.relative(idx.root, full).split(path3.sep)]) {
-        current = path3.join(current, part);
-        if (fs3.lstatSync(current).isSymbolicLink()) throw new Error("Code paths cannot contain symlinks");
-      }
-      if (expected_source_digest && !idx.immutable && !idx.revisionKey) {
-        const recorded = idx.list.find((f) => f.path === rel);
-        if (!recorded || recorded.stamp !== fileStamp(full)) throw changed();
-      }
-      const lines = fs3.readFileSync(full, "utf8").split("\n");
-      const end = Math.min(lines.length, to || from + 299);
-      return { repo: key, path: rel, from, to: end, lines: lines.length, text: lines.slice(from - 1, end).map((l, i) => `${String(from + i).padStart(5)}  ${l}`).join("\n") };
-    }
-    module2.exports = { build, sourceDigest, load, list, select, revisions, withLibraries, metadata, inventory, selectMetadata, withLibrariesMetadata, release, remove, grep, read, walk, required, keyDir, DIR, SKIP_DIRS, TEXT, MAX_FILE, globRe };
-  }
-});
-
-// lib/passport/index.js
-var require_passport = __commonJS({
-  "lib/passport/index.js"(exports2, module2) {
-    var fs3 = require("fs");
-    var path3 = require("path");
-    var { ROOT, getPersonal } = require_config();
-    var { readJson, writeJson } = require_util2();
-    var limit = require_limit();
-    var { extract } = require_extract();
-    var DIR = require_config().PATHS.passports;
-    var MAX_LIBS = 25;
-    var safe = (s) => String(s).replace(/[^\w.@-]/g, "_");
-    var file = (service) => path3.join(DIR, safe(service), "passport.json");
-    function sourceOnly(passport) {
-      if (!passport || !Object.hasOwn(passport, "deployed")) return passport;
-      const { deployed, ...source } = passport;
-      return source;
-    }
-    function loadDetected(service) {
-      return sourceOnly(readJson(file(service)));
-    }
-    function load(service, selectors) {
-      return require_overrides().apply(loadDetected(service), selectors);
-    }
-    function repoMap() {
-      return readJson(path3.join(DIR, "_repos.json"), {});
-    }
-    function rememberRepo(service, project, repo) {
-      const m = repoMap();
-      m[service] = { project, repo };
-      writeJson(path3.join(DIR, "_repos.json"), m);
-    }
-    async function bb(fn) {
-      await limit.take("bitbucket");
-      return fn();
-    }
-    async function resolveRepo(service, explicit) {
-      if (explicit) {
-        const [project, repo] = explicit.split("/");
-        if (!project || !repo) throw new Error(`repo must be PROJECT/slug, got "${explicit}"`);
-        return { project: project.toUpperCase(), repo };
-      }
-      const known = repoMap()[service];
-      if (known) return known;
-      const atl = require_atlassian();
-      const base = service.replace(/-(service|svc|app)$/, "");
-      const found = await bb(() => atl.repos(base));
-      const norm = (s) => s.toLowerCase().replace(/[-_]/g, "");
-      const exact = found.filter((r) => r.repo === service);
-      const close = found.filter((r) => [service, base, `${base}-service`].map(norm).includes(norm(r.repo)));
-      const pick = exact.length === 1 ? exact[0] : close.length === 1 ? close[0] : found.length === 1 ? found[0] : null;
-      if (!pick) {
-        const list2 = found.slice(0, 15).map((r) => `${r.project}/${r.repo}`);
-        throw new Error(found.length ? `Several repos match "${service}": ${list2.join(", ")}. Call again with repo="PROJECT/slug".` : `No Bitbucket repo matches "${service}". Pass repo="PROJECT/slug".`);
-      }
-      return { project: pick.project, repo: pick.repo };
-    }
-    async function deployedSha(env, service) {
-      await limit.take(`consul:${env}`);
-      const info = await require_consul().service(env, service);
-      if (!info.instances) throw new Error(`Consul: "${service}" not found in ${env}${info.matches?.length ? ` (did you mean ${info.matches.slice(0, 5).join(", ")}?)` : ""}`);
-      for (const i of info.instances) {
-        if (!i.version) continue;
-        let sha = null;
-        try {
-          const j = JSON.parse(i.version);
-          const flat = JSON.stringify(j);
-          sha = (flat.match(/"(?:git\.commit\.id(?:\.full)?|commit(?:Id|Hash|_id)?|sha|revision|gitCommit|id)"\s*:\s*"([0-9a-f]{7,40})"/i) || [])[1];
-        } catch {
-        }
-        sha = sha || (i.version.match(/\b[0-9a-f]{40}\b/) || i.version.match(/\b[0-9a-f]{7,12}\b/) || [])[0];
-        if (sha) return { sha, instance: `${i.address}:${i.port}`, version: i.version.slice(0, 300) };
-      }
-      throw new Error(`No git sha in /version of ${service} in ${env}`);
-    }
-    var keyOf = {
-      endpoints: (e) => `${e.method} ${e.path}`,
-      consumes: (c) => c.topic,
-      produces: (c) => c.topic,
-      tables: (t) => `${t.table} (${t.access})`,
-      calls: (f) => `${f.client} ${f.method} ${f.path}`,
-      dependencies: (d) => `${d.groupId}:${d.artifactId}@${d.version || "?"}`
-    };
-    function sets(p) {
-      const e = p.effective;
-      return {
-        endpoints: new Set(e.endpoints.map(keyOf.endpoints)),
-        consumes: new Set(e.consumes.map(keyOf.consumes)),
-        produces: new Set(e.produces.map(keyOf.produces)),
-        tables: new Set(e.tables.map(keyOf.tables)),
-        calls: new Set(e.calls.map(keyOf.calls)),
-        dependencies: new Set([...p.dependencies.internal, ...p.dependencies.external].map(keyOf.dependencies))
-      };
-    }
-    function diff(prev, next) {
-      if (!prev) return null;
-      const a = sets(prev), b = sets(next), out2 = { fromSha: prev.repo?.sha, toSha: next.repo?.sha };
-      let any = false;
-      for (const k of Object.keys(b)) {
-        const added = [...b[k]].filter((x) => !a[k].has(x)), removed = [...a[k]].filter((x) => !b[k].has(x));
-        if (added.length || removed.length) {
-          out2[k] = { added, removed };
-          any = true;
-        }
-      }
-      out2.none = !any;
-      return out2;
-    }
-    var uniqBy = (arr, f) => {
-      const s = /* @__PURE__ */ new Set();
-      return arr.filter((x) => {
-        const k = f(x);
-        if (s.has(k)) return false;
-        s.add(k);
-        return true;
-      });
-    };
-    var SUFFIXES = /-(spring-boot-starter|boot-starter|starter|autoconfigure|auto-configure|core|api|client|common|commons|lib|library|module|parent|bom)$/;
-    function libraryRepoNames(dep) {
-      const a = dep.artifactId;
-      const names = [a];
-      const parts = a.split("-");
-      for (let n = parts.length - 1; n >= 1; n--) {
-        const x = parts.slice(0, n).join("-");
-        if (x.length >= 3) names.push(x);
-      }
-      let stripped = a;
-      while (SUFFIXES.test(stripped)) {
-        stripped = stripped.replace(SUFFIXES, "");
-        names.push(stripped);
-      }
-      const g = String(dep.groupId || "").split(".");
-      if (g.length >= 3) names.push(g.slice(-1)[0], g.slice(-2).join("-"));
-      return [...new Set(names.filter((x) => x && x.length >= 3))];
-    }
-    function mappedRepo(dep) {
-      const map = getPersonal().libraryRepos || {};
-      const glob = (g) => new RegExp(`^${String(g).split("*").map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
-      for (const [pat, repo] of Object.entries(map)) {
-        const hit = pat.includes(":") ? glob(pat).test(`${dep.groupId}:${dep.artifactId}`) : glob(pat).test(dep.artifactId);
-        if (hit) {
-          const [project, slug, ...mod] = String(repo).split("/");
-          if (project && slug) return { project: project.toUpperCase(), repo: slug, module: mod.join("/") || null, via: `passports.libraryRepos "${pat}"` };
-        }
-      }
-      return null;
-    }
-    async function findLibraryRepo(dep, searches) {
-      const mapped = mappedRepo(dep);
-      if (mapped) return mapped;
-      const hits = require_bbindex().lookup(dep);
-      const pick = (hits2) => {
-        const h = hits2[0];
-        const close = hits2.slice(1).filter((x) => x.score === h.score);
-        const alternatives = close.slice(0, 3).map((x) => [x.project, x.repo, x.module].filter(Boolean).join("/"));
-        const ambiguity = alternatives.length ? " (also " + alternatives.join(", ") + "; map one in passports.libraryRepos)" : "";
-        return { project: h.project, repo: h.repo, module: h.module, via: "bitbucket index: " + h.why + ambiguity };
-      };
-      if (hits[0]?.score >= 80) return pick(hits);
-      const atl = require_atlassian();
-      const norm = (x) => x.toLowerCase().replace(/[-_.]/g, "");
-      const tried = [];
-      const seen = /* @__PURE__ */ new Map();
-      for (const name of libraryRepoNames(dep)) {
-        const searchKey = "name:" + name;
-        if (!searches.has(searchKey)) searches.set(searchKey, bb(() => atl.repos(name)));
-        tried.push(name);
-        const found = await searches.get(searchKey);
-        for (const r of [...found.filter((x) => x.repo === name || norm(x.repo) === norm(name)), ...found]) if (!seen.has(`${r.project}/${r.repo}`)) seen.set(`${r.project}/${r.repo}`, r);
-      }
-      const cand = [...seen.values()].slice(0, 10);
-      if (cand.length) {
-        const B2 = require_bbindex();
-        const entries = await require_trace4().step("verify library repos", () => B2.indexSome(cand, { shared: searches }), `${dep.artifactId}: ${cand.map((c) => `${c.project}/${c.repo}`).join(", ")}`);
-        const ok = B2.lookup(dep, { repos: entries }).filter((h) => h.score >= 80);
-        if (ok.length) return pick(ok);
-        const failed = entries.filter((e) => e.error);
-        if (failed.length === entries.length) {
-          const err2 = new Error(`no verified Bitbucket repo for ${dep.artifactId}: the candidates (${cand.map((c) => `${c.project}/${c.repo}`).join(", ")}) could not be looked at (${failed[0].error.slice(0, 160)}). Map it in config.json: passports.libraryRepos { "${dep.artifactId}": "PROJECT/repo[/module]" }`);
-          err2.candidates = cand.map((c) => `${c.project}/${c.repo}`);
-          throw err2;
-        }
-      }
-      const B = require_bbindex();
-      if (!B.load().builtAt) {
-        const key = "index:aggregators";
-        if (!searches.has(key)) searches.set(key, bb(async () => {
-          const repos = await atl.repos("");
-          return B.indexSome(repos.filter((r) => /(starter|common|shared|models?|platform|libraries|libs|contracts)/i.test(r.repo)).slice(0, 8), { shared: searches });
-        }));
-        const extra = await searches.get(key);
-        const ok = B.lookup(dep, { repos: extra }).filter((h) => h.score >= 80);
-        if (ok.length) return pick(ok);
-        for (const r of extra) seen.set(r.project + "/" + r.repo, r);
-      }
-      const candidates = [...seen.keys()].slice(0, 8);
-      const indexed = B.load().builtAt;
-      const detail = seen.size ? "; looked inside " + candidates.join(", ") : "";
-      const err = new Error(`no Bitbucket repo declares ${dep.artifactId} (searched ${tried.join(", ")}${detail}${indexed ? ", catalog " + indexed.slice(0, 10) : ""}). Use library_search with artifact and optional repo, or ask for PROJECT/repo and module path for passports.libraryRepos.`);
-      err.candidates = candidates;
-      throw err;
-    }
-    function findModule(root, artifactId, repoName) {
-      const short = repoName && artifactId.startsWith(`${repoName}-`) ? artifactId.slice(repoName.length + 1) : null;
-      const hits = [];
-      const visit = (dir, depth) => {
-        let ents;
-        try {
-          ents = fs3.readdirSync(dir, { withFileTypes: true });
-        } catch {
-          return;
-        }
-        const names = new Set(ents.map((e) => e.name));
-        const rel = path3.relative(root, dir).split(path3.sep).join("/");
-        if (names.has("pom.xml")) {
-          const self2 = require_extract().parsePom(fs3.readFileSync(path3.join(dir, "pom.xml"), "utf8")).self;
-          if (self2.artifactId === artifactId) hits.push({ dir: rel, score: 3 });
-        }
-        const gradle = ["build.gradle", "build.gradle.kts"].find((n) => names.has(n));
-        if (gradle) {
-          const text = fs3.readFileSync(path3.join(dir, gradle), "utf8");
-          if (require_bbindex().gradleIdentity(text).artifactId === artifactId) hits.push({ dir: rel, score: 3 });
-          else if (rel && path3.basename(dir) === artifactId) hits.push({ dir: rel, score: 2 });
-          else if (rel && short && path3.basename(dir) === short) hits.push({ dir: rel, score: 1 });
-        }
-        if (depth < 4) {
-          for (const e of ents) if (e.isDirectory() && !e.name.startsWith(".") && !["src", "target", "build", "node_modules", "gradle", "out"].includes(e.name)) visit(path3.join(dir, e.name), depth + 1);
-        }
-      };
-      visit(root, 0);
-      hits.sort((a, b) => b.score - a.score || a.dir.length - b.dir.length);
-      return hits.length ? hits[0].dir : null;
-    }
-    function underModule(x, mod) {
-      if (!mod) return x;
-      if (Array.isArray(x)) return x.map((v) => underModule(v, mod));
-      if (x && typeof x === "object") return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, k === "file" && typeof v === "string" && v !== "config" ? `${mod}/${v}` : underModule(v, mod)]));
-      return x;
-    }
-    async function branchDeclaring(repo, version, heads, { cache = /* @__PURE__ */ new Map(), stats = {} } = {}) {
-      const atl = require_atlassian(), E = require_execution(), cfg = getPersonal();
-      const rank = (b) => /^(main|master)$/.test(b) ? 0 : /^(develop|dev|development)$/.test(b) ? 1 : /^release[/-]/.test(b) ? 2 : 3;
-      const branches = [...heads].sort((a, b) => rank(a) - rank(b) || b.localeCompare(a)).slice(0, cfg.libraryVersionMaxBranches);
-      const dirs = [...new Set([repo.module, ""].filter((v2) => v2 !== null && v2 !== void 0))];
-      const files = dirs.flatMap((d) => ["build.gradle", "build.gradle.kts", "gradle.properties", "pom.xml"].map((f) => d ? `${d}/${f}` : f));
-      const budget = AbortSignal.timeout(cfg.libraryVersionTimeoutMs), signal = AbortSignal.any([budget, E.signal()].filter(Boolean));
-      const v = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), deadline = Date.now() + cfg.libraryVersionTimeoutMs;
-      const declares = (text, file2) => {
-        if (/pom\.xml$/.test(file2)) return new RegExp(`<version>\\s*${v}\\s*</version>`).test(String(text).replace(/<(parent|dependencies|dependencyManagement|build|plugins)>[\s\S]*?<\/\1>/g, ""));
-        const source = String(text).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
-        return new RegExp(`(?:^|[;{}\\n])\\s*(?:(?:project|rootProject)\\.)?version\\s*[=:]?\\s*\\(?\\s*["']?${v}["']?\\s*\\)?\\s*(?=$|[;{}\\r\\n])`, "m").test(source);
-      };
-      const awaitRead = (promise) => new Promise((resolve2, reject) => {
-        const abort = () => reject(E.abortError(signal.reason));
-        if (signal.aborted) return abort();
-        signal.addEventListener("abort", abort, { once: true });
-        Promise.resolve(promise).then(resolve2, reject).finally(() => signal.removeEventListener("abort", abort));
-      });
-      stats.requests = 0;
-      stats.branches = 0;
-      let next = Date.now();
-      for (const branch of branches) {
-        stats.branches++;
-        for (const file2 of files) {
-          E.check();
-          if (signal.aborted) {
-            stats.stopped = "time budget";
-            return null;
-          }
-          const key = `file:${repo.project}/${repo.repo}@${branch}:${file2}`;
-          if (!cache.has(key)) {
-            if (stats.requests >= cfg.libraryVersionMaxRequests) {
-              stats.stopped = "request budget";
-              return null;
-            }
-            stats.requests++;
-            const wait = Math.max(0, next - Date.now());
-            next = Math.max(next, Date.now()) + 1e3 / cfg.indexRatePerSec;
-            try {
-              if (wait) await require_limit().sleep(wait, signal);
-            } catch (e) {
-              E.check();
-              stats.stopped = "time budget";
-              return null;
-            }
-            cache.set(key, Promise.resolve().then(() => atl.file(repo.project, repo.repo, file2, { at: `refs/heads/${branch}`, signal, timeout: Math.max(1, deadline - Date.now()) })).catch(() => null));
-          }
-          let text;
-          try {
-            text = await awaitRead(cache.get(key));
-          } catch (e) {
-            E.check();
-            if (signal.aborted) {
-              stats.stopped = "time budget";
-              return null;
-            }
-            continue;
-          }
-          if (text !== null && declares(text, file2)) return { branch, file: file2 };
-        }
-      }
-      if (heads.size > branches.length) stats.stopped = "branch budget";
-      return null;
-    }
-    var cpu = (fn, args) => require_isolate().exec("passport", fn, args);
-    function extractSource(root) {
-      return extract(root, { internalGroups: getPersonal().internalGroups });
-    }
-    function analyzeLibrary(root, key, meta, mod) {
-      const raw = extractSource(root), notes = [];
-      let index = key;
-      try {
-        const built = require_codeindex().build(root, key, meta, { extracted: raw });
-        index = built.revisionKey || key;
-      } catch (e) {
-        notes.push(`code index: ${e.message}`);
-      }
-      return { ex: underModule(raw, mod), index, notes };
-    }
-    function analyzeService(info, ex, libs) {
-      const key = `${info.project}/${info.repo}`, out2 = {};
-      try {
-        const built = require_codeindex().build(info.path, key, { project: info.project, repo: info.repo, ref: info.ref, sha: info.sha, service: info.service, libs: libs.filter((l) => l.index).map((l) => ({ index: l.index, artifactId: l.artifactId, version: l.version })) }, { extracted: ex });
-        out2.codeIndex = built.revisionKey || key;
-      } catch (e) {
-        out2.codeIndex = { error: e.message };
-      }
-      try {
-        const F = require_flows();
-        out2.flows = F.flows([typeof out2.codeIndex === "string" ? out2.codeIndex : key, ...libs.filter((l) => l.index).map((l) => l.index)], { config: F.serviceConfig(info.path) }).map(flowSummary);
-      } catch (e) {
-        out2.flows = { error: e.message };
-      }
-      return out2;
-    }
-    function refreshCatalogs() {
-      for (const env of require_config().envNames()) require_catalog().build(env);
-      return true;
-    }
-    async function fetchLibrary(dep, git, searches, log, hint) {
-      let repo;
-      try {
-        repo = hint || await findLibraryRepo(dep, searches);
-      } catch (e) {
-        return { ...dep, error: e.message, candidates: e.candidates || [] };
-      }
-      const key = "checkout:" + repo.project + "/" + repo.repo;
-      log("repository " + repo.project + "/" + repo.repo + (repo.module ? "/" + repo.module : ""));
-      const previous = searches.get(key) || Promise.resolve();
-      const next = previous.then(() => readLibrary(dep, repo, git, searches, log));
-      searches.set(key, next.catch(() => {
-      }));
-      return next;
-    }
-    function verifyModule(dir, dep, automatic = false) {
-      for (const name of ["pom.xml", "build.gradle", "build.gradle.kts"]) {
-        const file2 = path3.join(dir, name);
-        if (!fs3.existsSync(file2) || !fs3.lstatSync(file2).isFile()) continue;
-        const text = fs3.readFileSync(file2, "utf8");
-        const id = name === "pom.xml" ? require_extract().parsePom(text).self : require_bbindex().gradleIdentity(text);
-        if (automatic && name !== "pom.xml" && !id.artifactId) return;
-        const artifact = id.artifactId || (name !== "pom.xml" ? path3.basename(dir) : null);
-        if (artifact !== dep.artifactId) continue;
-        if (id.groupId && dep.groupId && id.groupId !== dep.groupId) throw Error("Module declares a different group: " + id.groupId);
-        return;
-      }
-      throw Error("Selected module does not declare " + dep.artifactId + " at this revision");
-    }
-    async function readLibrary(dep, repo, git, searches, log) {
-      require_execution().check();
-      const v = dep.version && !/\$/.test(dep.version) ? dep.version : null;
-      const names = v ? [`v${v}`, v, `${dep.artifactId}-${v}`, `${repo.repo}-${v}`, `release/${v}`, `release-${v}`] : [];
-      await limit.take("bitbucket");
-      const T = require_trace4();
-      const notes = [], resolution = { requestedVersion: v, kind: "default", exact: false };
-      let info, ref;
-      const cached = (key2, fn) => {
-        if (!searches.has(key2)) searches.set(key2, Promise.resolve().then(fn));
-        return searches.get(key2);
-      };
-      if (git.remoteRefs && names.length) {
-        try {
-          log("checking tags and branches");
-          const have = await cached(`refs:${repo.project}/${repo.repo}`, () => T.step("git ls-remote", () => git.remoteRefs(repo.project, repo.repo, { timeoutMs: Math.min(15e3, getPersonal().libraryFetchTimeoutMs) }), `${repo.project}/${repo.repo}`));
-          ref = names.find((n) => have.tags.has(n) || have.heads.has(n));
-          if (ref) resolution.kind = have.tags.has(ref) ? "tag" : "branch";
-          else {
-            log("checking build files for " + v);
-            const probe = await cached(`version:${repo.project}/${repo.repo}/${repo.module || ""}@${v}`, async () => {
-              const stats2 = {};
-              const hit2 = await T.step("find the version's branch", () => branchDeclaring(repo, v, have.heads, { cache: searches, stats: stats2 }), `${dep.artifactId} ${v}`);
-              return { hit: hit2, stats: stats2 };
-            });
-            const { hit, stats } = probe;
-            if (hit) {
-              ref = hit.branch;
-              resolution.kind = "branch";
-              resolution.file = hit.file;
-              T.note(`${dep.artifactId} ${v}: no tag; branch ${hit.branch} declares it (${hit.file})`);
-            } else notes.push(`Version ${v} not found${stats.stopped ? ` (${stats.stopped})` : ""}; used the latest default branch`);
-            resolution.probe = stats;
-          }
-        } catch (e) {
-          require_execution().check();
-          notes.push(`Version lookup failed: ${e.message}; used the latest default branch`);
-        }
-      }
-      log("fetching " + (ref || (!git.remoteRefs && names.length ? "version candidates" : "default branch")));
-      const current = "current:" + repo.project + "/" + repo.repo;
-      const fetch2 = async (chosen) => {
-        const prior = searches.get(current);
-        if (prior && prior.chosen === chosen) return prior.info;
-        searches.delete(current);
-        const info2 = await git.fetchRef(repo.project, repo.repo, chosen, { timeoutMs: getPersonal().libraryFetchTimeoutMs });
-        require_execution().check();
-        searches.set(current, { chosen, info: info2 });
-        return info2;
-      };
-      if (!git.remoteRefs && names.length) {
-        searches.delete(current);
-        try {
-          info = await git.fetchFirst(repo.project, repo.repo, [...new Set(names), void 0], { timeoutMs: getPersonal().libraryFetchTimeoutMs });
-          ref = names.includes(info.ref) ? info.ref : void 0;
-          resolution.kind = ref ? "tag" : "default";
-        } catch (e) {
-          require_execution().check();
-          notes.push(`Version fetch failed: ${e.message}; used the latest default branch`);
-          info = await fetch2();
-        }
-      } else {
-        try {
-          info = await fetch2(ref);
-        } catch (e) {
-          require_execution().check();
-          if (!ref) throw e;
-          notes.push(`Cannot fetch ${ref}: ${e.message}; used the latest default branch`);
-          ref = void 0;
-          resolution.kind = "default";
-          info = await fetch2();
-        }
-      }
-      require_execution().check();
-      resolution.exact = !!v && !!ref && !info.fallback;
-      resolution.resolvedRef = info.ref;
-      if (!resolution.exact) resolution.kind = "default";
-      if (v && !resolution.exact && !notes.length) notes.push(`Version ${v} unavailable; used the latest default branch`);
-      for (const note of notes) T.note(`${dep.artifactId}: ${note}`);
-      if (repo.module && !require_bbindex().safeDir(repo.module)) throw Error("Invalid library module path");
-      const hinted = repo.module && fs3.existsSync(path3.join(info.path, repo.module)) ? repo.module : null;
-      if (repo.module && !hinted) throw Error("Module " + repo.module + " missing at " + info.ref);
-      const mod = hinted || findModule(info.path, dep.artifactId, repo.repo);
-      if (mod === null && repo.repo !== dep.artifactId) notes.push(`no module declaring ${dep.artifactId} found in ${repo.repo}: read the whole repo`);
-      if (dep.version && /\$/.test(dep.version)) notes.push(`version ${dep.version} could not be resolved: used the default branch`);
-      const dir = mod ? path3.join(info.path, mod) : info.path;
-      const root = fs3.realpathSync(info.path);
-      if (mod && !fs3.realpathSync(dir).startsWith(root + path3.sep)) throw Error("Library module is outside the checkout");
-      if (repo.explicit) verifyModule(dir, dep);
-      else if (repo.via?.startsWith("bitbucket index:")) verifyModule(dir, dep, true);
-      const key = `${repo.project}/${repo.repo}${mod ? `/${mod}` : ""}`;
-      log("indexing " + key + " @ " + info.sha.slice(0, 10));
-      const analyzed = await cpu("analyzeLibrary", [dir, key, { project: repo.project, repo: repo.repo, module: mod || null, ref: info.ref, sha: info.sha, library: dep.artifactId, version: dep.version || null }, mod]);
-      const ex = analyzed.ex, indexKey = analyzed.index;
-      notes.push(...analyzed.notes);
-      return {
-        ...dep,
-        repo: `${repo.project}/${repo.repo}`,
-        ...mod ? { module: mod } : {},
-        found: repo.via,
-        ref: info.ref,
-        sha: info.sha,
-        index: indexKey,
-        exactVersion: resolution.exact,
-        resolution,
-        path: path3.relative(ROOT, mod ? path3.join(info.path, mod) : info.path),
-        ...notes.length ? { note: notes.join("; ") } : {},
-        endpoints: ex.endpoints,
-        feign: ex.feign,
-        consumes: ex.kafka.consumes,
-        produces: ex.kafka.produces,
-        tables: ex.db.tables,
-        dbCalls: ex.db.calls || [],
-        internal: ex.dependencies.internal
-      };
-    }
-    async function fetchLibraries(internal, git = require_git(), { log = () => {
-    }, resolved = [], hints = /* @__PURE__ */ new Map(), deadline = Date.now() + getPersonal().libraryGraphTimeoutMs } = {}) {
-      const coordinate = (d) => [d.groupId, d.artifactId, d.version].join(":");
-      const verified = new Map(resolved.map((l) => [coordinate(l), l]));
-      const libs = [];
-      const queue = [...internal];
-      const seen = /* @__PURE__ */ new Set();
-      const searches = /* @__PURE__ */ new Map();
-      const E = require_execution(), T = require_trace4();
-      const resolve2 = async (d) => {
-        E.check();
-        if (verified.has(coordinate(d))) return verified.get(coordinate(d));
-        const title = "Library " + d.artifactId + "@" + (d.version || "?");
-        let stage = "resolving repository";
-        const progress = (message) => {
-          E.check();
-          stage = message;
-          log(title + ": " + message);
-        };
-        progress(stage);
-        const ms = Math.min(deadline - Date.now(), getPersonal().libraryResolutionTimeoutMs);
-        try {
-          return await require_library_budget().bounded(title, ms, () => T.step(
-            "library " + d.artifactId,
-            () => fetchLibrary(d, git, searches, progress, hints.get(coordinate(d))),
-            d.version || ""
-          ));
-        } catch (e) {
-          E.check();
-          return { ...d, error: e.message, stage };
-        }
-      };
-      while (queue.length && libs.length < MAX_LIBS) {
-        const batch = [];
-        while (queue.length && batch.length < 4 && libs.length + batch.length < MAX_LIBS) {
-          const d = queue.shift(), key = coordinate(d);
-          if (seen.has(key)) continue;
-          seen.add(key);
-          batch.push(d);
-        }
-        const settled = await Promise.all(batch.map(async (d) => {
-          const lib = await resolve2(d);
-          log(`Library ${lib.artifactId}: ${lib.error || (lib.exactVersion ? "resolved " + lib.ref : "latest default branch; requested version not verified")}`);
-          return lib;
-        }));
-        for (const lib of settled) {
-          E.check();
-          libs.push(lib);
-          for (const sub of lib.internal || []) queue.push({ ...sub, via: lib.artifactId });
-        }
-      }
-      return libs;
-    }
-    async function build(service, { repo, ref, env, libraries = true, graph = false, gitImpl, rebuildCatalog = true, log = () => {
-    } } = {}) {
-      const lifecycle = require_state_machine2().create(require_lifecycles().passport);
-      try {
-        const git = gitImpl || require_git();
-        const T = require_trace4();
-        const started = Date.now();
-        const { bounded } = require_library_budget(), { sourceTimeoutMs } = getPersonal();
-        log("Resolving source repository for " + service);
-        const target = await bounded(
-          "Resolve repository " + service,
-          sourceTimeoutMs,
-          () => T.step("resolve repo", () => resolveRepo(service, repo), service)
-        );
-        if (!ref && env) {
-          log("Resolving deployed commit for " + service);
-          ref = (await bounded(
-            "Resolve deployed commit " + service,
-            sourceTimeoutMs,
-            () => T.step("resolve source commit from deployment", () => deployedSha(env, service), env)
-          )).sha;
-        }
-        lifecycle.to("fetching");
-        const title = "Fetch " + target.project + "/" + target.repo + "@" + (ref || "default branch");
-        log(title + " (waiting for Bitbucket)");
-        const info = await bounded(title, sourceTimeoutMs, async () => {
-          await limit.take("bitbucket");
-          require_execution().check();
-          log("Fetching " + target.project + "/" + target.repo + "@" + (ref || "default branch"));
-          return git.fetchRef(target.project, target.repo, ref);
-        });
-        lifecycle.to("extracting");
-        log("Extracting service source");
-        rememberRepo(service, target.project, target.repo);
-        const ex = await T.step("extract", async () => cpu("extractSource", [info.path]), `${target.project}/${target.repo}`);
-        lifecycle.to("libraries");
-        const libs = libraries ? await T.step("libraries", () => fetchLibraries(ex.dependencies.internal, git, { log }), ex.dependencies.internal.map((d) => d.artifactId).join(", ") || "none") : [];
-        for (const l of libs) if (l.error) T.note(`library ${l.artifactId}: ${String(l.error).slice(0, 200)}`);
-        const from = (lib) => (x) => ({ ...x, source: lib.artifactId });
-        const effective = {
-          endpoints: [...ex.endpoints, ...libs.flatMap((l) => (l.endpoints || []).map(from(l)))],
-          consumes: [...ex.kafka.consumes, ...libs.flatMap((l) => (l.consumes || []).map(from(l)))],
-          produces: [...ex.kafka.produces, ...libs.flatMap((l) => (l.produces || []).map(from(l)))],
-          tables: [...ex.db.tables, ...libs.flatMap((l) => (l.tables || []).map(from(l)))].filter((t) => t.table),
-          calls: [...ex.feign, ...libs.flatMap((l) => (l.feign || []).map(from(l)))],
-          // SQL function/procedure call candidates; the Postgres index keeps the ones that exist
-          dbCalls: [...ex.db.calls || [], ...libs.flatMap((l) => (l.dbCalls || []).map(from(l)))]
-        };
-        const tablesByName = {};
-        for (const t of effective.tables) (tablesByName[t.table] ??= /* @__PURE__ */ new Set()).add(t.access);
-        const passport = {
-          service,
-          env: env || null,
-          builtAt: (/* @__PURE__ */ new Date()).toISOString(),
-          repo: { project: info.project, repo: info.repo, ref: info.ref, sha: info.sha, commitDate: info.commitDate, fallback: info.fallback, path: path3.relative(ROOT, info.path) },
-          ...ex,
-          libraries: libs.map(({ endpoints, feign, consumes, produces, tables, dbCalls, internal, ...l }) => ({
-            ...l,
-            internal,
-            provides: { endpoints: endpoints?.length || 0, consumes: consumes?.length || 0, produces: produces?.length || 0, tables: tables?.length || 0, calls: feign?.length || 0 }
-          })),
-          effective,
-          summary: {
-            endpoints: uniqBy(effective.endpoints, keyOf.endpoints).length,
-            consumes: [...new Set(effective.consumes.map((c) => c.topic))],
-            produces: [...new Set(effective.produces.map((c) => c.topic))],
-            tables: Object.fromEntries(Object.entries(tablesByName).map(([k, v]) => [k, [...v].sort()])),
-            calls: [.../* @__PURE__ */ new Set([...effective.calls.map((c) => c.client), ...ex.http.map((h) => h.target).filter(Boolean)])],
-            datasources: ex.db.datasources.map((d) => d.db).filter(Boolean),
-            libraries: libs.map((l) => `${l.artifactId}@${l.version || "?"}${l.error ? " (not fetched)" : l.exactVersion === false ? " (default branch)" : ""}`),
-            unresolved: ex.config.unresolved.length
-          }
-        };
-        lifecycle.to("analyzing");
-        log("Building code index and flows");
-        Object.assign(passport, await T.step("code index and flows", () => cpu("analyzeService", [{ ...info, service }, ex, libs])));
-        lifecycle.to("publishing");
-        const prev = loadDetected(service);
-        passport.changes = diff(prev, passport);
-        if (prev) writeJson(path3.join(DIR, safe(service), "history", `${prev.builtAt.replace(/[:.]/g, "-")}.json`), prev);
-        passport.stats.totalMs = Date.now() - started;
-        writeJson(file(service), passport);
-        try {
-          require_route_index().save(passport, file(service));
-        } catch (e) {
-          log(`API endpoint projection: ${e.message}`);
-        }
-        fs3.writeFileSync(path3.join(DIR, safe(service), "passport.md"), markdown(passport));
-        if (graph) passport.graph = await graphBuild(info.path).catch((e) => ({ error: e.message }));
-        if (rebuildCatalog) try {
-          await cpu("refreshCatalogs", []);
-        } catch {
-        }
-        const result = require_overrides().apply(passport);
-        lifecycle.to("ready");
-        return result;
-      } catch (error) {
-        if (!lifecycle.terminal) lifecycle.to("failed");
-        throw error;
-      }
-    }
-    function flowSummary(f) {
-      return {
-        entry: f.entry,
-        kind: f.kind,
-        handler: f.method,
-        ...f.topic ? { topic: f.topic } : {},
-        via: [...new Set(f.chain.map((c) => `${c.method.split("#")[0].split(".").pop()}${c.repo ? ` (${c.repo})` : ""}`))],
-        out: Object.fromEntries(Object.entries(f.out).filter(([, v]) => v.length)),
-        beans: f.beans.map((b) => b.name),
-        mocks: f.mocks.map((m) => `${m.type} ${m.name}: ${m.why}`),
-        properties: f.properties.filter((p) => p.value === null && !p.hasDefault).map((p) => p.key)
-      };
-    }
-    async function graphBuild(repoPath) {
-      const url = getPersonal().graphUrl;
-      if (!url) return { skipped: "GRAPH_URL not set" };
-      const G = require_git(), CI = require_codeindex();
-      const rel = path3.relative(G.REPOS, repoPath).split(path3.sep).join("/");
-      if (rel.startsWith("../") || path3.isAbsolute(rel) || rel.split("/").length !== 2) throw new Error("Graph builds require a fetched PROJECT/repo");
-      const [project, repo] = rel.split("/"), sha = await G.git(["rev-parse", "HEAD"], repoPath);
-      const indexed = CI.build(repoPath, rel, { project, repo, sha, ref: sha });
-      if (!indexed.revisionKey) throw new Error("Graph builds require a full commit SHA");
-      const index = CI.load(indexed.revisionKey), graphDir = path3.join(index.root, ".code-review-graph");
-      const marker = path3.join(graphDir, "dt-build.json");
-      const repo_root = "/code/" + path3.relative(CI.DIR, index.root).split(path3.sep).join("/");
-      const previous = readJson(marker);
-      if (previous?.url === url && fs3.existsSync(path3.join(graphDir, "graph.db"))) return { repo_root, revisionKey: indexed.revisionKey, sha, reused: true, result: previous.result };
-      fs3.mkdirSync(graphDir, { recursive: true });
-      const { http: http2 } = require_util2();
-      const res = await http2(`${url}/build_or_update_graph_tool`, { method: "POST", body: { repo_root, full_rebuild: true, postprocess: "minimal" }, timeout: 6e5 });
-      if (res?.status === "ok") writeJson(marker, { url, result: res });
-      return { repo_root, revisionKey: indexed.revisionKey, sha, reused: false, result: typeof res === "string" ? res.slice(0, 500) : res };
-    }
-    function markdown(p) {
-      const L = [];
-      const row = (cells) => `| ${cells.map((c) => String(c ?? "").replace(/\|/g, "\\|").replace(/\n/g, " ")).join(" | ")} |`;
-      const table2 = (head, rows) => rows.length ? [row(head), `|${head.map(() => " --- ").join("|")}|`, ...rows.map(row)].join("\n") : "_none_";
-      const loc = (x) => (x.file === "config" ? `config ${x.key || ""}` : `${x.file}:${x.line}`) + (x.source ? ` (lib ${x.source})` : "");
-      L.push(
-        `# ${p.service}`,
-        "",
-        `${p.repo.project}/${p.repo.repo} @ ${p.repo.ref} \`${p.repo.sha}\` (${p.repo.commitDate || ""})`,
-        "",
-        `Spring Boot ${p.app.springBoot || "?"} \xB7 port ${p.app.port || "?"} \xB7 profiles ${p.app.profiles.join(", ") || "-"} \xB7 built ${p.builtAt}`,
-        ""
-      );
-      if (p.changes && !p.changes.none) {
-        L.push("## Changes since previous passport", "");
-        for (const [k, v] of Object.entries(p.changes)) if (v && v.added) L.push(`- **${k}**: +${v.added.length} ${v.added.slice(0, 10).join(", ")} / -${v.removed.length} ${v.removed.slice(0, 10).join(", ")}`);
-        L.push("");
-      }
-      L.push("## HTTP endpoints", "", table2(["method", "path", "handler", "where"], uniqBy(p.effective.endpoints, keyOf.endpoints).map((e) => [e.method, e.path, e.handler, loc(e)])), "");
-      L.push("## Outbound calls (Feign)", "", table2(["client", "method", "path", "handler", "where"], p.effective.calls.map((c) => [c.client, c.method, c.path, c.handler, loc(c)])), "");
-      L.push("## Kafka consumes", "", table2(["topic", "group", "handler", "via", "where"], p.effective.consumes.map((c) => [c.topic, c.group, c.handler, c.via, loc(c)])), "");
-      L.push("## Kafka produces", "", table2(["topic", "via", "where"], p.effective.produces.map((c) => [c.topic, c.via, loc(c)])), "");
-      L.push(
-        "## Database",
-        "",
-        table2(["datasource key", "db", "host"], p.db.datasources.map((d) => [d.key, d.db, d.host])),
-        "",
-        table2(["table", "access", "via", "where"], p.effective.tables.map((t) => [t.table, t.access, t.via, loc(t)])),
-        ""
-      );
-      L.push("## Elasticsearch", "", table2(["index", "via", "where"], p.es.map((x) => [x.index, x.via, loc(x)])), "");
-      L.push("## Other HTTP targets", "", table2(["target", "url", "where"], p.http.map((h) => [h.target, h.url, loc(h)])), "");
-      L.push("## Internal libraries", "", table2(["library", "version", "repo", "ref", "provides", "note"], p.libraries.map((l) => [l.artifactId, l.version, l.repo, l.ref, l.provides ? Object.entries(l.provides).filter(([, n]) => n).map(([k, n]) => `${n} ${k}`).join(", ") : "", l.error || l.note || (l.exactVersion === false ? "latest default branch; requested version not verified" : "")])), "");
-      L.push("## External dependencies", "", table2(["group", "artifact", "version", "scope"], p.dependencies.external.map((d) => [d.groupId, d.artifactId, d.version, d.scope])), "");
-      if (p.config.unresolved.length) L.push("## Unresolved config placeholders", "", p.config.unresolved.map((u) => `- \`${u}\``).join("\n"), "");
-      return L.join("\n") + "\n";
-    }
-    function list({ manual = true } = {}) {
-      let dirs = [];
-      try {
-        dirs = fs3.readdirSync(DIR, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
-      } catch {
-        return [];
-      }
-      return dirs.map((d) => readJson(path3.join(DIR, d, "passport.json"))).filter(Boolean).map((p) => manual ? require_overrides().apply(p) : p).map((p) => ({
-        service: p.service,
-        repo: p.repo?.project && p.repo?.repo ? `${p.repo.project}/${p.repo.repo}` : null,
-        ref: p.repo?.ref,
-        sha: p.repo?.sha,
-        env: p.env,
-        builtAt: p.builtAt,
-        endpoints: p.summary?.endpoints || 0,
-        consumes: p.summary?.consumes || [],
-        produces: p.summary?.produces || [],
-        tables: Object.keys(p.summary?.tables || {}),
-        calls: p.summary?.calls || [],
-        libraries: p.summary?.libraries?.length || 0,
-        changed: p.changes ? !p.changes.none : null
-      }));
-    }
-    function whoUses(term, env) {
-      const q = String(term).toLowerCase();
-      const rows = [];
-      const hit = (s) => s && String(s).toLowerCase().includes(q);
-      for (const s of list()) {
-        if (env && s.env && s.env !== env) continue;
-        const p = load(s.service);
-        const loc = (x) => x.file === "config" ? `config ${x.key || ""}` : `${x.file}:${x.line}`;
-        for (const c of p.effective.consumes || []) if (hit(c.topic)) rows.push({ service: p.service, kind: "kafka", role: "consumes", name: c.topic, detail: c.group || "", where: loc(c), source: c.source || "" });
-        for (const c of p.effective.produces || []) if (hit(c.topic)) rows.push({ service: p.service, kind: "kafka", role: "produces", name: c.topic, detail: c.via, where: loc(c), source: c.source || "" });
-        for (const t of p.effective.tables || []) if (hit(t.table)) rows.push({ service: p.service, kind: "table", role: t.access, name: t.table, detail: t.via, where: loc(t), source: t.source || "" });
-        for (const e of p.effective.endpoints || []) if (hit(e.path) || hit(e.handler)) rows.push({ service: p.service, kind: "http", role: "exposes", name: `${e.method} ${e.path}`, detail: e.handler, where: loc(e), source: e.source || "" });
-        for (const c of p.effective.calls || []) if (hit(c.client) || hit(c.path)) rows.push({ service: p.service, kind: "http", role: "calls", name: `${c.client} ${c.method} ${c.path}`, detail: c.handler, where: loc(c), source: c.source || "" });
-        for (const i of p.es || []) if (hit(i.index)) rows.push({ service: p.service, kind: "es", role: "uses", name: i.index, detail: i.via, where: loc(i), source: "" });
-        for (const d of p.db?.datasources || []) if (hit(d.db)) rows.push({ service: p.service, kind: "db", role: "connects", name: d.db, detail: d.host, where: `config ${d.key}`, source: "" });
-      }
-      return rows;
-    }
-    module2.exports = { extractSource, analyzeLibrary, analyzeService, refreshCatalogs, build, branchDeclaring, fetchLibraries, flowSummary, load, loadDetected, sourceOnly, list, whoUses, libraryRepoNames, findModule, resolveRepo, deployedSha, diff, markdown, graphBuild, DIR };
+    module2.exports = { loadCached, functionCounts, query, sync, closeAll, resolveDb, databases, loadDb, loadAll, writeIndex };
   }
 });
 
@@ -91953,13 +93764,13 @@ var require_workspace_editor = __commonJS({
       const cfg = require_config().load().raw.workspaceEditor || {};
       const tests = require_config().getTests();
       const targets = require_test_targets();
-      const native = targets.webui();
+      const native = targets.terminalTests();
       let testsEnabled = false;
       if (native && cfg.terminalBuilds !== false) {
         const access = targets.buildAccess().tools;
         if (access.test_run === "enabled" && access.workspace_terminal === "enabled") {
           try {
-            testsEnabled = !!targets.resolve(targets.defaultTarget()).worker;
+            testsEnabled = targets.personal() ? !!targets.selection().defaultTarget : !!targets.resolve(targets.defaultTarget()).worker;
           } catch {
           }
         }
@@ -91967,7 +93778,7 @@ var require_workspace_editor = __commonJS({
       return {
         readOnlyCommands: ["pwd", "ls", "git status", "git diff", "git diff --stat", "git log", "git branch"],
         buildCommands: native ? ["gradle test", "./gradlew test", "mvn test", "./mvnw test"] : ["gradle test", "gradle build", "gradle dependencies", "mvn test", "mvn verify"],
-        ...native && { testTarget: targets.defaultTarget(), testHint: "Use test_run with workspace alone, or allow_build=true for a test command. No arbitrary shell commands." },
+        ...native && { testTarget: targets.selection().defaultTarget, testHint: "Use test_run with workspace alone, or allow_build=true for a test command. No arbitrary shell commands." },
         buildsEnabled: native ? testsEnabled : cfg.terminalBuilds === true && require_access().current().role === "admin" && !!(tests.runnerUrl && tests.runnerToken),
         maxFileBytes: MAX_FILE,
         maxOutputBytes: MAX_OUTPUT
@@ -92181,7 +93992,7 @@ var require_workspace_editor = __commonJS({
         require_util2().writeJson(clearFile(id), { clearedAt: Date.now() });
         return { workspace: id, cleared: true, out: "" };
       }
-      if (require_test_targets().webui() && job && require_jobs().get(job)?.key.startsWith("tests:" + id + ":"))
+      if (require_test_targets().terminalTests() && job && require_jobs().get(job)?.key.startsWith("tests:" + id + ":"))
         return terminalTest(id, job, action);
       const found = terminalJob(id, job);
       if (action === "cancel") return require_jobs().cancel(found.id, "cancelled from workspace editor");
@@ -93352,7 +95163,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "655f924eedaf7aaf82dc8b81aaee352c368b3e31bcbc5989b3ba78944bb3dfdd";
+      if (true) return "21158653fcf616dc378f6305a25a80ba87fbeac87cbc0aea8b60b21524841cd7";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -95033,6 +96844,154 @@ var require_tools_architecture = __commonJS({
         } }
       ].map((t) => ({ ...t, group: "architecture", origin: "built-in", strictInput: true }));
     };
+  }
+});
+
+// lib/observations.js
+var require_observations = __commonJS({
+  "lib/observations.js"(exports2, module2) {
+    var fs3 = require("node:fs");
+    var path3 = require("node:path");
+    var crypto = require("node:crypto");
+    var A = require_access();
+    var C = require_config();
+    var als = new (require("node:async_hooks")).AsyncLocalStorage();
+    var instance = crypto.randomUUID();
+    var active = /* @__PURE__ */ new Set();
+    var inFlight = /* @__PURE__ */ new Map();
+    var store;
+    var dropped = 0;
+    var closed = false;
+    var allowedPurposes = /* @__PURE__ */ new Set(["tool", "admin.suggest", "admin.interpret", "context.hint", "docs.rerank", "docs.vision", "docs.relations", "docs.embed", "chat", "chat.task", "chat.unattributed"]);
+    var token = (v, max = 120) => typeof v === "string" && new RegExp("^[a-zA-Z0-9_.:/ -]{1," + max + "}$").test(v) ? require_redact().clean(v) : void 0;
+    var number = (v) => Number.isFinite(v) && v >= 0 ? v : void 0;
+    var file = () => path3.join(C.PATHS.cache, "telemetry", "requests.sqlite");
+    function enabled() {
+      try {
+        return process.env.DT_REQUEST_EVENTS !== "0" && C.load().raw.telemetry?.requestEvents !== false;
+      } catch {
+        return false;
+      }
+    }
+    function storage() {
+      if (!store && !closed) store = new (require_telemetry_store()).TraceStore(file(), { maxRows: 25e3, workerFile: "observation-worker.js" });
+      return store;
+    }
+    function put(row) {
+      try {
+        storage()?.put(row);
+      } catch {
+        dropped++;
+      }
+    }
+    function status() {
+      return { enabled: enabled(), ...store?.status(), dropped: dropped + (store?.status().dropped || 0), retentionRows: 25e3, retentionDays: 7 };
+    }
+    function start(input) {
+      if (!enabled() || closed) return null;
+      try {
+        if (active.size >= 1024) {
+          dropped++;
+          return null;
+        }
+        const owner = A.owner(), execution = require_execution().current(), trace2 = require_telemetry().carrier()?.traceparent?.split("-"), id = crypto.randomUUID(), parent = als.getStore();
+        const row = { id, scope: owner.scopeKey, owner: { principalId: owner.principalId, storyId: owner.storyId }, instance, startedAt: Date.now(), kind: input.kind === "model" ? "model" : "tool", name: token(input.name) || "request", purpose: allowedPurposes.has(input.purpose) ? input.purpose : "tool", source: token(input.source) || "api", state: "running", ...input.name === "tool_execute" ? { wrapper: true } : {}, ...execution ? { executionId: execution.id, parentExecutionId: execution.parentId } : {}, ...parent ? { parentId: parent.id } : {}, ...trace2 ? { traceId: trace2[1], spanId: trace2[2] } : {}, ...token(input.model) ? { model: token(input.model) } : {}, ...token(input.endpoint) ? { endpoint: token(input.endpoint) } : {}, ...number(input.requestBytes) !== void 0 ? { requestBytes: input.requestBytes } : {}, ...input.attributed !== void 0 ? { attributed: !!input.attributed } : {} };
+        const key = row.kind === "model" ? input.endpoint || "model" : null;
+        if (key) {
+          inFlight.set(key, (inFlight.get(key) || 0) + 1);
+          row.inFlightAtStart = inFlight.get(key);
+        }
+        active.add(id);
+        put(row);
+        let ended = false;
+        return { id, row, run: (fn) => als.run(row, fn), end(error, final = {}) {
+          if (ended) return;
+          ended = true;
+          active.delete(id);
+          if (key) {
+            const n = inFlight.get(key) - 1;
+            if (n) inFlight.set(key, n);
+            else inFlight.delete(key);
+          }
+          try {
+            const cancelled = error?.name === "AbortError" || error?.code === "DT_CANCELLED";
+            Object.assign(row, { endedAt: Date.now(), durationMs: Date.now() - row.startedAt, state: cancelled ? "cancelled" : error || final.error ? "error" : "ok" });
+            for (const k of ["httpStatus", "responseBytes", "requestBytes", "headersMs", "firstTokenMs", "inputTokens", "outputTokens", "totalTokens", "cachedTokens", "itemCount"]) if (number(final[k]) !== void 0) row[k] = final[k];
+            if (final.usageKnown !== void 0) row.usageKnown = !!final.usageKnown;
+            if (["failed", "passed", "unknown", "pending", "not-applicable"].includes(final.application)) row.application = final.application;
+            if (token(final.errorCode, 64)) row.errorCode = token(final.errorCode, 64);
+            else if (error) row.errorCode = cancelled ? "DT_CANCELLED" : /^[A-Z0-9_]{1,64}$/.test(error.code || "") ? error.code : error?.name === "TimeoutError" ? "TIMEOUT" : "ERROR";
+            if (final.view && /^\/(show|view|patch|logs|map|files)\/[a-z0-9]+$/.test(final.view)) row.view = final.view;
+            put({ ...row });
+            if (row.kind === "model") require_operational_metrics().record("model", row.durationMs, row.state === "ok" ? "succeeded" : row.state === "cancelled" ? "cancelled" : "failed");
+          } catch {
+            dropped++;
+          }
+        } };
+      } catch {
+        dropped++;
+        return null;
+      }
+    }
+    function usage(value) {
+      const u = value?.usage;
+      if (!u || typeof u !== "object") return {};
+      return { usageKnown: [u.prompt_tokens, u.input_tokens, u.completion_tokens, u.output_tokens].some(Number.isFinite), inputTokens: u.prompt_tokens ?? u.input_tokens, outputTokens: u.completion_tokens ?? u.output_tokens, totalTokens: u.total_tokens, cachedTokens: u.prompt_tokens_details?.cached_tokens ?? u.input_tokens_details?.cached_tokens };
+    }
+    function toolResult(name, value) {
+      const e = require_call_outcome().classify(name, value), status2 = e.execution?.status;
+      let view;
+      try {
+        const u = new URL(value?.view);
+        if (!u.search && !u.hash) view = u.pathname;
+      } catch {
+      }
+      return { application: e.failed ? "failed" : e.execution?.verdict === "passed" || status2 === "passed" ? "passed" : e.job ? "pending" : e.execution ? "unknown" : "not-applicable", view, ...Array.isArray(value?.rows) ? { itemCount: value.rows.length } : {} };
+    }
+    function query(input = {}) {
+      const now = Date.now(), q = { from: input.from == null ? now - 36e5 : Number(input.from), to: input.to == null ? now : Number(input.to), q: String(input.q || ""), kind: input.kind || "", name: input.name || "", purpose: input.purpose || "", outcome: input.outcome || "", httpStatus: input.httpStatus ? Number(input.httpStatus) : null, minMs: input.minMs ? Number(input.minMs) : 0, limit: input.limit == null ? 50 : Number(input.limit), cursor: input.cursor ? Number(input.cursor) : null, scope: input.scope || "chat" };
+      if (!Number.isSafeInteger(q.from) || !Number.isSafeInteger(q.to) || q.from < 0 || q.to < q.from || q.to - q.from > 7 * 864e5 || q.q.length > 200 || !["", "tool", "model"].includes(q.kind) || !["", "failed", "ok", "error", "cancelled", "open", "capacity"].includes(q.outcome) || !["chat", "installation"].includes(q.scope) || !Number.isSafeInteger(q.limit) || q.limit < 1 || q.limit > 200 || q.cursor !== null && (!Number.isSafeInteger(q.cursor) || q.cursor < 1) || q.httpStatus !== null && (!Number.isInteger(q.httpStatus) || q.httpStatus < 100 || q.httpStatus > 599) || !Number.isFinite(q.minMs) || q.minMs < 0 || q.minMs > 864e5 || q.name && !token(q.name) || q.purpose && !allowedPurposes.has(q.purpose)) throw Object.assign(Error("Invalid request-event filters; choose a time window up to seven days and valid field values."), { statusCode: 400, code: "DT_ARGUMENT_INVALID" });
+      return q;
+    }
+    var scopeFor = (q) => {
+      if (q.scope === "installation") {
+        A.requireAdmin();
+        return null;
+      }
+      return A.current().scopeKey;
+    };
+    function present(row) {
+      if (!row) return row;
+      const { scope, instance: producer, ...value } = row;
+      return { ...value, ...row.state === "running" ? { live: producer === instance && active.has(row.id), endObserved: false } : {}, ...row.view ? { viewUrl: require_results().publicUrl() + row.view } : {} };
+    }
+    async function list(input = {}) {
+      const q = query(input), scope = scopeFor(q);
+      let data = { records: [], summary: { total: 0 }, timeline: { from: q.from, to: q.to, points: [] }, groups: [], nextCursor: null };
+      if (store || fs3.existsSync(file())) {
+        const s = storage();
+        await s?.flush();
+        try {
+          data = await s.request("query", { scope, query: q });
+        } catch {
+          data.storageUnavailable = true;
+        }
+      }
+      return { protocol: "dt.request-events/v1", ...data, records: data.records.map(present), filters: q, storage: status(), coverage: { tools: "Observed dev-tool invocations; dispatcher wrappers are separate from their target calls.", modelHelpers: "Instrumented Admin/context/documentation model calls.", chat: "Only calls routed through /model/v1/chat/completions are observed. Direct Open WebUI \u2192 GPUStack calls and its background requests are outside this journal.", payloads: "Metadata only. Existing result links retain their normal access checks.", sampling: "Unsampled request events, independent of per-chat diagnostic tracing." }, gateway: { path: "/model/v1", enabled: C.getPersonal().llm.gatewayEnabled === true || process.env.DT_MODEL_GATEWAY === "1", configured: !!C.getPersonal().llm.baseUrl, upstreamModel: C.getPersonal().llm.model || null }, meaning: "Counts and latency use all retained matching events, not only this page. Time filters select request start times. Token sums cover only responses reporting usage. Open events have no observed end. Retention and dropped writes bound completeness." };
+    }
+    async function get(id, input = {}) {
+      if (!/^[a-f0-9-]{36}$/.test(id)) throw Object.assign(Error("Invalid event ID"), { statusCode: 400 });
+      const q = query(input), scope = scopeFor(q), s = storage();
+      await s.flush();
+      return present(await s.request("event", { scope, eventId: id }));
+    }
+    async function close() {
+      closed = true;
+      await store?.close();
+    }
+    module2.exports = { enabled, start, usage, toolResult, list, get, query, status, close, flush: async () => {
+      await store?.flush();
+    } };
   }
 });
 
@@ -104095,66 +106054,6 @@ var require_tools_ui_trace = __commonJS({
   }
 });
 
-// lib/security.js
-var require_security = __commonJS({
-  "lib/security.js"(exports2, module2) {
-    var crypto = require("node:crypto");
-    var fs3 = require("node:fs");
-    function settings(server = {}) {
-      const profile = process.env.DT_SECURITY_PROFILE || server.securityProfile || "local";
-      if (!["local", "team"].includes(profile)) throw Error("server.securityProfile must be local or team");
-      const origins = server.allowedOrigins || ["*"], proxies = server.trustedProxies || [];
-      if (!Array.isArray(origins) || !Array.isArray(proxies) || origins.length > 100 || proxies.length > 100) throw Error("Origin and proxy policies must be bounded lists");
-      for (const origin of origins) {
-        if (origin === "*" || origin === "null") continue;
-        const u = new URL(origin);
-        if (!["http:", "https:"].includes(u.protocol) || u.origin !== origin || u.username) throw Error("allowedOrigins must contain exact HTTP(S) origins, null, or *");
-      }
-      for (const proxy of proxies) if (typeof proxy !== "string" || !require("node:net").isIP(proxy)) throw Error("trustedProxies must contain exact proxy IP addresses");
-      return { profile, allowedOrigins: origins, trustedProxies: proxies };
-    }
-    function originAllowed(origin, config) {
-      if (!origin) return false;
-      return !config.allowedOrigins.length || config.allowedOrigins.includes("*") || config.allowedOrigins.includes(origin) || origin === new URL(config.publicUrl).origin;
-    }
-    function enforce(req) {
-      const c = require_config().getServer();
-      if (c.securityProfile !== "team") return;
-      const deny = (message) => {
-        throw Object.assign(Error(message), { code: "DT_SECURITY_POLICY", statusCode: 403 });
-      };
-      const origin = req.headers.origin;
-      if (origin && !originAllowed(origin, c)) deny("Browser origin is not allowed");
-      if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && !req.headers.authorization && /(?:^|;\s*)dt_key=/.test(req.headers.cookie || "") && !originAllowed(origin, c)) deny("Cookie mutations require an allowed Origin");
-      const remote = req.socket.remoteAddress || "";
-      const forwarded = req.headers["x-forwarded-proto"];
-      if (forwarded && !c.trustedProxies.includes(remote)) deny("Forwarded transport headers require a configured trusted proxy");
-    }
-    function verifyPlugin(file, spec) {
-      const team = require_config().getServer().securityProfile === "team";
-      if (team && spec.remote && (!/^https:\/\//.test(spec.url) || !/^[a-f0-9]{64}$/i.test(spec.sha256 || ""))) throw Error("Team mode requires HTTPS and an approved sha256 for remote plugins");
-      if (spec.sha256) {
-        const actual = crypto.createHash("sha256").update(fs3.readFileSync(file)).digest("hex");
-        if (actual !== spec.sha256.toLowerCase()) throw Error("Plugin sha256 mismatch; cached code was not loaded");
-      }
-    }
-    function report() {
-      const C = require_config(), c = C.getServer(), checks = [];
-      const add = (check, status, detail) => checks.push({ group: "security", check, status, detail });
-      add("deployment profile", c.securityProfile === "team" ? "ok" : "warn", c.securityProfile === "team" ? "Authenticated team service" : "Local compatibility mode; select team before network exposure");
-      add("authentication", c.accessTokens.some((t) => !t.revoked && (!t.expiresAt || Date.parse(t.expiresAt) > Date.now())) || c.apiKey ? "ok" : "fail", "Team mode requires an active token or API key; credentials are never returned");
-      add("TLS gateway", c.publicUrl.startsWith("https:") ? "ok" : "warn", "Use HTTPS publicUrl behind a TLS gateway; keep the application port private");
-      for (const spec of C.getTools().plugins) {
-        const s = typeof spec === "string" ? { url: spec } : spec;
-        if (/^(https?:|github:)/.test(s.url || "")) add("remote plugin", /^[a-f0-9]{64}$/i.test(s.sha256 || "") ? "ok" : "fail", "Remote plugin needs an approved content hash before team activation");
-      }
-      add("trusted plugin boundary", "warn", "In-process plugins inherit server access; use authenticated external adapters for a separate trust boundary");
-      return { profile: c.securityProfile, checks, counts: Object.fromEntries(["ok", "warn", "fail"].map((s) => [s, checks.filter((c2) => c2.status === s).length])) };
-    }
-    module2.exports = { settings, originAllowed, enforce, verifyPlugin, report };
-  }
-});
-
 // lib/tool-availability.js
 var require_tool_availability = __commonJS({
   "lib/tool-availability.js"(exports2, module2) {
@@ -105712,7 +107611,21 @@ var require_tools = __commonJS({
         }
       });
       const codeInterface = require_code_api().describe(visible);
-      if (require_test_targets().webui()) {
+      if (require_test_targets().personal()) {
+        for (const name of ["test_run", "test_targets"]) {
+          const i = visible.findIndex((t) => t.name === name);
+          if (i < 0) continue;
+          const input = { ...visible[i].input };
+          if (name === "test_run") {
+            for (const key of ["service_lease", "postgres"]) delete input[key];
+            input.target = { ...input.target, description: "Only for remote_run and remote_history. Use a target ID from test_targets." };
+          } else {
+            delete input.workspace;
+            input.probe = { type: "string", description: "Worker target ID from test_targets" };
+          }
+          visible[i] = { ...visible[i], input, description: name === "test_run" ? "Run tests in a workspace. Pass runOn and networkVia alongside the dt operation name. Poll with job only." : "Show configured test placements and probe a worker." };
+        }
+      } else if (require_test_targets().webui()) {
         const i = visible.findIndex((t) => t.name === "test_run");
         if (i >= 0) {
           const input = { ...visible[i].input };
@@ -106186,693 +108099,6 @@ var require_operational_metrics = __commonJS({
   }
 });
 
-// lib/observations.js
-var require_observations = __commonJS({
-  "lib/observations.js"(exports2, module2) {
-    var fs3 = require("node:fs");
-    var path3 = require("node:path");
-    var crypto = require("node:crypto");
-    var A = require_access();
-    var C = require_config();
-    var als = new (require("node:async_hooks")).AsyncLocalStorage();
-    var instance = crypto.randomUUID();
-    var active = /* @__PURE__ */ new Set();
-    var inFlight = /* @__PURE__ */ new Map();
-    var store;
-    var dropped = 0;
-    var closed = false;
-    var allowedPurposes = /* @__PURE__ */ new Set(["tool", "admin.suggest", "admin.interpret", "context.hint", "docs.rerank", "docs.vision", "docs.relations", "docs.embed", "chat", "chat.task", "chat.unattributed"]);
-    var token = (v, max = 120) => typeof v === "string" && new RegExp("^[a-zA-Z0-9_.:/ -]{1," + max + "}$").test(v) ? require_redact().clean(v) : void 0;
-    var number = (v) => Number.isFinite(v) && v >= 0 ? v : void 0;
-    var file = () => path3.join(C.PATHS.cache, "telemetry", "requests.sqlite");
-    function enabled() {
-      try {
-        return process.env.DT_REQUEST_EVENTS !== "0" && C.load().raw.telemetry?.requestEvents !== false;
-      } catch {
-        return false;
-      }
-    }
-    function storage() {
-      if (!store && !closed) store = new (require_telemetry_store()).TraceStore(file(), { maxRows: 25e3, workerFile: "observation-worker.js" });
-      return store;
-    }
-    function put(row) {
-      try {
-        storage()?.put(row);
-      } catch {
-        dropped++;
-      }
-    }
-    function status() {
-      return { enabled: enabled(), ...store?.status(), dropped: dropped + (store?.status().dropped || 0), retentionRows: 25e3, retentionDays: 7 };
-    }
-    function start(input) {
-      if (!enabled() || closed) return null;
-      try {
-        if (active.size >= 1024) {
-          dropped++;
-          return null;
-        }
-        const owner = A.owner(), execution = require_execution().current(), trace2 = require_telemetry().carrier()?.traceparent?.split("-"), id = crypto.randomUUID(), parent = als.getStore();
-        const row = { id, scope: owner.scopeKey, owner: { principalId: owner.principalId, storyId: owner.storyId }, instance, startedAt: Date.now(), kind: input.kind === "model" ? "model" : "tool", name: token(input.name) || "request", purpose: allowedPurposes.has(input.purpose) ? input.purpose : "tool", source: token(input.source) || "api", state: "running", ...input.name === "tool_execute" ? { wrapper: true } : {}, ...execution ? { executionId: execution.id, parentExecutionId: execution.parentId } : {}, ...parent ? { parentId: parent.id } : {}, ...trace2 ? { traceId: trace2[1], spanId: trace2[2] } : {}, ...token(input.model) ? { model: token(input.model) } : {}, ...token(input.endpoint) ? { endpoint: token(input.endpoint) } : {}, ...number(input.requestBytes) !== void 0 ? { requestBytes: input.requestBytes } : {}, ...input.attributed !== void 0 ? { attributed: !!input.attributed } : {} };
-        const key = row.kind === "model" ? input.endpoint || "model" : null;
-        if (key) {
-          inFlight.set(key, (inFlight.get(key) || 0) + 1);
-          row.inFlightAtStart = inFlight.get(key);
-        }
-        active.add(id);
-        put(row);
-        let ended = false;
-        return { id, row, run: (fn) => als.run(row, fn), end(error, final = {}) {
-          if (ended) return;
-          ended = true;
-          active.delete(id);
-          if (key) {
-            const n = inFlight.get(key) - 1;
-            if (n) inFlight.set(key, n);
-            else inFlight.delete(key);
-          }
-          try {
-            const cancelled = error?.name === "AbortError" || error?.code === "DT_CANCELLED";
-            Object.assign(row, { endedAt: Date.now(), durationMs: Date.now() - row.startedAt, state: cancelled ? "cancelled" : error || final.error ? "error" : "ok" });
-            for (const k of ["httpStatus", "responseBytes", "requestBytes", "headersMs", "firstTokenMs", "inputTokens", "outputTokens", "totalTokens", "cachedTokens", "itemCount"]) if (number(final[k]) !== void 0) row[k] = final[k];
-            if (final.usageKnown !== void 0) row.usageKnown = !!final.usageKnown;
-            if (["failed", "passed", "unknown", "pending", "not-applicable"].includes(final.application)) row.application = final.application;
-            if (token(final.errorCode, 64)) row.errorCode = token(final.errorCode, 64);
-            else if (error) row.errorCode = cancelled ? "DT_CANCELLED" : /^[A-Z0-9_]{1,64}$/.test(error.code || "") ? error.code : error?.name === "TimeoutError" ? "TIMEOUT" : "ERROR";
-            if (final.view && /^\/(show|view|patch|logs|map|files)\/[a-z0-9]+$/.test(final.view)) row.view = final.view;
-            put({ ...row });
-            if (row.kind === "model") require_operational_metrics().record("model", row.durationMs, row.state === "ok" ? "succeeded" : row.state === "cancelled" ? "cancelled" : "failed");
-          } catch {
-            dropped++;
-          }
-        } };
-      } catch {
-        dropped++;
-        return null;
-      }
-    }
-    function usage(value) {
-      const u = value?.usage;
-      if (!u || typeof u !== "object") return {};
-      return { usageKnown: [u.prompt_tokens, u.input_tokens, u.completion_tokens, u.output_tokens].some(Number.isFinite), inputTokens: u.prompt_tokens ?? u.input_tokens, outputTokens: u.completion_tokens ?? u.output_tokens, totalTokens: u.total_tokens, cachedTokens: u.prompt_tokens_details?.cached_tokens ?? u.input_tokens_details?.cached_tokens };
-    }
-    function toolResult(name, value) {
-      const e = require_call_outcome().classify(name, value), status2 = e.execution?.status;
-      let view;
-      try {
-        const u = new URL(value?.view);
-        if (!u.search && !u.hash) view = u.pathname;
-      } catch {
-      }
-      return { application: e.failed ? "failed" : e.execution?.verdict === "passed" || status2 === "passed" ? "passed" : e.job ? "pending" : e.execution ? "unknown" : "not-applicable", view, ...Array.isArray(value?.rows) ? { itemCount: value.rows.length } : {} };
-    }
-    function query(input = {}) {
-      const now = Date.now(), q = { from: input.from == null ? now - 36e5 : Number(input.from), to: input.to == null ? now : Number(input.to), q: String(input.q || ""), kind: input.kind || "", name: input.name || "", purpose: input.purpose || "", outcome: input.outcome || "", httpStatus: input.httpStatus ? Number(input.httpStatus) : null, minMs: input.minMs ? Number(input.minMs) : 0, limit: input.limit == null ? 50 : Number(input.limit), cursor: input.cursor ? Number(input.cursor) : null, scope: input.scope || "chat" };
-      if (!Number.isSafeInteger(q.from) || !Number.isSafeInteger(q.to) || q.from < 0 || q.to < q.from || q.to - q.from > 7 * 864e5 || q.q.length > 200 || !["", "tool", "model"].includes(q.kind) || !["", "failed", "ok", "error", "cancelled", "open", "capacity"].includes(q.outcome) || !["chat", "installation"].includes(q.scope) || !Number.isSafeInteger(q.limit) || q.limit < 1 || q.limit > 200 || q.cursor !== null && (!Number.isSafeInteger(q.cursor) || q.cursor < 1) || q.httpStatus !== null && (!Number.isInteger(q.httpStatus) || q.httpStatus < 100 || q.httpStatus > 599) || !Number.isFinite(q.minMs) || q.minMs < 0 || q.minMs > 864e5 || q.name && !token(q.name) || q.purpose && !allowedPurposes.has(q.purpose)) throw Object.assign(Error("Invalid request-event filters; choose a time window up to seven days and valid field values."), { statusCode: 400, code: "DT_ARGUMENT_INVALID" });
-      return q;
-    }
-    var scopeFor = (q) => {
-      if (q.scope === "installation") {
-        A.requireAdmin();
-        return null;
-      }
-      return A.current().scopeKey;
-    };
-    function present(row) {
-      if (!row) return row;
-      const { scope, instance: producer, ...value } = row;
-      return { ...value, ...row.state === "running" ? { live: producer === instance && active.has(row.id), endObserved: false } : {}, ...row.view ? { viewUrl: require_results().publicUrl() + row.view } : {} };
-    }
-    async function list(input = {}) {
-      const q = query(input), scope = scopeFor(q);
-      let data = { records: [], summary: { total: 0 }, timeline: { from: q.from, to: q.to, points: [] }, groups: [], nextCursor: null };
-      if (store || fs3.existsSync(file())) {
-        const s = storage();
-        await s?.flush();
-        try {
-          data = await s.request("query", { scope, query: q });
-        } catch {
-          data.storageUnavailable = true;
-        }
-      }
-      return { protocol: "dt.request-events/v1", ...data, records: data.records.map(present), filters: q, storage: status(), coverage: { tools: "Observed dev-tool invocations; dispatcher wrappers are separate from their target calls.", modelHelpers: "Instrumented Admin/context/documentation model calls.", chat: "Only calls routed through /model/v1/chat/completions are observed. Direct Open WebUI \u2192 GPUStack calls and its background requests are outside this journal.", payloads: "Metadata only. Existing result links retain their normal access checks.", sampling: "Unsampled request events, independent of per-chat diagnostic tracing." }, gateway: { path: "/model/v1", enabled: C.getPersonal().llm.gatewayEnabled === true || process.env.DT_MODEL_GATEWAY === "1", configured: !!C.getPersonal().llm.baseUrl, upstreamModel: C.getPersonal().llm.model || null }, meaning: "Counts and latency use all retained matching events, not only this page. Time filters select request start times. Token sums cover only responses reporting usage. Open events have no observed end. Retention and dropped writes bound completeness." };
-    }
-    async function get(id, input = {}) {
-      if (!/^[a-f0-9-]{36}$/.test(id)) throw Object.assign(Error("Invalid event ID"), { statusCode: 400 });
-      const q = query(input), scope = scopeFor(q), s = storage();
-      await s.flush();
-      return present(await s.request("event", { scope, eventId: id }));
-    }
-    async function close() {
-      closed = true;
-      await store?.close();
-    }
-    module2.exports = { enabled, start, usage, toolResult, list, get, query, status, close, flush: async () => {
-      await store?.flush();
-    } };
-  }
-});
-
-// lib/util.js
-var require_util2 = __commonJS({
-  "lib/util.js"(exports2, module2) {
-    var fs3 = require("fs");
-    var path3 = require("path");
-    var { PATHS } = require_config();
-    var CACHE2 = PATHS.cache;
-    async function pool(items, n, fn) {
-      const out2 = new Array(items.length);
-      let next = 0;
-      const cursor = require_state_machine2().create(require_lifecycles().enumeration, items.length ? "available" : "exhausted");
-      async function worker() {
-        while (!cursor.terminal) {
-          require_execution().check();
-          const i = next++;
-          if (next === items.length) cursor.to("exhausted");
-          try {
-            out2[i] = { item: items[i], value: await fn(items[i], i) };
-          } catch (error) {
-            out2[i] = { item: items[i], error };
-          }
-        }
-      }
-      await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker));
-      return out2;
-    }
-    async function http2(url, options = {}) {
-      const O = require_observations();
-      let observation, facts = {};
-      if (options.observe) {
-        let endpoint;
-        try {
-          endpoint = new URL(url).origin;
-        } catch {
-        }
-        observation = O.start({ kind: "model", name: "completion", source: options.observe.purpose, purpose: options.observe.purpose, model: options.body?.model, endpoint, requestBytes: Buffer.byteLength(typeof options.body === "string" ? options.body : JSON.stringify(options.body || {})) });
-      }
-      const request = async () => {
-        try {
-          const value = await httpRequest(url, { ...options, onHeaders: (status) => {
-            facts.httpStatus = status;
-            require_telemetry().annotate({ "http.response.status_code": status });
-            if (status >= 400) facts.errorCode = "HTTP_" + status;
-            facts.headersMs = Date.now() - observation.row.startedAt;
-          }, onBody: (bytes) => {
-            facts.responseBytes = bytes;
-          }, observe: !!observation });
-          const usage = O.usage(value);
-          if (options.observe) require_telemetry().annotate({ "gen_ai.usage.input_tokens": usage.inputTokens, "gen_ai.usage.output_tokens": usage.outputTokens });
-          observation?.end(null, { ...facts, ...usage, error: !!value?.error, errorCode: value?.error ? "UPSTREAM_ERROR" : facts.errorCode });
-          return value;
-        } catch (error) {
-          observation?.end(error, facts);
-          throw error;
-        }
-      };
-      return require_telemetry().run("http.client", { "dt.kind": options.observe ? "model" : "network", "http.request.method": options.method || "GET", ...options.observe ? { "gen_ai.operation.name": options.observe.purpose === "docs.embed" ? "embeddings" : "chat", "gen_ai.request.model": options.body?.model, "dt.model.purpose": options.observe.purpose } : {} }, () => observation ? observation.run(request) : request());
-    }
-    async function httpRequest(url, { method = "GET", body, headers = {}, auth, timeout = 3e4, raw = false, signal, onHeaders, onBody, observe } = {}) {
-      const h = { ...headers };
-      if (auth && auth.user) h.authorization = "Basic " + Buffer.from(`${auth.user}:${auth.pass || ""}`).toString("base64");
-      if (body !== void 0 && typeof body !== "string") {
-        body = JSON.stringify(body);
-        h["content-type"] ??= "application/json";
-      }
-      const E = require_execution();
-      E.check();
-      const signals = [signal, E.signal(), AbortSignal.timeout(timeout)].filter(Boolean);
-      const lifecycle = require_state_machine2().create(require_lifecycles().http);
-      let res;
-      try {
-        res = await fetch(url, { method, body, headers: h, signal: AbortSignal.any(signals) });
-      } catch (e) {
-        lifecycle.to("failed");
-        E.check();
-        const c = e.cause;
-        throw new Error(`${method} ${url} -> ${e.name === "TimeoutError" ? `timeout ${timeout}ms` : c && (c.code || c.message) || e.message}`);
-      }
-      lifecycle.to("reading");
-      if (observe) onHeaders(res.status);
-      try {
-        const text = await res.text();
-        E.check();
-        if (observe) onBody(Buffer.byteLength(text));
-        if (!res.ok) {
-          const delay = res.headers.get("retry-after"), ms = res.headers.get("retry-after-ms");
-          const retryAfterMs = ms && /^\d+$/.test(ms) ? Number(ms) : delay && /^\d+(?:\.\d+)?$/.test(delay) ? Number(delay) * 1e3 : delay ? Math.max(0, Date.parse(delay) - Date.now()) : 0;
-          throw Object.assign(new Error(`${method} ${url} -> ${res.status} ${text.slice(0, 300)}`), { statusCode: res.status, retryAfterMs: Number.isFinite(retryAfterMs) ? Math.min(3e5, retryAfterMs) : 0 });
-        }
-        if (raw) {
-          lifecycle.to("completed");
-          return text;
-        }
-        try {
-          const value = JSON.parse(text);
-          lifecycle.to("completed");
-          return value;
-        } catch {
-          throw new Error(`${method} ${url} -> not JSON: ${text.slice(0, 200)}`);
-        }
-      } catch (error) {
-        if (!lifecycle.terminal) lifecycle.to("failed");
-        throw error;
-      }
-    }
-    function flattenTypes(obj, prefix = "", out2 = {}) {
-      if (Array.isArray(obj)) {
-        if (obj.length && obj[0] !== null && typeof obj[0] === "object") flattenTypes(obj[0], prefix + "[]", out2);
-        else out2[prefix] = "array";
-      } else if (obj !== null && typeof obj === "object") {
-        for (const [k, v] of Object.entries(obj)) flattenTypes(v, prefix ? `${prefix}.${k}` : k, out2);
-      } else if (prefix) {
-        out2[prefix] = obj === null ? "null" : typeof obj;
-      }
-      return out2;
-    }
-    function tryJson(s) {
-      if (typeof s !== "string" || !/^\s*[[{]/.test(s)) return s;
-      try {
-        return JSON.parse(s);
-      } catch {
-        return s;
-      }
-    }
-    function writeJson(file, data) {
-      const cache = path3.resolve(file).startsWith(path3.resolve(CACHE2) + path3.sep);
-      require_atomic_file().atomicFile(file, cache ? JSON.stringify(data) : JSON.stringify(data, null, 2));
-    }
-    function readJson(file, fallback = null) {
-      try {
-        return JSON.parse(fs3.readFileSync(file, "utf8"));
-      } catch {
-        return fallback;
-      }
-    }
-    function fileStamp(file) {
-      try {
-        const s = fs3.statSync(file);
-        return `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`;
-      } catch {
-        return null;
-      }
-    }
-    var safeName = (s) => s.replace(/[^\w.@-]/g, "_");
-    function table2(rows) {
-      if (!rows.length) return "(0 rows)";
-      const cols = [...new Set(rows.flatMap((r) => Object.keys(r)))];
-      const cell = (v) => {
-        if (v === null || v === void 0) return "";
-        const s = typeof v === "object" ? JSON.stringify(v) : String(v);
-        return s.length > 80 ? s.slice(0, 77) + "..." : s;
-      };
-      const w = cols.map((c) => Math.max(c.length, ...rows.map((r) => cell(r[c]).length)));
-      const line = (vals) => vals.map((v, i) => v.padEnd(w[i])).join(" | ");
-      return [line(cols), w.map((n) => "-".repeat(n)).join("-+-"), ...rows.map((r) => line(cols.map((c) => cell(r[c]))))].join("\n");
-    }
-    module2.exports = { CACHE: CACHE2, pool, http: http2, flattenTypes, tryJson, writeJson, readJson, fileStamp, safeName, table: table2 };
-  }
-});
-
-// lib/state-store.js
-var require_state_store = __commonJS({
-  "lib/state-store.js"(exports2, module2) {
-    var fs3 = require("fs");
-    var path3 = require("path");
-    var crypto = require("crypto");
-    var { Worker } = require("worker_threads");
-    var { create } = require_state_machine2();
-    var lifecycles = require_lifecycles();
-    var LEGACY_OWNER = Object.freeze({ principalId: "local", storyId: "default", role: "admin", scopeKey: "legacy", multiUser: false });
-    var KINDS = /* @__PURE__ */ new Set(["calls", "jobs", "executions"]);
-    function currentOwner() {
-      try {
-        return require_access().owner();
-      } catch {
-        return { ...LEGACY_OWNER };
-      }
-    }
-    var keyOf = (record) => `${record.kind}\0${record.owner.scopeKey}\0${record.id}`;
-    var cleanOwner = (owner) => ({ principalId: String(owner.principalId), storyId: String(owner.storyId), role: owner.role || "user", scopeKey: String(owner.scopeKey), multiUser: owner.multiUser === true });
-    var sqliteAvailable = () => {
-      try {
-        return typeof require("node:sqlite").DatabaseSync === "function";
-      } catch {
-        return false;
-      }
-    };
-    var clone = (value) => JSON.parse(JSON.stringify(value));
-    function operationalValue(kind, value) {
-      const input = { ...value };
-      for (const key of ["promise", "controller", "signal", "token"]) delete input[key];
-      if (kind === "calls") return clone(input);
-      let remaining = 96 * 1024, truncated = false;
-      const seen = /* @__PURE__ */ new WeakSet();
-      function bounded(item, depth = 0) {
-        if (typeof item === "string") {
-          const limit = Math.max(0, Math.min(4e3, Math.floor(remaining / 4)));
-          remaining -= Math.min(item.length, limit) * 4;
-          if (item.length > limit) {
-            truncated = true;
-            return `${item.slice(0, limit)}\u2026`;
-          }
-          return item;
-        }
-        if (item === null || typeof item !== "object") return typeof item === "bigint" ? String(item) : item;
-        if (seen.has(item) || depth > 8 || remaining < 100) {
-          truncated = true;
-          return Array.isArray(item) ? [] : { metadataOmitted: true };
-        }
-        seen.add(item);
-        remaining -= 100;
-        if (Array.isArray(item)) {
-          if (item.length > 100) truncated = true;
-          return item.slice(0, 100).map((child) => bounded(child, depth + 1));
-        }
-        const entries = Object.entries(item);
-        if (entries.length > 100) truncated = true;
-        return Object.fromEntries(entries.slice(0, 100).map(([key, child]) => [key, bounded(child, depth + 1)]));
-      }
-      if (Array.isArray(input.log) && input.log.length > 100) {
-        input.log = input.log.slice(-100);
-        truncated = true;
-      }
-      if (input.result && typeof input.result === "object") {
-        const preferred = ["outcome", "counts", "ok", "status", "view", "job", "workspace", "runId", "artifacts"];
-        input.result = { ...Object.fromEntries(preferred.filter((key) => input.result[key] !== void 0).map((key) => [key, input.result[key]])), ...input.result };
-      }
-      const priority = ["id", "state", "tool", "kind", "title", "owner", "processId", "parentId", "startedAt", "endedAt", "ms", "error", "result"];
-      const result = bounded({ ...Object.fromEntries(priority.filter((key) => input[key] !== void 0).map((key) => [key, input[key]])), ...input });
-      if (truncated) result.metadataProjection = { truncated: true, reason: "operational metadata budget; full output belongs in result artifacts" };
-      return result;
-    }
-    var newestFirst = (a, b) => {
-      if (a.cursor?.startsWith("pending:") && b.cursor?.startsWith("pending:")) return Number(b.cursor.slice(8)) - Number(a.cursor.slice(8));
-      if (a.cursor?.startsWith("pending:")) return -1;
-      if (b.cursor?.startsWith("pending:")) return 1;
-      return Number(b.cursor || 0) - Number(a.cursor || 0) || String(b.value.at || b.value.startedAt || b.updatedAt).localeCompare(String(a.value.at || a.value.startedAt || a.updatedAt));
-    };
-    function createStore(settings = {}) {
-      const cache = settings.cache || require_util2().CACHE;
-      const directory = settings.directory || process.env.DT_STATE_DIR || path3.join(cache, "state");
-      const requested = settings.backend || process.env.DT_STATE_BACKEND || "auto";
-      if (!["auto", "sqlite", "legacy"].includes(requested)) throw new Error("DT_STATE_BACKEND must be auto, sqlite, or legacy");
-      const backend = requested === "legacy" || requested === "auto" && !sqliteAvailable() ? "legacy" : "sqlite";
-      const options = {
-        file: path3.join(directory, "operational.sqlite"),
-        projection: path3.join(directory, "projection.json"),
-        legacyCalls: settings.legacyCalls || path3.join(cache, "_calls.jsonl"),
-        legacyJobs: settings.legacyJobs || path3.join(cache, "_jobs.json"),
-        legacyScopes: path3.join(cache, "_stories"),
-        legacyOwner: LEGACY_OWNER,
-        retention: { calls: 5e3, jobs: 100, executions: 1e3, ...settings.retention },
-        projectionLimit: settings.projectionLimit || 5e3,
-        projectionBytes: settings.projectionBytes || 8 * 1048576,
-        batchSize: settings.batchSize || 64,
-        maxRecordBytes: settings.maxRecordBytes || 262144,
-        callBytes: settings.callBytes || 50 * 1048576
-      };
-      const maxQueue = settings.maxQueue || 1024, maxQueueBytes = settings.maxQueueBytes || 8 * 1048576;
-      const ownerProvider = settings.ownerProvider || currentOwner;
-      const callByteLimit = () => {
-        if (settings.callBytes) return settings.callBytes;
-        let configured;
-        try {
-          configured = require_config().load().raw.log?.maxMb;
-        } catch {
-        }
-        return Math.max(1, Number(process.env.DT_LOG_MAX_MB || configured || 50) * 1048576);
-      };
-      const lifecycle = create(lifecycles.store), shutdown = create(lifecycles.storeClose), writer = create(lifecycles.writer);
-      let worker, starting, pumping, closingPromise, seq = 0, queuedBytes = 0, durable = false;
-      let records = /* @__PURE__ */ new Map(), queue = [], scheduled = false;
-      const pending = /* @__PURE__ */ new Map();
-      let acceptedSequence = 0;
-      const info = { backend, requestedBackend: requested, schemaVersion: backend === "sqlite" ? 1 : null, durability: backend === "sqlite" ? "FULL" : "legacy synchronous JSON", queued: 0, rejected: 0, failedWrites: 0, lastError: null, lastCommitAt: null, ready: false };
-      if (backend === "legacy" && requested !== "legacy") info.fallbackReason = "node:sqlite is unavailable (early Node 22 needs --experimental-sqlite); set DT_STATE_BACKEND=sqlite to require SQLite";
-      const owner = (supplied) => cleanOwner(supplied || ownerProvider());
-      const visible = (record, supplied) => record.owner.scopeKey === owner(supplied).scopeKey;
-      function warn(error) {
-        const next = { at: (/* @__PURE__ */ new Date()).toISOString(), message: error.message, code: error.code || "STATE_ERROR" };
-        if (info.lastError?.message !== next.message) process.stderr.write(`dt metadata: ${next.code}: ${next.message}
-`);
-        info.lastError = next;
-      }
-      function hydrate(rows) {
-        const fresh = new Map(rows.map((row) => [keyOf(row), row]));
-        for (const item of queue) fresh.set(keyOf(item.record), item.record);
-        records = fresh;
-      }
-      function loadProjection() {
-        if (backend !== "sqlite") return;
-        try {
-          if (fs3.statSync(options.projection).size > 32 * 1048576) return;
-          const document2 = JSON.parse(fs3.readFileSync(options.projection, "utf8"));
-          if (document2.version === 1 && Array.isArray(document2.records)) hydrate(document2.records.filter((row) => KINDS.has(row.kind) && row.owner?.scopeKey));
-        } catch {
-        }
-      }
-      loadProjection();
-      function status() {
-        const selected = owner(), counts = {};
-        for (const row of records.values()) if (row.owner.scopeKey === selected.scopeKey) counts[row.kind] = (counts[row.kind] || 0) + 1;
-        return { ...info, state: lifecycle.state, closeState: shutdown.state, writeState: writer.state, counts, countsAreProjection: true, scopeKey: selected.scopeKey, queued: queue.length, queuedBytes, pendingRequests: pending.size, queueLimit: maxQueue, queueBytesLimit: maxQueueBytes, maxRecordBytes: options.maxRecordBytes, retention: { ...options.retention }, projection: "bounded read cache; SQLite is authoritative", durable: backend === "sqlite" && durable && !queue.length && !info.lastError };
-      }
-      function request(op, data, supplied) {
-        if (!worker) return Promise.reject(new Error("state worker is not running"));
-        if (pending.size >= 128) return Promise.reject(Object.assign(new Error("metadata query queue is full"), { code: "STATE_QUEUE_FULL" }));
-        return new Promise((resolve2, reject) => {
-          const id = ++seq;
-          pending.set(id, { resolve: resolve2, reject });
-          worker.ref();
-          worker.postMessage({ id, op, data, owner: owner(supplied) });
-        });
-      }
-      function start() {
-        if (shutdown.is("closed", "closing")) return Promise.reject(new Error("state store is closed"));
-        if (starting) return starting;
-        if (backend !== "sqlite") {
-          lifecycle.to("ready");
-          info.ready = true;
-          return Promise.resolve(status());
-        }
-        lifecycle.to("starting");
-        starting = (async () => {
-          const source = path3.join(__dirname, "state-worker.js");
-          options.callBytes = callByteLimit();
-          worker = new Worker(source, { workerData: options, resourceLimits: { maxOldGenerationSizeMb: 128 } });
-          const target = worker;
-          target.on("message", (message) => {
-            const call = pending.get(message.id);
-            if (!call) return;
-            pending.delete(message.id);
-            if (message.ok) call.resolve(message.value);
-            else call.reject(Object.assign(new Error(message.error.message), { code: message.error.code }));
-            if (!pending.size) target.unref();
-          });
-          const fail = (error) => {
-            if (worker !== target || lifecycle.terminal) return;
-            lifecycle.to("failed");
-            warn(error);
-            durable = false;
-            info.ready = false;
-            starting = null;
-            for (const call of pending.values()) call.reject(error);
-            pending.clear();
-          };
-          target.on("error", fail);
-          target.on("exit", (code) => {
-            if (worker === target) {
-              if (!shutdown.is("closed", "closing")) fail(Object.assign(new Error(`metadata worker stopped (${code})`), { code: "STATE_WORKER_EXIT" }));
-              worker = null;
-            }
-          });
-          const result = await request("init");
-          lifecycle.to("ready");
-          hydrate(result.records);
-          Object.assign(info, result.status, { ready: true });
-          durable = true;
-          return status();
-        })().catch(async (error) => {
-          if (!lifecycle.terminal) lifecycle.to("failed");
-          warn(error);
-          info.lastInitializationError = info.lastError;
-          const failed = worker;
-          worker = null;
-          await failed?.terminate();
-          starting = null;
-          throw error;
-        });
-        return starting;
-      }
-      function trimProjection(kind) {
-        const matching = [...records.values()].filter((row) => row.kind === kind).sort(newestFirst);
-        for (const row of matching.slice(options.projectionLimit)) records.delete(keyOf(row));
-      }
-      function enqueue(kind, value, supplied) {
-        if (!shutdown.is("open")) {
-          warn(new Error("metadata write rejected: store is closed"));
-          return false;
-        }
-        if (!KINDS.has(kind)) throw new Error("invalid metadata kind");
-        const own = owner(supplied), copy = operationalValue(kind, value);
-        const id = String(copy.id || crypto.randomUUID());
-        copy.id = id;
-        const bytes = Buffer.byteLength(JSON.stringify(copy));
-        if (bytes > options.maxRecordBytes || queue.length >= maxQueue || queuedBytes + bytes > maxQueueBytes) {
-          info.rejected++;
-          warn(Object.assign(new Error(bytes > options.maxRecordBytes ? "metadata record exceeds byte budget" : "metadata write queue is full"), { code: bytes > options.maxRecordBytes ? "STATE_RECORD_TOO_LARGE" : "STATE_QUEUE_FULL" }));
-          info.lastRejected = info.lastError;
-          return false;
-        }
-        const old = records.get(`${kind}\0${own.scopeKey}\0${id}`);
-        const record = { kind, id, cursor: `pending:${++acceptedSequence}`, revision: (old?.revision || 0) + 1, updatedAt: (/* @__PURE__ */ new Date()).toISOString(), owner: own, value: { ...copy, ...old?.value.metadata ? { metadata: old.value.metadata } : {} }, editable: ["label", "notes", "tags"] };
-        records.set(keyOf(record), record);
-        trimProjection(kind);
-        if (backend === "legacy") return true;
-        queue.push({ record, bytes });
-        queuedBytes += bytes;
-        durable = false;
-        if (!scheduled) {
-          scheduled = true;
-          setImmediate(() => {
-            scheduled = false;
-            pump().catch(warn);
-          });
-        }
-        return true;
-      }
-      async function pump() {
-        if (pumping) return pumping;
-        writer.to("writing");
-        pumping = (async () => {
-          await start();
-          while (queue.length) {
-            const batch = queue.slice(0, options.batchSize);
-            try {
-              const result = await request("batch", { records: batch.map((item) => ({ kind: item.record.kind, id: item.record.id, owner: item.record.owner, value: item.record.value })), callBytes: callByteLimit() });
-              queue.splice(0, batch.length);
-              queuedBytes -= batch.reduce((n, item) => n + item.bytes, 0);
-              hydrate(result.records);
-              Object.assign(info, result.status);
-              durable = !queue.length;
-            } catch (error) {
-              info.failedWrites += batch.length;
-              warn(error);
-              info.lastWriteError = info.lastError;
-              throw error;
-            }
-          }
-        })().catch((error) => {
-          writer.to("failed");
-          throw error;
-        }).finally(() => {
-          if (writer.is("writing")) writer.to("idle");
-          pumping = null;
-        });
-        return pumping;
-      }
-      function snapshot(kind, supplied) {
-        return [...records.values()].filter((row) => row.kind === kind && visible(row, supplied)).sort(newestFirst).map((row) => ({ ...clone(row.value), owner: clone(row.owner), metadataRevision: row.revision }));
-      }
-      async function flush() {
-        if (backend !== "sqlite") return status();
-        await pump();
-        const result = await request("flush");
-        hydrate(result.records);
-        Object.assign(info, result.status);
-        durable = !queue.length;
-        return status();
-      }
-      async function list(query = {}, supplied) {
-        const kind = query.kind || "calls";
-        if (!KINDS.has(kind)) throw new Error("metadata kind must be calls, jobs, or executions");
-        if (backend !== "sqlite") {
-          const rows = [...records.values()].filter((row) => row.kind === kind && visible(row, supplied));
-          return { records: clone(rows.slice(0, Math.min(500, query.limit || 100))), total: rows.length, nextCursor: null, backend: "legacy" };
-        }
-        await flush();
-        return request("list", { ...query, kind }, supplied);
-      }
-      async function get(kind, id, supplied) {
-        if (!KINDS.has(kind)) throw new Error("invalid metadata kind");
-        if (backend !== "sqlite") return clone(records.get(`${kind}\0${owner(supplied).scopeKey}\0${id}`) || null);
-        await flush();
-        return request("get", { kind, id }, supplied);
-      }
-      async function edit(kind, id, update, supplied) {
-        const expectedRevision = update.expectedRevision ?? update.expected_revision, patch = update.patch;
-        if (!Number.isInteger(expectedRevision) || expectedRevision < 1) throw new Error("expected_revision is required");
-        if (!patch || typeof patch !== "object" || Array.isArray(patch) || Object.keys(patch).some((key) => !["label", "notes", "tags"].includes(key))) throw new Error("only label, notes and tags can be edited");
-        if (patch.label !== void 0 && (typeof patch.label !== "string" || patch.label.length > 200)) throw new Error("label must be at most 200 characters");
-        if (patch.notes !== void 0 && (typeof patch.notes !== "string" || Buffer.byteLength(patch.notes) > 8192)) throw new Error("notes must be at most 8192 bytes");
-        if (patch.tags !== void 0 && (!Array.isArray(patch.tags) || patch.tags.length > 32 || patch.tags.some((tag) => typeof tag !== "string" || tag.length > 80))) throw new Error("tags must be at most 32 strings of 80 characters");
-        if (backend !== "sqlite") throw Object.assign(new Error("editable metadata requires the SQLite backend"), { code: "STATE_BACKEND_REQUIRED" });
-        await flush();
-        const record = await request("edit", { kind, id, expectedRevision, patch }, supplied);
-        records.set(keyOf(record), record);
-        return record;
-      }
-      async function exportRecords(query = {}, supplied) {
-        const page = await list({ ...query, before: query.before || query.cursor, limit: Math.min(500, query.limit || 500) }, supplied);
-        return { version: 1, exportedAt: (/* @__PURE__ */ new Date()).toISOString(), backend, ...page };
-      }
-      async function clear(kind, supplied) {
-        if (!KINDS.has(kind)) throw new Error("invalid metadata kind");
-        if (backend === "sqlite") {
-          await flush();
-          await request("clear", { kind }, supplied);
-        }
-        for (const [key, row] of records) if (row.kind === kind && visible(row, supplied)) records.delete(key);
-        return { ok: true };
-      }
-      function close() {
-        if (closingPromise) return closingPromise;
-        if (shutdown.is("closed")) return Promise.resolve();
-        shutdown.to("flushing");
-        return closingPromise = (async () => {
-          try {
-            if (backend === "sqlite" && (worker || queue.length)) {
-              await flush();
-              shutdown.to("closing");
-              await request("close");
-              await worker?.terminate();
-            }
-            lifecycle.to("closed");
-            info.ready = false;
-            shutdown.to("closed");
-          } catch (error) {
-            shutdown.to("open");
-            closingPromise = null;
-            throw error;
-          }
-        })();
-      }
-      return {
-        enabled: () => backend === "sqlite",
-        storageEnabled: () => backend === "sqlite",
-        ready: start,
-        status,
-        snapshot,
-        flush,
-        list,
-        get,
-        edit,
-        export: exportRecords,
-        clear,
-        close,
-        recordCall: (value, supplied) => enqueue("calls", value, supplied),
-        putJob: (value, supplied) => enqueue("jobs", value, supplied),
-        persistJob: (value, supplied) => enqueue("jobs", value, supplied),
-        putExecution: (value, supplied) => enqueue("executions", value, supplied)
-      };
-    }
-    var defaultStore;
-    var instance = () => defaultStore ||= createStore();
-    module2.exports = { createStore, LEGACY_OWNER, sqliteAvailable, ...Object.fromEntries(["enabled", "storageEnabled", "ready", "status", "snapshot", "flush", "list", "get", "edit", "export", "clear", "close", "recordCall", "putJob", "persistJob", "putExecution"].map((method) => [method, (...args) => instance()[method](...args)])) };
-  }
-});
-
 // lib/execution.js
 var require_execution = __commonJS({
   "lib/execution.js"(exports2, module2) {
@@ -107134,1180 +108360,163 @@ var require_execution = __commonJS({
   }
 });
 
-// lib/native-runner.js
-var require_native_runner = __commonJS({
-  "lib/native-runner.js"(exports2, module2) {
-    var crypto = require("node:crypto");
-    var A = require_access();
-    var E = require_execution();
-    function validate(target) {
-      const { worker, routes = [], environment: environment2, kind, principals } = target;
-      if (!/^[\w-]{1,64}$/.test(worker) || typeof worker !== "string" || target.runnerUrl || target.runnerToken)
-        throw Error("A native target needs exactly one worker and no legacy runner credentials");
-      const config = require_config().load().raw.execution;
-      if (!Object.hasOwn(config?.workers || {}, worker)) throw Error("Unknown native worker");
-      if (environment2) A.checkEnv(environment2);
-      if (!Array.isArray(principals) || !principals.includes(A.current().principalId))
-        throw A.deny("Native target requires an explicit principal grant");
-      if (!Array.isArray(routes) || routes.length > 8 || new Set(routes).size !== routes.length)
-        throw Error("Invalid native route list");
-      if (target.gradleBuildCache !== void 0 && (typeof target.gradleBuildCache !== "boolean" || target.gradleBuildCache && kind !== "local"))
-        throw Error("Gradle build cache requires a local target");
-      if (target.resolveDependencies && !routes.length) throw Error("Dependency downloads require reviewed routes");
-      if (kind === "local" && !routes.length && !Object.keys(target.env || {}).length) return;
-      if (kind !== "live-dev" || !routes.length || target.effects !== "read-only" || target.postgres || config.workers[worker].transport !== "openssh") throw Error("Only reviewed live-dev laptop routes are supported");
-      for (const id of routes) {
-        const route = config.routes?.[id];
-        if (route?.network === true && (routes.length !== 1 || Object.keys(target.env || {}).length))
-          throw Error("A laptop network requires a single reviewed route with no injected bindings");
-        if (typeof id !== "string" || !route || route.worker !== worker || route.environment !== environment2 || !target.dependencies?.some((d) => d.id === route.dependency && d.environment === environment2 && d.kind === (route.network === true ? "vpn-network" : "https") && d.access === "read-only"))
-          throw Error("Route must match a reviewed HTTPS or VPN network dependency on this worker");
-      }
-      for (const [k, v] of Object.entries(target.env || {})) {
-        if (!/^[A-Z_]+_URL$/.test(k) || typeof v !== "string" || !v.startsWith("https://"))
-          throw Error("Native targets accept only HTTPS URL bindings");
-      }
-    }
-    function configured() {
-      if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.DT_NATIVE_URL || "") || !process.env.DT_NATIVE_TOKEN)
-        throw Error("Native coordinator unavailable. Start with executor up. No local fallback.");
-    }
-    var restartMessage = "The paired configuration or credentials changed. Stop the laptop executor and restart it with executor.ps1 connect on Windows or ./executor up with the paired home on macOS. No PC restart is needed.";
-    async function configuration() {
-      try {
-        const { current } = await request("/configuration", "GET", void 0, 2500);
-        if (typeof current === "boolean") return current ? { current } : { current, reason: restartMessage };
-      } catch {
-      }
-      return { current: null, reason: "Cannot verify laptop settings. Use test_targets with probe set to the default target." };
-    }
-    async function request(route, method, data, timeout = 35e3) {
-      configured();
-      const response = await fetch(process.env.DT_NATIVE_URL + route, {
-        method,
-        redirect: "error",
-        signal: AbortSignal.timeout(timeout),
-        headers: { authorization: "Bearer " + process.env.DT_NATIVE_TOKEN, "content-type": "application/json" },
-        body: data && JSON.stringify(data)
-      });
-      if (!response.ok) {
-        const reason = (await response.text()).slice(0, 512);
-        if (/changed config/.test(reason)) throw Error(restartMessage);
-        throw Error("Native executor: " + reason);
-      }
-      return response.json();
-    }
-    function scope(workspace, target) {
-      return crypto.createHash("sha256").update(JSON.stringify([A.current().scopeKey, workspace, target])).digest("hex");
-    }
-    function jobOwner() {
-      const { scopeKey, webui } = A.current();
-      return crypto.createHash("sha256").update(JSON.stringify([scopeKey, webui?.user || null])).digest("hex");
-    }
-    function schedulingLane() {
-      const { principalId, webui } = A.current();
-      return { principal: crypto.createHash("sha256").update(JSON.stringify([principalId, webui?.user || null])).digest("hex"), story: jobOwner() };
-    }
-    var jobId = /^[a-zA-Z0-9]{8,64}$/;
-    var sameUser = (item) => (item.owner?.webui?.user || null) === (A.current().webui?.user || null);
-    function authorize(binding, { workspace, local } = {}, cache) {
-      A.checkTool("test_run");
-      if (workspace !== void 0 && binding.workspace !== workspace) throw Error("test job belongs to a different workspace");
-      if (local && !local.key.startsWith("tests:" + binding.workspace + ":")) throw A.deny();
-      if (!cache?.workspaces.has(binding.workspace)) {
-        require_workspace().checkId(binding.workspace, { recordUse: false });
-        cache?.workspaces.add(binding.workspace);
-      }
-      const t = cache?.targets.get(binding.target) || require_test_targets().resolve(binding.target);
-      cache?.targets.set(binding.target, t);
-      const key = scope(binding.workspace, binding.target);
-      if (binding.scope !== key || t.worker !== binding.worker) throw A.deny();
-      return t;
-    }
-    async function job(id, { cancel = false, workspace, local } = {}) {
-      if (!process.env.DT_NATIVE_URL || typeof id !== "string" || !jobId.test(id)) return null;
-      if (local && !sameUser(local)) throw A.deny();
-      if (local && !local.key?.startsWith("tests:")) return null;
-      const route = "/job/" + jobOwner() + "/" + id;
-      const binding = await request(route, "GET");
-      if (!binding) return null;
-      const t = authorize(binding, { workspace, local });
-      const key = binding.scope;
-      const v = await request(route + "/" + key, cancel ? "DELETE" : "GET");
-      if (v.remote.run !== binding.run || v.id !== id) throw A.deny();
-      if (t.metadata.manifestSha256 !== binding.targetRevision) v.remote.targetChanged = true;
-      const iso = (seconds) => new Date(seconds * 1e3).toISOString();
-      v.startedAt = local?.startedAt || iso(v.started);
-      if (!["running", "cancelling"].includes(v.state)) v.endedAt = iso(v.updated);
-      v.log = local?.log || v.remote.events.map((e) => iso(e.at) + " " + e.state);
-      if (local?.key) v.key = local.key;
-      if (v.state === "done" && local?.state === "done" && local.result?.execution?.host?.run === binding.run && local.result.execution.host.manifest === v.remote.manifest && local.result.outcome === v.result.outcome && ["passed", "failed", "errors", "skipped"].every((k) => local.result.counts?.[k] === v.result.counts[k])) {
-        v.result = local.result;
-      }
-      const privacy = require_execution_privacy();
-      return privacy.clean(v, (s) => privacy.mask(s, Object.values(t.env)));
-    }
-    async function controlJob(id, { cancel = false, reason } = {}) {
-      const J = require_jobs();
-      const local = J.get(id);
-      return await job(id, { local, cancel }) || (cancel ? J.cancel(id, reason) : local);
-    }
-    function executionContext(id) {
-      const record = E.get("job:" + id);
-      if (!record) return {};
-      const { parentId, revision, registryRevision, traceId, spanId, processId, startedAt } = record;
-      return { parentId, revision, registryRevision, traceId, spanId, processId, startedMs: Date.parse(startedAt) };
-    }
-    function executionView(record, binding, target, local) {
-      const { startedMs, endedMs, ...item } = record;
-      if (item.remote.run !== binding.run || item.id !== "job:" + item.job || item.workspace !== binding.workspace || item.target !== binding.target) throw A.deny();
-      if (target.metadata.manifestSha256 !== binding.targetRevision) item.remote.targetChanged = true;
-      const { principalId, storyId, scopeKey, multiUser, webui } = A.current();
-      item.owner = { principalId, storyId, scopeKey, multiUser, ...webui && { webui: { chat: webui.chat, user: webui.user } } };
-      item.title = item.tool = "tests in " + item.workspace;
-      item.parentId ??= local?.parentId ?? null;
-      item.startedAt = new Date(startedMs).toISOString();
-      if (endedMs !== void 0) item.endedAt = new Date(endedMs).toISOString();
-      item.ms = Math.max(0, (endedMs ?? Date.now()) - startedMs);
-      return item;
-    }
-    async function execution(id, { cancel = false, reason } = {}) {
-      const fallback = () => cancel ? E.cancel(id, reason) : E.get(id);
-      if (!process.env.DT_NATIVE_URL) return fallback();
-      const local = E.get(id);
-      if (local && !sameUser(local)) throw A.deny();
-      const key = typeof id === "string" && id.startsWith("job:") && id.slice(4);
-      if (!key || !jobId.test(key)) return fallback();
-      const route = "/" + jobOwner() + "/" + key;
-      const binding = await request("/job" + route, "GET");
-      if (!binding) return fallback();
-      const t = authorize(binding);
-      const record = await request("/execution" + route + "/" + binding.scope, cancel ? "DELETE" : "GET");
-      if (record.id !== id) throw A.deny();
-      const result = executionView(record, binding, t, local);
-      if (cancel) result.stopped = 0;
-      return result;
-    }
-    async function recent({ limit = 100, jobLimit = 0 } = {}) {
-      const J = require_jobs();
-      if (!process.env.DT_NATIVE_URL) return {
-        executions: limit ? E.list({ limit }) : [],
-        jobs: jobLimit ? J.list(jobLimit) : []
-      };
-      limit = Math.max(0, Math.min(500, limit));
-      const executions = new Map((limit ? E.list({ limit: 500 }) : []).filter(sameUser).map((e) => [e.id, e]));
-      const jobs = new Map((jobLimit ? J.list(100) : []).filter(sameUser).map((j) => [j.id, j]));
-      const ids = /* @__PURE__ */ new Set([...jobs.keys(), ...[...executions.keys()].filter((id) => id.startsWith("job:")).map((id) => id.slice(4))]);
-      const page = await request("/executions/" + jobOwner(), "POST", {
-        limit: Math.max(limit, jobLimit, 1),
-        jobs: [...ids].filter((id) => jobId.test(id))
-      });
-      for (const id of page.retired) {
-        executions.delete("job:" + id);
-        jobs.delete(id);
-      }
-      const cache = { workspaces: /* @__PURE__ */ new Set(), targets: /* @__PURE__ */ new Map() };
-      for (const { binding, execution: record } of page.items) {
-        const local = executions.get(record.id);
-        const prior = jobs.get(record.job);
-        executions.delete(record.id);
-        jobs.delete(record.job);
-        let target;
-        try {
-          target = authorize(binding, { local: prior }, cache);
-        } catch {
-          continue;
-        }
-        const v = executionView(record, binding, target, local);
-        if (limit) executions.set(v.id, v);
-        if (jobLimit) {
-          const { id, job: job2, source, kind, tool, children, resources, ...meta } = v;
-          jobs.set(job2, {
-            ...meta,
-            id: job2,
-            executionId: id,
-            log: [],
-            key: prior?.key,
-            cleanup: { state: v.state, children, resources, incomplete: Number(v.remote.cleanupPending) }
-          });
-        }
-      }
-      const newest = (rows, n) => [...rows.values()].sort((a, b) => String(b.startedAt || "").localeCompare(String(a.startedAt || ""))).slice(0, n);
-      return { executions: newest(executions, limit), jobs: newest(jobs, jobLimit) };
-    }
-    function serviceTargets() {
-      const targets = require_test_targets();
-      const pg = targets.resolve("lab-pg"), offline = targets.resolve("lab-offline");
-      if (pg.worker !== "lab" || offline.worker !== "lab" || !pg.metadata.postgres || offline.metadata.postgres || pg.metadata.kind !== "local" || offline.metadata.kind !== "local") throw Error("Use reviewed lab-pg and lab-offline Docker targets");
-    }
-    function serviceRequest(action) {
-      serviceTargets();
-      return request("/environment", "POST", { owner: schedulingLane().principal, action });
-    }
-    function environment(name, a) {
-      const { id, definition, expected_revision, idempotency_key, expected_generation } = a;
-      if (a.version === 1 || a.warm || a.worker || a.service || a.reveal_secrets || a.write_path || a.read_path || a.job)
-        throw Error("Unsupported option for a native dependency environment");
-      const selected = () => ({ op: id?.startsWith("native-def-") ? "definition" : "status", id });
-      switch (name) {
-        case "service_env_plan":
-          if (id && definition) throw Error("Select one definition or id");
-          return serviceRequest(id ? selected() : definition ? { op: "plan", definition } : { op: "catalog" });
-        case "service_env_save":
-          if (id !== void 0 && id !== "native-def-" + definition.name) throw Error("Native definition id must match its name");
-          return serviceRequest({ op: "save", definition, expected_revision });
-        case "service_env_start":
-          return serviceRequest({ op: "start", definition, idempotency_key });
-        case "service_env_status":
-          return serviceRequest(id ? selected() : { op: "list" });
-        case "service_env_logs":
-          return serviceRequest({ op: "logs", id, lines: a.lines });
-        case "service_env_bindings":
-          return serviceRequest({ op: "bindings", id });
-        case "service_env_control":
-          if (!Number.isSafeInteger(expected_generation)) throw Error("Provide expected_generation from service_env_status");
-          return serviceRequest({ op: "control", id, expected_generation, action: a.action, ttl_ms: a.ttl_ms });
-        case "service_env_request":
-          if (a.kind !== "observe" || !a.object || !Number.isSafeInteger(expected_generation) || Object.keys(a).some((k) => !["id", "kind", "object", "expected_generation", "limit", "timeout_ms", "all"].includes(k)))
-            throw Error("Use kind=observe with object and expected_generation for a native lease");
-          return serviceRequest({ op: "observe", id, expected_generation, object: a.object });
-        default:
-          throw Error("Unsupported native environment action");
-      }
-    }
-    async function checkLease(a) {
-      const ref = a.service_lease;
-      if (a.target !== "lab-offline" || a.remote_run || a.remote_history || a.job || a.postgres || a.fixture_bindings || a.fixture_template || a.fixture_runtime || a.fixture_path || a.db || a.ddl_path)
-        throw Error("Use service_lease on lab-offline without another database, fixture or live target");
-      const { service_lease: bound } = await require_tools().call("service_env_bindings", { id: ref.id });
-      if (!bound || bound.id !== ref.id || bound.generation !== ref.generation || bound.binding !== ref.binding)
-        throw Error("Stale or incorrect service_lease, read service_env_bindings again");
-    }
-    function reportInfo(status) {
-      const admission = { ...status.lease && { serviceLease: status.lease }, ...status.admission && { admission: status.admission }, ...status.postgres && { postgres: status.postgres } };
-      if (!status.artifact || status.cleanup_pending) return admission;
-      const { sha256, bytes, parts } = status.artifact;
-      return {
-        ...admission,
-        reportBundle: { sha256, bytes, parts: parts.length, source: status.cached ? "coordinator" : "worker" },
-        ...Number.isInteger(status.gradle_compile_hits) && { gradleCompileHits: status.gradle_compile_hits }
-      };
-    }
-    async function run({ id, nativeJob, serviceLease, postgres, root, target, tool, module: module3, selectors, timeoutMs, log }) {
-      const run2 = crypto.randomBytes(32).toString("hex");
-      const key = scope(id, target.metadata.id);
-      const route = "/run/" + key + "/" + run2;
-      const signal = E.signal();
-      const cancel = () => request(route, "DELETE").catch(() => log("Remote cancellation pending: " + run2));
-      const deadline = Date.now() + Math.min(timeoutMs, 36e5) + 6e4;
-      log("Native run " + run2);
-      E.check();
-      signal?.addEventListener("abort", cancel, { once: true });
-      try {
-        const repository = require_buildenv().remoteGradle(target.metadata.id, tool);
-        const receipt = await request("/build", "POST", {
-          ...repository && { repository },
-          ...serviceLease && { lease: serviceLease },
-          run: run2,
-          scope: key,
-          root,
-          target: target.metadata.id,
-          worker: target.worker,
-          tool,
-          module: module3,
-          selectors,
-          timeout_ms: timeoutMs,
-          bindings: target.env,
-          ...postgres && { database: postgres },
-          ...process.env.DT_NATIVE_ADMISSION === "1" && { lane: schedulingLane() },
-          ...nativeJob && { job: { context: executionContext(nativeJob), owner: jobOwner(), job: nativeJob, workspace: id, targetRevision: target.metadata.manifestSha256, profile: tool } }
-        }, Math.max(6e4, Math.min(timeoutMs, 36e5)));
-        log("Uploaded " + receipt.uploaded + " of " + receipt.files + " source blobs");
-        if (receipt.acknowledged === false) log("Waiting for confirmation of the original dispatch " + run2);
-        let last;
-        for (; ; ) {
-          E.check();
-          if (Date.now() > deadline) throw Error("Worker outcome unknown, inspect " + run2);
-          let status;
-          try {
-            status = await request(route + "?profile=" + tool, "GET");
-          } catch (error) {
-            log("Waiting for worker reconnect: " + error.message);
-            await require_limit().sleep(2e3, signal);
-            continue;
-          }
-          const msg = status.state + " " + status.message + " " + status.output.trim().split("\n").at(-1).slice(-180);
-          if (last !== msg) {
-            log(msg);
-            last = msg;
-          }
-          if (!["running", "queued"].includes(status.state)) {
-            if (status.state === "cancelled") throw E.abortError("Worker " + run2 + " cancelled");
-            if (status.state !== "finished" && status.state !== "timeout") throw Error("Worker " + run2 + " " + status.state + ": " + status.message);
-            if (!Array.isArray(status.cases)) throw Error("Native coordinator did not supply verified test cases");
-            const runner = { placement: "remote", worker: target.worker, run: run2, generation: receipt.generation, manifest: receipt.manifest, sourceRevision: receipt.revision, uploaded: receipt.uploaded, files: receipt.files, ...reportInfo(status) };
-            return {
-              runner,
-              code: status.code ?? -1,
-              ms: status.elapsed_ms,
-              killed: status.state === "timeout",
-              out: status.output,
-              cases: status.cases
-            };
-          }
-          await require_limit().sleep(500, signal);
-        }
-      } catch (e) {
-        if (signal?.aborted) await cancel();
-        e.message += " (native run " + run2 + ")";
-        throw e;
-      } finally {
-        signal?.removeEventListener("abort", cancel);
-      }
-    }
-    async function inspect({ workspace, target, remote_run, remote_cancel, remote_after = 0 }) {
-      require_workspace().checkId(workspace);
-      const t = require_test_targets().resolve(target);
-      if (!t.worker || !/^[a-f0-9]{64}$/.test(remote_run)) throw Error("A worker target and valid remote run are required");
-      if (!Number.isSafeInteger(remote_after) || remote_after < 0) throw Error("Invalid remote event cursor");
-      const route = "/run/" + scope(workspace, target) + "/" + remote_run;
-      const s = await request(remote_cancel ? route : route + "?after=" + remote_after, remote_cancel ? "DELETE" : "GET");
-      const events = s.events || [];
-      const privacy = require_execution_privacy();
-      return privacy.clean({
-        workspace,
-        target,
-        remote_run,
-        state: s.state,
-        code: s.code,
-        ms: s.elapsed_ms,
-        message: s.message,
-        cleanupPending: s.cleanup_pending,
-        tail: s.output.slice(-4e3),
-        reports: s.reports,
-        ...reportInfo(s),
-        ...!remote_cancel && { events, nextAfter: events.at(-1)?.seq ?? remote_after }
-      }, (v) => privacy.mask(v, Object.values(t.env)));
-    }
-    async function probe(id, tool = "gradle", workspace) {
-      const target = require_test_targets().resolve(id);
-      if (!target.worker || !["node", "gradle", "maven"].includes(tool))
-        throw Error("Probe requires a native worker target and node, gradle or maven");
-      let database_owner;
-      if (workspace !== void 0) {
-        A.checkTool("test_run");
-        require_workspace().checkId(workspace);
-        if (!target.metadata.postgres) throw Error("List saved databases with a PostgreSQL target");
-        database_owner = crypto.createHash("sha256").update("postgres-v1/" + scope(workspace, id) + "/" + schedulingLane().principal).digest("hex");
-      }
-      const result = await request("/probe", "POST", { target: id, worker: target.worker, tool, bindings: target.env, database_owner }, 4e4);
-      if (result.gradleRepositorySupported !== void 0) {
-        const details = {};
-        const repo = require_buildenv().remoteGradle(id, tool, details);
-        result.gradleRepository = { ...details, properties: Object.keys(repo?.properties || {}), variables: Object.keys(repo?.env || {}) };
-        if (repo && !result.gradleRepositorySupported) result.ready = false;
-      }
-      return result;
-    }
-    async function history({ workspace, target }) {
-      require_workspace().checkId(workspace);
-      const t = require_test_targets().resolve(target);
-      if (!t.worker) throw Error("Remote history requires a worker target");
-      const result = await request("/history/" + scope(workspace, target), "GET");
-      return { workspace, target, ...result };
-    }
-    module2.exports = { configuration, environment, checkLease, run, job, controlJob, execution, recent, configured, validate, inspect, probe, history };
-  }
-});
-
-// lib/test-targets.js
-var require_test_targets = __commonJS({
-  "lib/test-targets.js"(exports2, module2) {
-    var crypto = require("crypto");
-    var os = require("os");
-    function stable(value) {
-      if (Array.isArray(value)) return "[" + value.map(stable).join(",") + "]";
-      if (value && typeof value === "object") return "{" + Object.keys(value).filter((k) => value[k] !== void 0).sort().map((k) => JSON.stringify(k) + ":" + stable(value[k])).join(",") + "}";
-      return JSON.stringify(value);
-    }
-    var digest = (value) => crypto.createHash("sha256").update(stable(value)).digest("hex");
-    var modes = ["fresh", "persistent", "template"];
-    function postgresPolicy(manifest) {
-      const allowed = manifest.postgresModes === void 0 ? modes : manifest.postgresModes;
-      if (!Array.isArray(allowed) || !allowed.includes("fresh") || allowed.some((m) => !modes.includes(m)))
-        throw Error("postgresModes must include fresh and may include persistent and template");
-      return { modes: allowed, default: "fresh", scope: "user, workspace and target", maxSnapshotMiB: 32 };
-    }
-    function postgresChoice(choice, policy) {
-      if (choice === void 0) return;
-      if (!policy || !choice || !policy.modes.includes(choice.mode))
-        throw Error("Select an allowed postgres mode on a reviewed Docker PostgreSQL target such as lab-pg");
-      const { mode, seed_path, name, revision, ttl_ms, prepare_only } = choice;
-      if (Object.keys(choice).some((k) => !["mode", "seed_path", "name", "revision", "ttl_ms", "prepare_only"].includes(k)))
-        throw Error("Unknown postgres option");
-      if (mode === "fresh" ? name !== void 0 : typeof name !== "string" || !/^[a-zA-Z0-9_-]{1,48}$/.test(name))
-        throw Error("persistent and template require a simple name, fresh never uses one");
-      if (seed_path !== void 0 && (typeof seed_path !== "string" || !/\.(?:sql|dump)$/.test(seed_path) || /[\\:]/.test(seed_path) || seed_path.split("/").some((s) => ["", ".", ".."].includes(s))))
-        throw Error("seed_path must be a relative workspace .sql or .dump file");
-      if (revision !== void 0 && (mode === "fresh" || typeof revision !== "string" || !(mode === "persistent" && revision === "new") && !/^[a-f0-9]{64}$/.test(revision)))
-        throw Error("Use revision=new for create-only or pin an existing PostgreSQL revision");
-      if (ttl_ms !== void 0 && (mode !== "persistent" || !Number.isInteger(ttl_ms) || ttl_ms < 6e4 || ttl_ms > 6048e5))
-        throw Error("Persistent database ttl_ms must be 60000..604800000");
-      if (prepare_only !== void 0 && (typeof prepare_only !== "boolean" || prepare_only && (mode !== "persistent" || !seed_path)))
-        throw Error("prepare_only requires persistent and seed_path");
-    }
-    function resolve2(id = "local", { env, fixturePath, fixtureRuntime, db, postgres, inspection = false } = {}) {
-      const cfg = require_config().getTests();
-      const configured = cfg.targets || {};
-      const manifest = configured[id] || (id === "local" ? { reviewed: true, kind: "local", dependencies: [], effects: "workspace-and-scratch", runnerUrl: cfg.runnerUrl } : null);
-      if (!manifest) throw new Error(`unknown test target ${id}; test_targets lists reviewed execution targets`);
-      if (manifest.reviewed !== true) throw new Error(`test target ${id} is not reviewed`);
-      if (!["local", "captured-dev", "live-dev"].includes(manifest.kind)) throw new Error(`invalid test target kind ${manifest.kind}`);
-      const worker = manifest.worker;
-      if (!worker && process.env.DT_NATIVE_URL && (webui() || require_access().current().role !== "admin"))
-        throw require_access().deny("This account cannot run workspace code on the laptop. Omit target in test_run to use the paired PC native worker, or see test_targets.");
-      if (Object.hasOwn(manifest, "worker")) {
-        require_native_runner().validate(manifest);
-        if (fixturePath || fixtureRuntime || db) throw Error("The PC cannot mount a laptop database or fixture. Omit db, ddl_path, fixture_path and fixture_runtime. For an isolated PC database use postgres with mode=fresh and optional seed_path on a supported target.");
-        if (!inspection) require_native_runner().configured();
-      } else if (manifest.routes !== void 0) throw Error("Only a native worker target accepts routes");
-      if (!inspection && manifest.kind === "captured-dev" && !fixturePath && !fixtureRuntime) throw new Error(`test target ${id} requires fixture_path or fixture_runtime with captured source provenance`);
-      if (manifest.kind === "live-dev") {
-        if (manifest.allowLive !== true || !manifest.runnerUrl && !worker || !manifest.environment || !manifest.deployment?.revision || !manifest.dependencies?.length || !manifest.effects) throw new Error(`live-dev target ${id} requires allowLive, runnerUrl, environment, deployment.revision, dependencies and effects`);
-        if (fixturePath || fixtureRuntime || db) throw new Error("live-dev target cannot replace its declared dependencies with a scratch fixture or DDL database");
-        if (env && env !== manifest.environment) throw new Error(`catalog environment ${env} conflicts with target environment ${manifest.environment}`);
-      }
-      for (const dep of manifest.dependencies || []) if (!dep.id || !dep.kind || !dep.environment || !["read-only", "sandbox-write"].includes(dep.access)) throw new Error(`test target ${id} has an incomplete dependency declaration`);
-      const runnerUrl = manifest.runnerUrl || null;
-      if (runnerUrl && !/^https?:\/\//.test(runnerUrl)) throw new Error("target runnerUrl must be HTTP(S)");
-      if (runnerUrl) {
-        const endpoint = new URL(runnerUrl);
-        if (endpoint.username || endpoint.password) throw new Error("target runnerUrl must not contain embedded credentials; use runnerToken");
-      }
-      if (fixtureRuntime && (manifest.kind === "live-dev" || runnerUrl)) throw new Error("fixture_runtime requires a local or captured-dev target executing on this host");
-      let policy = worker && manifest.postgres === true && manifest.kind === "local" && require_config().load().raw.execution.workers[worker].transport === "openssh" ? postgresPolicy(manifest) : null;
-      if (webui() && ["lab-executor", "lab-vpn"].includes(id) && worker === "lab" && manifest.kind === "live-dev" && manifest.routes?.length === 1 && require_config().load().raw.execution.routes[manifest.routes[0]].network === true) {
-        const pg = configured["lab-pg"];
-        if (pg?.worker === "lab" && pg.postgres === true && pg.kind === "local" && pg.reviewed === true && !pg.resolveDependencies && pg.principals?.includes("lab-ui")) {
-          const scratch = resolve2("lab-pg", { inspection: true }).metadata.postgres;
-          if (scratch) policy = { ...scratch, default: "none", optional: true, scope: "user, workspace, target and environment" };
-        }
-      }
-      postgresChoice(postgres, policy);
-      const metadata = {
-        ...policy && { postgres: policy },
-        ...worker && {
-          network: !manifest.routes?.length ? "offline" : require_config().load().raw.execution.routes[manifest.routes[0]].executorRouting ? "executor DNS and TCP" : "pinned VPN",
-          dependencyDownloads: manifest.resolveDependencies === true
-        },
-        id,
-        kind: manifest.kind,
-        manifestSha256: digest(manifest),
-        environment: manifest.environment || null,
-        sourceEnvironment: env || null,
-        deployment: manifest.deployment ? Object.fromEntries(["service", "revision", "version", "imageDigest"].filter((k) => manifest.deployment[k] !== void 0).map((k) => [k, manifest.deployment[k]])) : null,
-        host: worker ? { placement: "remote", worker } : runnerUrl ? { placement: "remote", origin: new URL(runnerUrl).origin } : { placement: "local", hostname: os.hostname() },
-        dependencies: (manifest.dependencies || []).map(({ id: id2, kind, environment, access }) => ({ id: id2, kind, environment, access })),
-        effects: manifest.effects || "workspace-and-scratch",
-        isolation: worker ? require_config().load().raw.execution.workers[worker].transport === "trusted-local" ? "trusted local process, no sandbox" : "worker Docker container" : "build process with cleaned environment; host filesystem and network are not sandboxed by this profile",
-        attestation: { deploymentVerified: false, runtimeReadsVerified: false },
-        provenance: manifest.kind === "live-dev" ? "configured live deployment and dependencies; execution is not a deployment attestation" : fixturePath ? "captured fixture replay on isolated dependencies" : db ? "scratch database from catalog or saved DDL" : "project local dependencies; env alone does not select a live deployment"
-      };
-      return { metadata, ...worker ? { worker } : {}, env: { ...manifest.env || {} }, runnerUrl, runnerToken: manifest.runnerToken || cfg.runnerToken, requireRunner: !!(runnerUrl || worker), forceLocal: !runnerUrl && !worker };
-    }
-    function webui() {
-      const who = require_access().current();
-      return !!process.env.DT_NATIVE_URL && who.principalId === "lab-ui";
-    }
-    function defaultTarget() {
-      if (!webui()) return "local";
-      const cfg = require_config().load().raw.tests;
-      return cfg?.webuiTarget ?? "lab-offline";
-    }
-    function isWorker(id = defaultTarget()) {
-      return !!require_config().load().raw.tests?.targets?.[id]?.worker;
-    }
-    function buildAccess() {
-      const A = require_access(), who = A.current(), C = require_config();
-      const enabled = require_tools().enabled(C.getTools());
-      function status(name) {
-        try {
-          A.checkTool(name);
-        } catch {
-          return "not granted to this account";
-        }
-        return enabled({ name, group: "code" }) ? "enabled" : "disabled in home tool settings";
-      }
-      const names = ["workspace_create", "workspace_open", "workspace_resume", "workspace_write", "workspace_terminal", "test_run", "test_targets"];
-      return {
-        account: who.principalId,
-        role: who.role,
-        environments: C.envNames(),
-        tools: Object.fromEntries(names.map((name) => [name, status(name)]))
-      };
-    }
-    function selection() {
-      const id = defaultTarget();
-      const target = require_config().load().raw.tests?.targets?.[id];
-      const info = {
-        defaultTarget: id,
-        access: buildAccess(),
-        usage: "Call test_run with workspace only for all tests. A target selects where tests run and which network and services they can use. Omit it for the default."
-      };
-      if (!webui()) return info;
-      return { ...info, ...!target?.routes?.length && {
-        networkSetup: "Offline. For Nexus restart the laptop with executor.ps1 connect -Builder pc -ExecutorNetwork."
-      } };
-    }
-    function list() {
-      const cfg = require_config().getTests();
-      const ids = webui() ? [.../* @__PURE__ */ new Set([defaultTarget(), ...Object.keys(cfg.targets || {}).filter((id) => cfg.targets[id]?.worker)])] : ["local", ...Object.keys(cfg.targets || {}).filter((id) => id !== "local")];
-      return ids.map((id) => {
-        try {
-          const metadata = resolve2(id, { inspection: true }).metadata;
-          return { ...metadata, available: true, availability: "manifest-valid; runner/dependency reachability checked on execution", ...metadata.kind === "captured-dev" ? { requiredOneOf: ["fixture_path", "fixture_runtime"] } : {} };
-        } catch (e) {
-          return { id, kind: cfg.targets?.[id]?.kind, available: false, reason: e.message };
-        }
-      });
-    }
-    function jobKey(args) {
-      const clean = { ...args };
-      delete clean.job;
-      delete clean.all;
-      const cfg = require_config().getTests();
-      let workspace;
-      try {
-        const m = require_workspace().checkId(args.workspace);
-        workspace = { sha: m.sha, path: m.path, contents: require_testrun().fingerprint(m.path, { includeTests: true }) };
-      } catch {
-      }
-      return `tests:${args.workspace}:${digest({ args: clean, cfg, workspace })}`;
-    }
-    module2.exports = { webui, isWorker, buildAccess, defaultTarget, selection, postgresPolicy, postgresChoice, resolve: resolve2, list, stable, digest, jobKey };
-  }
-});
-
-// lib/config.js
-var require_config = __commonJS({
-  "lib/config.js"(exports2, module2) {
+// lib/util.js
+var require_util2 = __commonJS({
+  "lib/util.js"(exports2, module2) {
     var fs3 = require("fs");
     var path3 = require("path");
-    var { AsyncLocalStorage } = require("async_hooks");
-    var configContext = new AsyncLocalStorage();
-    var lastGood = null;
-    var lastError = null;
-    var activeRevision = null;
-    var BUNDLED = path3.basename(__dirname) !== "lib";
-    var ROOT = BUNDLED ? __dirname : path3.join(__dirname, "..");
-    var session = process[Symbol.for("dt.native.session")];
-    delete process[Symbol.for("dt.native.session")];
-    var CONFIG_DIR = path3.resolve(process.env.DT_HOME || process.env.DT_CONFIG_DIR || (BUNDLED ? path3.join(ROOT, "..") : ROOT));
-    var workers = require("node:worker_threads");
-    if (session) {
-      workers.setEnvironmentData("dt.native.data", session.data);
-      workers.setEnvironmentData("dt.native.config", session.config);
-    }
-    var connection = workers.getEnvironmentData("dt.native.config");
-    var HOME = workers.getEnvironmentData("dt.native.data") || CONFIG_DIR;
-    var CONFIG_FILE = path3.join(CONFIG_DIR, "config.json");
-    var SECRETS_FILE = path3.join(CONFIG_DIR, ".env");
-    var LINK = path3.join(CONFIG_DIR, "source-home");
-    var ENVS_FILE = path3.join(CONFIG_DIR, "envs.json");
-    var NOT_ENVS = /* @__PURE__ */ new Set(["personal", "browser", "example"]);
-    var PATHS = {
-      cache: path3.resolve(process.env.DT_CACHE_DIR || path3.join(HOME, "cache")),
-      repos: path3.resolve(process.env.DT_REPOS_DIR || path3.join(HOME, "repos")),
-      passports: path3.resolve(process.env.DT_PASSPORTS_DIR || path3.join(HOME, "passports")),
-      plugins: path3.resolve(process.env.DT_PLUGINS_DIR || path3.join(CONFIG_DIR, "plugins")),
-      scripts: path3.resolve(process.env.DT_SCRIPTS_DIR || path3.join(CONFIG_DIR, "scripts")),
-      views: path3.resolve(process.env.DT_VIEWS_DIR || path3.join(CONFIG_DIR, "views")),
-      work: path3.resolve(process.env.DT_WORK_DIR || path3.join(HOME, "work")),
-      // build helpers the runner needs too (dt's JUnit launcher); a volume shared with it in compose
-      build: path3.resolve(process.env.DT_BUILD_DIR || path3.join(process.env.DT_CACHE_DIR || path3.join(HOME, "cache"), "build"))
-    };
-    var LOG_FIELDS = { time: "@timestamp", message: "message", service: "service.name", level: "log.level", trace: "trace.id" };
-    function parseEnvFile(file) {
-      const vars = {};
-      if (!fs3.existsSync(file)) return vars;
-      for (const line of fs3.readFileSync(file, "utf8").split(/\r?\n/)) {
-        const m = line.match(/^\s*(?:export\s+)?([\w.]+)\s*=\s*(.*)\s*$/);
-        if (!m) continue;
-        let v = m[2];
-        if (/^(['"]).*\1$/.test(v)) v = v.slice(1, -1);
-        else v = v.replace(/\s+#.*$/, "");
-        vars[m[1]] = v;
-      }
-      return vars;
-    }
-    function interpolate(value, vars) {
-      if (Array.isArray(value)) return value.map((v) => interpolate(v, vars));
-      if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, interpolate(v, vars)]));
-      if (typeof value !== "string" || !value.includes("${")) return value;
-      const lone = /^\$\{[^}]*\}$/.test(value) || /^\$\{\w+:-\$\{.*\}\}$/.test(value);
-      let out2 = "", i = 0;
-      while (i < value.length) {
-        const start = value.indexOf("${", i);
-        if (start < 0) {
-          out2 += value.slice(i);
-          break;
-        }
-        out2 += value.slice(i, start);
-        let depth = 0, end = start;
-        for (let j = start; j < value.length; j++) {
-          if (value.startsWith("${", j)) {
-            depth++;
-            j++;
-          } else if (value[j] === "}" && --depth === 0) {
-            end = j;
-            break;
-          }
-        }
-        if (depth !== 0) {
-          out2 += value.slice(start);
-          break;
-        }
-        const inner = value.slice(start + 2, end);
-        const m = inner.match(/^(\w+)(?::-([\s\S]*))?$/);
-        if (m) {
-          const v = vars(m[1]);
-          out2 += v !== void 0 && v !== "" ? v : m[2] !== void 0 ? interpolate(m[2], vars) ?? "" : "";
-        } else out2 += value.slice(start, end + 1);
-        i = end + 1;
-      }
-      return lone && out2 === "" ? null : out2;
-    }
-    var state = null;
-    var lifecycle = require_state_machine2().create(require_lifecycles().config);
-    function secretsVars() {
-      return { ...parseEnvFile(path3.join(CONFIG_DIR, ".env.browser")), ...parseEnvFile(path3.join(CONFIG_DIR, ".env.personal")), ...parseEnvFile(SECRETS_FILE) };
-    }
-    var checkedAt = 0;
-    var sig = null;
-    function signature(active = state) {
-      const files = [CONFIG_FILE, SECRETS_FILE, ENVS_FILE, path3.join(CONFIG_DIR, ".env.personal"), path3.join(CONFIG_DIR, ".env.browser")];
-      if (active?.linkedRoot && !connection) {
-        const root = active.linkedRoot;
-        files.push(LINK, ...["config.json", ".env", ".env.personal", ".env.browser"].map((f) => path3.join(root, f)));
-      }
-      if (active?.format === "config.json") {
-        const root = active.linkedRoot || CONFIG_DIR;
-        for (const [name, def] of Object.entries(active.raw.envs || {})) {
-          if (!/^[\w-]+$/.test(name)) continue;
-          const selected = def?.envFiles ?? (def?.envFile ? [def.envFile] : require_home_env().candidates(name));
-          if (Array.isArray(selected)) {
-            for (const file of selected)
-              if (typeof file === "string" && !file.split(/[\\/]/).includes("..")) files.push(path3.join(root, file));
+    var { PATHS } = require_config();
+    var CACHE2 = PATHS.cache;
+    async function pool(items, n, fn) {
+      const out2 = new Array(items.length);
+      let next = 0;
+      const cursor = require_state_machine2().create(require_lifecycles().enumeration, items.length ? "available" : "exhausted");
+      async function worker() {
+        while (!cursor.terminal) {
+          require_execution().check();
+          const i = next++;
+          if (next === items.length) cursor.to("exhausted");
+          try {
+            out2[i] = { item: items[i], value: await fn(items[i], i) };
+          } catch (error) {
+            out2[i] = { item: items[i], error };
           }
         }
       }
-      try {
-        for (const f of fs3.readdirSync(CONFIG_DIR)) if (/^\.env\.[\w-]+$/.test(f)) files.push(path3.join(CONFIG_DIR, f));
-      } catch {
-      }
-      return files.map((f) => {
+      await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker));
+      return out2;
+    }
+    async function http2(url, options = {}) {
+      const O = require_observations();
+      let observation, facts = {};
+      if (options.observe) {
+        let endpoint;
         try {
-          const s = fs3.statSync(f);
-          return `${f}:${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`;
+          endpoint = new URL(url).origin;
         } catch {
-          return "";
         }
-      }).join("|");
-    }
-    function checkFresh() {
-      const now = Date.now();
-      if (now - checkedAt < 1e3) return;
-      checkedAt = now;
-      const s = signature();
-      if (sig !== null && s !== sig) {
-        lifecycle.to("stale");
-        state = null;
-        for (const k of Object.keys(envCache)) delete envCache[k];
+        observation = O.start({ kind: "model", name: "completion", source: options.observe.purpose, purpose: options.observe.purpose, model: options.body?.model, endpoint, requestBytes: Buffer.byteLength(typeof options.body === "string" ? options.body : JSON.stringify(options.body || {})) });
       }
-      sig = s;
+      const request = async () => {
+        try {
+          const value = await httpRequest(url, { ...options, onHeaders: (status) => {
+            facts.httpStatus = status;
+            require_telemetry().annotate({ "http.response.status_code": status });
+            if (status >= 400) facts.errorCode = "HTTP_" + status;
+            facts.headersMs = Date.now() - observation.row.startedAt;
+          }, onBody: (bytes) => {
+            facts.responseBytes = bytes;
+          }, observe: !!observation });
+          const usage = O.usage(value);
+          if (options.observe) require_telemetry().annotate({ "gen_ai.usage.input_tokens": usage.inputTokens, "gen_ai.usage.output_tokens": usage.outputTokens });
+          observation?.end(null, { ...facts, ...usage, error: !!value?.error, errorCode: value?.error ? "UPSTREAM_ERROR" : facts.errorCode });
+          return value;
+        } catch (error) {
+          observation?.end(error, facts);
+          throw error;
+        }
+      };
+      return require_telemetry().run("http.client", { "dt.kind": options.observe ? "model" : "network", "http.request.method": options.method || "GET", ...options.observe ? { "gen_ai.operation.name": options.observe.purpose === "docs.embed" ? "embeddings" : "chat", "gen_ai.request.model": options.body?.model, "dt.model.purpose": options.observe.purpose } : {} }, () => observation ? observation.run(request) : request());
     }
-    function load() {
-      if (configContext.getStore()) return configContext.getStore();
-      checkFresh();
-      if (state) return state;
-      lifecycle.to("validating");
+    async function httpRequest(url, { method = "GET", body, headers = {}, auth, timeout = 3e4, raw = false, signal, onHeaders, onBody, observe } = {}) {
+      const h = { ...headers };
+      if (auth && auth.user) h.authorization = "Basic " + Buffer.from(`${auth.user}:${auth.pass || ""}`).toString("base64");
+      if (body !== void 0 && typeof body !== "string") {
+        body = JSON.stringify(body);
+        h["content-type"] ??= "application/json";
+      }
+      const E = require_execution();
+      E.check();
+      const signals = [signal, E.signal(), AbortSignal.timeout(timeout)].filter(Boolean);
+      const lifecycle = require_state_machine2().create(require_lifecycles().http);
+      let res;
       try {
-        const secrets = connection ? {} : secretsVars();
-        const lookup = (extra = {}) => (k) => extra[k] ?? secrets[k] ?? process.env[k];
-        let candidate;
-        if (connection || fs3.existsSync(CONFIG_FILE)) {
-          let raw = connection || JSON.parse(fs3.readFileSync(CONFIG_FILE, "utf8").replace(/^\uFEFF/, ""));
-          let linkedRoot, envVars;
-          if (connection || raw?.execution?.workers?.lab && fs3.existsSync(LINK)) {
-            linkedRoot = connection ? CONFIG_DIR : fs3.realpathSync(fs3.readFileSync(LINK, "utf8").trim());
-            const source = require_home_env().linked(linkedRoot, raw, parseEnvFile, { session: !!connection, interpolate });
-            for (const k of Object.keys(secrets)) if (!source.credentials.includes(k)) delete secrets[k];
-            Object.assign(secrets, source.secrets);
-            raw = source.raw;
-            envVars = source.envVars;
-          } else if (workers.getEnvironmentData("dt.operatorCommand") && raw?.server?.accessTokens !== void 0) {
-            raw.server.accessTokens = require_home_env().applicationTokens(raw.server.accessTokens, (value) => interpolate(value, lookup()));
-          }
-          if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Config must be an object");
-          if (raw.envs !== void 0 && (!raw.envs || typeof raw.envs !== "object" || Array.isArray(raw.envs))) throw new Error("envs must be an object");
-          validateCandidate(raw, lookup());
-          candidate = { format: "config.json", raw, secrets, lookup, linkedRoot, envVars };
-        } else candidate = { format: "legacy", raw: legacyRaw(), secrets, lookup };
-        candidate.envCache = {};
-        sig = signature(candidate);
-        candidate.revision = require("crypto").createHash("sha256").update(sig).digest("hex").slice(0, 24);
-        lifecycle.to("ready");
-        state = lastGood = candidate;
-        lastError = null;
-        activeRevision = candidate.revision;
-        return state;
+        res = await fetch(url, { method, body, headers: h, signal: AbortSignal.any(signals) });
+      } catch (e) {
+        lifecycle.to("failed");
+        E.check();
+        const c = e.cause;
+        throw new Error(`${method} ${url} -> ${e.name === "TimeoutError" ? `timeout ${timeout}ms` : c && (c.code || c.message) || e.message}`);
+      }
+      lifecycle.to("reading");
+      if (observe) onHeaders(res.status);
+      try {
+        const text = await res.text();
+        E.check();
+        if (observe) onBody(Buffer.byteLength(text));
+        if (!res.ok) {
+          const delay = res.headers.get("retry-after"), ms = res.headers.get("retry-after-ms");
+          const retryAfterMs = ms && /^\d+$/.test(ms) ? Number(ms) : delay && /^\d+(?:\.\d+)?$/.test(delay) ? Number(delay) * 1e3 : delay ? Math.max(0, Date.parse(delay) - Date.now()) : 0;
+          throw Object.assign(new Error(`${method} ${url} -> ${res.status} ${text.slice(0, 300)}`), { statusCode: res.status, retryAfterMs: Number.isFinite(retryAfterMs) ? Math.min(3e5, retryAfterMs) : 0 });
+        }
+        if (raw) {
+          lifecycle.to("completed");
+          return text;
+        }
+        try {
+          const value = JSON.parse(text);
+          lifecycle.to("completed");
+          return value;
+        } catch {
+          throw new Error(`${method} ${url} -> not JSON: ${text.slice(0, 200)}`);
+        }
       } catch (error) {
-        lifecycle.to("rejected");
-        lastError = { at: (/* @__PURE__ */ new Date()).toISOString(), message: "Invalid configuration: " + (error instanceof SyntaxError ? "invalid JSON" : error.message) };
-        if (lastGood) {
-          state = lastGood;
-          return state;
-        }
-        throw new Error(lastError.message);
+        if (!lifecycle.terminal) lifecycle.to("failed");
+        throw error;
       }
     }
-    function pin(snapshot2, fn) {
-      return configContext.run(snapshot2, fn);
-    }
-    function live(fn) {
-      return configContext.run(null, fn);
-    }
-    function snapshot() {
-      const s = load();
-      for (const env of envNames2()) getEnv2(env);
-      return s;
-    }
-    function serializeSnapshot(value = load()) {
-      return { format: value.format, raw: value.raw, secrets: value.secrets, revision: value.revision, envCache: value.envCache, linkedRoot: value.linkedRoot, envVars: value.envVars };
-    }
-    function restoreSnapshot(value) {
-      const secrets = value.secrets || {};
-      return { ...value, lookup: (extra = {}) => (k) => extra[k] ?? secrets[k] ?? process.env[k], envCache: value.envCache || {} };
-    }
-    function generation() {
-      try {
-        load();
-      } catch {
-      }
-      return { revision: activeRevision, state: lifecycle.state, lastError };
-    }
-    function reload() {
-      lifecycle.to("stale");
-      state = null;
-      checkedAt = 0;
-      sig = null;
-      for (const k of Object.keys(envCache)) delete envCache[k];
-    }
-    function legacyRaw() {
-      let envs = null;
-      if (fs3.existsSync(ENVS_FILE)) envs = JSON.parse(fs3.readFileSync(ENVS_FILE, "utf8"));
-      else {
-        envs = {};
-        let files = [];
-        try {
-          files = fs3.readdirSync(HOME);
-        } catch {
-        }
-        for (const f of files) {
-          const m = f.match(/^\.env\.([\w-]+)$/);
-          if (m && !NOT_ENVS.has(m[1])) envs[m[1]] = {};
-        }
-        if (!Object.keys(envs).length) envs.dev = {};
-      }
-      const ref = (name, def) => name ? `\${${name}${def ? `:-${def}` : ""}}` : def ?? null;
-      const out2 = { envs: {} };
-      for (const [name, def] of Object.entries(envs)) {
-        const es = { hostsVar: "ELASTICSEARCH_HOSTS", userVar: "ELASTICSEARCH_USER", passVar: "ELASTICSEARCH_PASS", hosts: [], ...def.es || {} };
-        const ep = (k, v) => {
-          const e = { var: v, url: null, ...def[k] || {} };
-          return ref(e.var, e.url);
-        };
-        const L = { hostsVar: "LOGS_ES_HOSTS", userVar: "LOGS_ES_USER", passVar: "LOGS_ES_PASS", index: "logs-*", indexVar: "LOGS_INDEX", kibanaVar: "LOGS_KIBANA_URL", kibana: null, ...def.logs || {} };
-        const fields = {};
-        for (const [k, d] of Object.entries({ ...LOG_FIELDS, ...L.fields || {} })) fields[k] = ref(`LOGS_FIELD_${k.toUpperCase()}`, d);
-        const hostsRef = ref(es.hostsVar, es.hosts.join(","));
-        let postgres = "auto";
-        if (def.pg && typeof def.pg === "object") {
-          postgres = {};
-          for (const [db, keys] of Object.entries(def.pg)) postgres[db] = [].concat(keys).reduceRight((acc, k) => `\${${k}${acc ? `:-${acc}` : ""}}`, "");
-        }
-        out2.envs[name] = {
-          envFile: def.envFile || `.env.${name}`,
-          postgres,
-          defaultDb: def.defaultDb,
-          elasticsearch: { hosts: hostsRef, user: ref(es.userVar), password: ref(es.passVar) },
-          kafkaUi: ep("kafkaUi", "KAFKA_UI_URL"),
-          schemaRegistry: ep("schemaRegistry", "SCHEMA_REGISTRY_URL"),
-          consul: ep("consul", "CONSUL_URL"),
-          logs: {
-            hosts: ref(L.hostsVar),
-            user: ref(L.userVar),
-            password: ref(L.passVar),
-            index: ref(L.indexVar, L.index),
-            fields,
-            kibana: ref(L.kibanaVar, L.kibana || "")
-          }
-        };
-      }
-      out2.bitbucket = { url: "${BITBUCKET_URL}", token: "${BITBUCKET_HTTP_TOKEN}" };
-      out2.jira = { url: "${JIRA_URL}", token: "${JIRA_TOKEN}", user: "${JIRA_USER}" };
-      out2.confluence = { url: "${CONFLUENCE_URL}", user: "${CONFLUENCE_USERNAME}", token: "${CONFLUENCE_API_TOKEN}" };
-      out2.passports = { internalGroups: "${INTERNAL_GROUPS}" };
-      out2.graph = { url: "${GRAPH_URL}" };
-      out2.tools = { enable: ["all"], disable: [], plugins: [], custom: [] };
-      const b = parseEnvFile(path3.join(CONFIG_DIR, ".env.browser"));
-      out2.browser = { sites: {} };
-      for (const k of Object.keys(b).filter((k2) => k2.endsWith("_URL"))) {
-        const n = k.slice(0, -4);
-        out2.browser.sites[n.toLowerCase()] = { url: `\${${k}}`, secrets: Object.keys(b).filter((s) => s.startsWith(n + "_") && s !== k) };
+    function flattenTypes(obj, prefix = "", out2 = {}) {
+      if (Array.isArray(obj)) {
+        if (obj.length && obj[0] !== null && typeof obj[0] === "object") flattenTypes(obj[0], prefix + "[]", out2);
+        else out2[prefix] = "array";
+      } else if (obj !== null && typeof obj === "object") {
+        for (const [k, v] of Object.entries(obj)) flattenTypes(v, prefix ? `${prefix}.${k}` : k, out2);
+      } else if (prefix) {
+        out2[prefix] = obj === null ? "null" : typeof obj;
       }
       return out2;
     }
-    var envCache = {};
-    var list = (s) => (Array.isArray(s) ? s : String(s || "").split(",")).map((x) => String(x).trim()).filter(Boolean);
-    var dbNameOf = (url) => {
+    function tryJson(s) {
+      if (typeof s !== "string" || !/^\s*[[{]/.test(s)) return s;
       try {
-        return decodeURIComponent(new URL(url).pathname.slice(1)) || "postgres";
+        return JSON.parse(s);
       } catch {
-        return "postgres";
+        return s;
       }
-    };
-    var trimUrl = (u) => (u ? String(u).replace(/\/$/, "") : null) || null;
-    function getEnv2(name) {
-      name = name || envNames2()[0];
-      require_access().checkEnv(name);
-      checkFresh();
-      const s = load();
-      const cache = s.envCache || (s.envCache = {});
-      if (cache[name]) return cache[name];
-      const def = (s.raw.envs || {})[name];
-      if (!def) throw new Error(`Unknown env "${name}". Known: ${envNames2().join(", ")}`);
-      const envFile = def.envFile || null;
-      const discover = !envFile && s.format === "config.json" && /^[\w-]+$/.test(name);
-      const fileVars = s.envVars?.[name] ?? (def.envFiles || discover ? require_home_env().readSelected(CONFIG_DIR, name, def, parseEnvFile) : envFile ? parseEnvFile(path3.join(CONFIG_DIR, envFile)) : {});
-      const d = interpolate(def, s.lookup(fileVars));
-      const pg = {};
-      if (d.postgres && typeof d.postgres === "object") for (const [db, url] of Object.entries(d.postgres)) pg[db] = url || null;
-      else if (d.postgres === "auto" || d.postgres === void 0) {
-        for (const [k, url] of Object.entries(fileVars)) {
-          const m = k.match(/^DATABASE_URL(?:_(\w+))?$/);
-          if (m && url) pg[m[1] ? m[1].toLowerCase() : dbNameOf(url)] = url;
-        }
+    }
+    function writeJson(file, data) {
+      const cache = path3.resolve(file).startsWith(path3.resolve(CACHE2) + path3.sep);
+      require_atomic_file().atomicFile(file, cache ? JSON.stringify(data) : JSON.stringify(data, null, 2));
+    }
+    function readJson(file, fallback = null) {
+      try {
+        return JSON.parse(fs3.readFileSync(file, "utf8"));
+      } catch {
+        return fallback;
       }
-      const clickhouse = Object.fromEntries(Object.entries(d.clickhouse || {}).map(([db, entry]) => {
-        const target = typeof entry === "string" ? { url: entry } : entry;
-        return [db, target?.url ? target : null];
-      }));
-      const es = d.elasticsearch || {};
-      const L = d.logs || {};
-      const esHosts = list(es.hosts);
-      const ownLogs = list(L.hosts);
-      return cache[name] = {
-        name,
-        envFile: envFile || path3.basename(CONFIG_FILE),
-        envFileFound: s.envVars ? true : envFile ? fs3.existsSync(path3.join(CONFIG_DIR, envFile)) : s.format === "config.json",
-        pg,
-        clickhouse,
-        defaultClickhouseDb: d.defaultClickhouseDb || Object.keys(clickhouse).find((k) => clickhouse[k]) || null,
-        defaultDb: d.defaultDb || Object.keys(pg).find((k) => pg[k]) || null,
-        es: { hosts: esHosts, user: es.user || void 0, pass: es.password || void 0 },
-        kafkaUi: trimUrl(d.kafkaUi),
-        schemaRegistry: trimUrl(d.schemaRegistry),
-        consul: trimUrl(d.consul),
-        // ELK: its own cluster if logs.hosts is set, else the data ES cluster and login
-        logs: {
-          hosts: ownLogs.length ? ownLogs : esHosts,
-          user: ownLogs.length ? L.user || void 0 : es.user || void 0,
-          pass: ownLogs.length ? L.password || void 0 : es.password || void 0,
-          index: L.index || "logs-*",
-          fields: { ...LOG_FIELDS, ...Object.fromEntries(Object.entries(L.fields || {}).filter(([, v]) => v)) },
-          kibana: trimUrl(L.kibana)
-        }
-      };
     }
-    var envNames2 = () => Object.keys(load().raw.envs || {}).filter((name) => require_access().allowsEnv(name));
-    var resolved = (key) => {
-      const s = load();
-      return interpolate(s.raw[key] || {}, s.lookup());
-    };
-    function getPersonal() {
-      const s = load();
-      const bb = resolved("bitbucket"), jira = resolved("jira"), cf = resolved("confluence"), pp = resolved("passports"), g = resolved("graph"), llm = resolved("llm");
-      const v = s.lookup();
-      return {
-        found: s.format === "config.json" ? fs3.existsSync(SECRETS_FILE) : fs3.existsSync(path3.join(CONFIG_DIR, ".env.personal")),
-        bitbucket: { url: trimUrl(bb.url), token: bb.token || void 0 },
-        jira: { url: trimUrl(jira.url || v("JIRA_URL")), token: jira.token || v("JIRA_TOKEN"), user: jira.user || v("JIRA_USER"), type: jira.type },
-        confluence: { ...cf, url: trimUrl(cf.url) || "", user: cf.user || void 0, token: cf.token || void 0 },
-        llm: { ...llm, baseUrl: trimUrl(llm.baseUrl || v("LLM_BASE_URL")) || "", key: llm.key || v("LLM_API_KEY"), model: llm.model || v("LLM_MODEL"), contextWindow: llm.contextWindow ?? v("LLM_CONTEXT_WINDOW"), compactAt: llm.compactAt ?? v("LLM_COMPACT_AT"), contextReserve: llm.contextReserve ?? v("LLM_CONTEXT_RESERVE"), compaction: llm.compaction ?? v("ENABLE_CONTEXT_COMPACTION"), compactionMode: llm.compactionMode ?? v("LLM_COMPACTION_MODE"), compactionModel: llm.compactionModel ?? v("LLM_COMPACTION_MODEL") },
-        // Maven/Gradle group prefixes of your own libraries, for passports
-        internalGroups: list(pp.internalGroups),
-        // artifactId (glob) or groupId:artifactId (glob) -> "PROJECT/repo", for libraries that are modules of a bigger repo
-        libraryRepos: pp.libraryRepos && typeof pp.libraryRepos === "object" ? pp.libraryRepos : {},
-        // requests per second while indexing every Bitbucket repo (catalog_sync what=bitbucket)
-        indexRatePerSec: Number(pp.indexRatePerSec) || 8,
-        libraryVersionTimeoutMs: Math.max(10, Math.min(3e4, Number(pp.libraryVersionTimeoutMs) || 1e4)),
-        libraryVersionMaxBranches: Math.max(1, Math.min(20, Number(pp.libraryVersionMaxBranches) || 8)),
-        libraryVersionMaxRequests: Math.max(1, Math.min(80, Number(pp.libraryVersionMaxRequests) || 32)),
-        sourceTimeoutMs: Math.max(100, Math.min(9e5, Number(pp.sourceTimeoutMs) || 18e4)),
-        libraryResolutionTimeoutMs: Math.max(100, Math.min(18e4, Number(pp.libraryResolutionTimeoutMs) || 6e4)),
-        libraryGraphTimeoutMs: Math.max(100, Math.min(6e5, Number(pp.libraryGraphTimeoutMs) || 12e4)),
-        libraryFetchTimeoutMs: Math.max(100, Math.min(12e4, Number(pp.libraryFetchTimeoutMs) || 6e4)),
-        graphUrl: trimUrl(g.url)
-      };
-    }
-    function getTools() {
-      const t = resolved("tools");
-      const overrides = process.env.DT_NATIVE_URL || load().linkedRoot ? load().secrets : {};
-      const spec = process.env.DT_TOOLS ?? overrides.DT_TOOLS;
-      const parts = spec ? list(spec) : null;
-      return {
-        enable: parts ? parts.filter((p) => !p.startsWith("-")) : list(t.enable && t.enable.length ? t.enable : ["all"]),
-        disable: parts ? parts.filter((p) => p.startsWith("-")).map((p) => p.slice(1)) : list(t.disable),
-        plugins: [].concat(t.plugins || []),
-        custom: [].concat(t.custom || []),
-        profile: (process.env.DT_TOOL_PROFILE ?? overrides.DT_TOOL_PROFILE) || t.profile || "qwen",
-        // the tools a chat model gets (lib/tool-profiles.js)
-        profiles: t.profiles && typeof t.profiles === "object" ? t.profiles : {},
-        discoveryRanker: t.discoveryRanker === "bm25" ? "bm25" : "legacy",
-        backends: t.backends && typeof t.backends === "object" ? t.backends : {},
-        catalogReadConcurrency: Number.isInteger(t.catalogReadConcurrency) && t.catalogReadConcurrency > 0 && t.catalogReadConcurrency <= 8 ? t.catalogReadConcurrency : 4,
-        catalogReaderHeapMb: Number.isInteger(t.catalogReaderHeapMb) && t.catalogReaderHeapMb >= 32 && t.catalogReaderHeapMb <= 256 ? t.catalogReaderHeapMb : 64,
-        workerConcurrency: Number.isInteger(t.workerConcurrency) && t.workerConcurrency > 0 && t.workerConcurrency <= 8 ? t.workerConcurrency : 1,
-        workerMemoryMb: Number.isInteger(t.workerMemoryMb) && t.workerMemoryMb > 0 ? t.workerMemoryMb : void 0,
-        codeConcurrency: Number.isInteger(t.codeConcurrency) && t.codeConcurrency > 0 && t.codeConcurrency <= 8 ? t.codeConcurrency : 2,
-        buildConcurrency: Number.isInteger(t.buildConcurrency) && t.buildConcurrency > 0 && t.buildConcurrency <= 8 ? t.buildConcurrency : 2,
-        maxQueued: Number.isInteger(t.maxQueued) && t.maxQueued > 0 ? t.maxQueued : 100,
-        workerHeapMb: Number.isInteger(t.workerHeapMb) && t.workerHeapMb >= 0 ? t.workerHeapMb : void 0,
-        // lib/isolate.js
-        maxInputBytes: Number.isInteger(t.maxInputBytes) && t.maxInputBytes > 0 && t.maxInputBytes <= 50 * 1024 * 1024 ? t.maxInputBytes : 2 * 1024 * 1024,
-        modelResultBytes: t.modelResultBytes === 0 ? 0 : Number.isInteger(t.modelResultBytes) && t.modelResultBytes >= 4096 && t.modelResultBytes <= 65536 ? t.modelResultBytes : 12288
-      };
-    }
-    function siteLinks(base, links = {}) {
-      return Object.entries(links).map(([name, l]) => {
-        const x = typeof l === "string" ? { path: l } : { ...l };
-        let url = x.url || x.path || "";
-        if (!/^https?:\/\//.test(url) && base) {
-          const origin = (base.match(/^https?:\/\/[^/]+/) || [""])[0];
-          url = url.startsWith("/") ? origin + url : base.replace(/\/[^/]*$/, "/") + url;
-        }
-        return { link: name, url, params: [...new Set([...url.matchAll(/<(\w+)>/g)].map((m) => m[1]))], ...x.description ? { description: x.description } : {} };
-      });
-    }
-    function getBrowser() {
-      const s = load();
-      const b = s.raw.browser || {};
-      const sites = b.sites || {};
-      const v = s.lookup();
-      return {
-        sites: Object.entries(sites).map(([site, x]) => {
-          const url = interpolate(x.url, v);
-          return { site, url, secrets: [].concat(x.secrets || []), ...x.description ? { description: x.description } : {}, links: siteLinks(url, interpolate(x.links || {}, v)) };
-        }),
-        mcp: process.env.DT_BROWSER_MCP || interpolate(b.mcp, v) || null,
-        secretValues: () => Object.fromEntries(Object.values(sites).flatMap((x) => [].concat(x.secrets || [])).map((k) => [k, v(k)]).filter(([, val]) => val !== void 0))
-      };
-    }
-    function siteUrl(ref, params = {}) {
-      const [site, link] = String(ref).split(/[./]/, 2);
-      const s = getBrowser().sites.find((x) => x.site === site);
-      if (!s) throw new Error(`no browser site "${site}" (browser.sites in config.json)`);
-      if (!link) return s.url;
-      const l = s.links.find((x) => x.link === link);
-      if (!l) throw new Error(`site ${site} has no link "${link}"; links: ${s.links.map((x) => x.link).join(", ") || "none"}`);
-      const missing = l.params.filter((p) => params[p] === void 0 || params[p] === "");
-      if (missing.length) throw new Error(`${site}.${link} needs ${missing.join(", ")} (${l.url})`);
-      return l.url.replace(/<(\w+)>/g, (m, k) => encodeURIComponent(params[k]));
-    }
-    function getScripts() {
-      const c = resolved("scripts");
-      return { js: c.js !== false, starters: c.starters !== false, jsTimeoutMs: Number(c.jsTimeoutMs) || 5e3, codeTimeoutMs: Number(c.codeTimeoutMs) || 6e4 };
-    }
-    function getFiles() {
-      const c = resolved("files");
-      return Object.fromEntries(Object.entries(c).map(([name, x]) => [name, { name, ...x, type: x.type || (x.host ? "sftp" : "local"), write: x.write === true }]));
-    }
-    function getTimeouts() {
-      const c = resolved("timeouts"), e = process.env;
-      const n = (env, cfg, def) => Number(e[env] || cfg || def);
-      return {
-        clickhouseQueryMs: n("DT_CLICKHOUSE_QUERY_TIMEOUT_MS", c.clickhouseQueryMs, 6e4),
-        pgQueryMs: n("DT_PG_QUERY_TIMEOUT_MS", c.pgQueryMs, 6e4),
-        pgIndexMs: n("DT_PG_INDEX_TIMEOUT_MS", c.pgIndexMs, 12e4),
-        catalogSyncWaitMs: n("DT_CATALOG_SYNC_WAIT_MS", c.catalogSyncWaitMs, 5e4)
-      };
-    }
-    function getTests(vars) {
-      const c = vars ? interpolate(load().raw.tests || {}, load().lookup(vars)) : resolved("tests"), e = process.env;
-      const os = require("os");
-      const m2 = path3.join(os.homedir(), ".m2", "repository");
-      const at = (p) => p ? path3.resolve(CONFIG_DIR, p) : null;
-      const there = (...ps) => ps.map(at).find((p) => p && fs3.existsSync(p)) || null;
-      return {
-        javaHome: there(c.javaHome, e.DT_JAVA_HOME, e.JAVA_HOME) || (c.runnerUrl ?? e.DT_RUNNER_URL ? null : require_java_env().discover()),
-        maven: there(c.maven, e.DT_MAVEN, e.MAVEN_HOME && path3.join(e.MAVEN_HOME, "bin", "mvn")),
-        gradle: there(c.gradle, e.DT_GRADLE),
-        mavenRepo: at(c.mavenRepo || e.DT_MAVEN_REPO) || (fs3.existsSync(m2) ? m2 : path3.join(PATHS.cache, "m2")),
-        // a settings.xml for the company repository: tests.mavenSettings, or maven-settings.xml in the config folder
-        mavenSettings: at(c.mavenSettings || e.DT_MAVEN_SETTINGS) || (fs3.existsSync(path3.join(CONFIG_DIR, "maven-settings.xml")) ? path3.join(CONFIG_DIR, "maven-settings.xml") : null),
-        gradleProperties: [].concat(c.gradleProperties || []),
-        env: c.env && typeof c.env === "object" ? c.env : {},
-        // environment variables of dt passed to builds besides PATH, HOME, locale, proxies and JAVA_HOME
-        passEnv: [].concat(c.passEnv || []),
-        workspaceDays: Number(e.DT_WORKSPACE_DAYS || (c.workspaceDays ?? 7)),
-        gradleBuildCache: c.gradleBuildCache !== false,
-        gradleHome: at(c.gradleUserHome || e.DT_GRADLE_USER_HOME),
-        offline: String(e.DT_TESTS_OFFLINE || c.offline || "") === "true" || c.offline === true,
-        timeoutMs: Number(e.DT_TESTS_TIMEOUT_MS || c.timeoutMs || 9e5),
-        waitMs: Number(e.DT_TESTS_WAIT_MS || c.waitMs || 5e4),
-        scenarioConcurrency: Number(c.scenarioConcurrency ?? 2),
-        node: there(c.node) || process.execPath,
-        targets: c.targets || {},
-        coverage: c.coverage || {},
-        differentialProfiles: c.differentialProfiles || {},
-        // compile checks after each write (workspace_write, test_run files): on unless false; how long a write waits for the first classpath
-        // Java preparation runs project code outside the native target boundary.
-        compileCheck: c.compileCheck !== false && e.DT_COMPILE_CHECK !== "0" && (!e.DT_NATIVE_URL || require_access().current().role === "admin" && !require_test_targets().webui()),
-        compileFix: c.compileFix !== false && e.DT_COMPILE_FIX !== "0",
-        compileWaitMs: Number(e.DT_COMPILE_WAIT_MS || c.compileWaitMs || 45e3),
-        pgUrl: c.pgUrl || e.DT_TEST_DB_URL || null,
-        javaToolOptions: c.javaToolOptions !== void 0 ? c.javaToolOptions : "-Dnet.bytebuddy.experimental=true",
-        javaToolOptionsGradle: c.javaToolOptionsGradle === true,
-        // the runner container that runs builds (compose: http://runner:4100); empty: builds run in dt itself
-        runnerUrl: (c.runnerUrl !== void 0 ? c.runnerUrl : e.DT_RUNNER_URL) || null,
-        runnerToken: c.runnerToken || e.DT_RUNNER_TOKEN || null,
-        args: [].concat(c.args || [])
-      };
-    }
-    function accessTokens(value) {
-      if (value === void 0) return [];
-      if (!Array.isArray(value) || value.length > 1e3) throw new Error("server.accessTokens must be a bounded list");
-      const ids = /* @__PURE__ */ new Set(), tokens = /* @__PURE__ */ new Set(), ident = /^[a-zA-Z0-9][\w.:-]{0,159}$/;
-      return value.map((v) => {
-        if (!v || !ident.test(v.id || "") || typeof v.token !== "string" || v.token.length < 16 || v.token.includes("${") || !["admin", "user"].includes(v.role || "user") || v.story !== void 0 && !ident.test(v.story) || v.principal !== void 0 && !ident.test(v.principal) || ids.has(v.id) || tokens.has(v.token)) throw new Error("Each access token needs a unique id, resolved token (at least 16 characters), and role admin/user");
-        for (const k of ["envs", "tools"]) if (v[k] !== void 0 && (!Array.isArray(v[k]) || v[k].length > 1e3 || v[k].some((x) => typeof x !== "string" || !(k === "envs" ? /^[\w-]+$/ : /^[a-z][a-z0-9_]*\*?$/).test(x)))) throw Error("Token " + k + " must be a bounded allowlist");
-        if (v.expiresAt !== void 0 && (typeof v.expiresAt !== "string" || !Number.isFinite(Date.parse(v.expiresAt)))) throw Error("Token expiresAt must be an ISO date");
-        if (v.modelOnly !== void 0 && (typeof v.modelOnly !== "boolean" || v.modelOnly && v.role === "admin")) throw Error("Use a non-admin modelOnly credential");
-        ids.add(v.id);
-        tokens.add(v.token);
-        return { ...Object.fromEntries(["principal", "story", "expiresAt", "envs", "tools", "modelOnly"].filter((k) => v[k] !== void 0).map((k) => [k, v[k]])), id: v.id, token: v.token, role: v.role || "user", revoked: v.revoked === true };
-      });
-    }
-    function validateCandidate(raw, lookup = load().lookup()) {
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Config must be an object");
-      if (raw.envs !== void 0 && (!raw.envs || typeof raw.envs !== "object" || Array.isArray(raw.envs))) throw new Error("envs must be an object");
-      for (const [name, def] of Object.entries(raw.envs || {})) {
-        if (!/^[\w-]+$/.test(name) || !def || typeof def !== "object" || Array.isArray(def)) throw new Error("Invalid environment definition");
-        if (def.clickhouse !== void 0) {
-          if (!def.clickhouse || typeof def.clickhouse !== "object" || Array.isArray(def.clickhouse)) throw Error("clickhouse must be a database mapping");
-          for (const [db, entry] of Object.entries(def.clickhouse)) {
-            if (!db || !(typeof entry === "string" || entry && typeof entry.url === "string" && Object.keys(entry).every((key) => ["url", "database", "user", "password"].includes(key) && typeof entry[key] === "string")))
-              throw Error("Each ClickHouse database needs a URL or {url, database?, user?, password?}");
-          }
-        }
-        if (def.postgres !== void 0 && def.postgres !== "auto" && (!def.postgres || typeof def.postgres !== "object" || Array.isArray(def.postgres))) throw new Error("postgres must be auto or a database mapping");
+    function fileStamp(file) {
+      try {
+        const s = fs3.statSync(file);
+        return `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`;
+      } catch {
+        return null;
       }
-      accessTokens(interpolate(raw.server?.accessTokens, lookup));
-      require_security().settings(interpolate(raw.server || {}, lookup));
-      for (const [key, b] of Object.entries(raw.server?.networkBudgets || {})) {
-        if (!/^[a-z][\w:-]*\*?$/.test(key) || !b || typeof b !== "object" || b.ratePerSec !== void 0 && (!Number.isFinite(b.ratePerSec) || b.ratePerSec < 0) || ["concurrency", "maxQueued", "maxWaitMs"].some((k) => b[k] !== void 0 && (!Number.isInteger(b[k]) || b[k] < 1 || b[k] > 12e4))) throw Error("Invalid server.networkBudgets entry");
-      }
-      return raw;
     }
-    function getServer() {
-      const c = resolved("server");
-      const e = process.env;
-      const tokens = accessTokens(session ? [
-        ...require_home_env().applicationTokens(c.accessTokens),
-        ...session.config.server.accessTokens.map((t) => ({ ...t, token: t.id === "lab-ui" ? session.ui : session.model }))
-      ] : c.accessTokens);
-      if (e.DT_NATIVE_URL && load().raw.execution?.workers?.lab) {
-        const shared = tokens.find((t) => t.id === "lab-ui");
-        if (shared) shared.role = "user";
-      }
-      return {
-        ...(() => {
-          const s = require_security().settings(c);
-          return { securityProfile: s.profile, allowedOrigins: s.allowedOrigins, trustedProxies: s.trustedProxies };
-        })(),
-        networkBudgets: c.networkBudgets || {},
-        publicUrl: trimUrl(e.DT_PUBLIC_URL || c.publicUrl) || `http://127.0.0.1:${e.DT_PUBLISHED_PORT || e.PORT || 4e3}`,
-        apiKey: e.DT_API_KEY || c.apiKey || null,
-        trustNetwork: e.DT_TRUST_NETWORK !== void 0 ? e.DT_TRUST_NETWORK === "1" : !!c.trustNetwork,
-        accessTokens: tokens,
-        ratePerSec: Number(e.DT_RATE_PER_SEC !== void 0 && e.DT_RATE_PER_SEC !== "" ? e.DT_RATE_PER_SEC : c.ratePerSec ?? 4)
+    var safeName = (s) => s.replace(/[^\w.@-]/g, "_");
+    function table2(rows) {
+      if (!rows.length) return "(0 rows)";
+      const cols = [...new Set(rows.flatMap((r) => Object.keys(r)))];
+      const cell = (v) => {
+        if (v === null || v === void 0) return "";
+        const s = typeof v === "object" ? JSON.stringify(v) : String(v);
+        return s.length > 80 ? s.slice(0, 77) + "..." : s;
       };
+      const w = cols.map((c) => Math.max(c.length, ...rows.map((r) => cell(r[c]).length)));
+      const line = (vals) => vals.map((v, i) => v.padEnd(w[i])).join(" | ");
+      return [line(cols), w.map((n) => "-".repeat(n)).join("-+-"), ...rows.map((r) => line(cols.map((c) => cell(r[c]))))].join("\n");
     }
-    function endpoint(name, kind) {
-      const e = getEnv2(name);
-      if (!e[kind]) throw new Error(`${kind} not configured for ${e.name}: set envs.${e.name}.${kind} in ${path3.basename(CONFIG_FILE)}`);
-      return e[kind];
-    }
-    var NEVER_PUSH = ["main", "master", "release/*"];
-    function getSemantic() {
-      const c = resolved("semantic");
-      return {
-        ...c,
-        url: process.env.DT_SEMANTIC_URL || c.url || null,
-        token: process.env.DT_SEMANTIC_TOKEN || c.token || null,
-        timeoutMs: Number(c.timeoutMs || 30 * 6e4),
-        waitMs: Number(c.waitMs ?? 1e3)
-      };
-    }
-    function getPush() {
-      const c = resolved("push");
-      return {
-        enabled: c.enabled === true || c.enabled === "true",
-        protect: [.../* @__PURE__ */ new Set([...NEVER_PUSH, ...list(c.protect || [])])],
-        author: c.author || null
-      };
-    }
-    function getGrafana() {
-      const g = resolved("grafana");
-      return { ...g, url: process.env.DT_GRAFANA_URL || g.url || "", publicUrl: process.env.DT_GRAFANA_PUBLIC_URL || g.publicUrl || "", token: process.env.DT_GRAFANA_TOKEN || g.token || "", user: process.env.DT_GRAFANA_USER || g.user || "admin", password: process.env.DT_GRAFANA_PASSWORD || g.password || "", orgId: g.orgId || 1, gcx: process.env.DT_GCX || g.gcx || "gcx", timeoutMs: Math.min(12e4, Math.max(1e3, g.timeoutMs || 3e4)), embed: process.env.DT_GRAFANA_EMBED ? process.env.DT_GRAFANA_EMBED === "true" : g.embed === true };
-    }
-    module2.exports = {
-      ROOT,
-      HOME,
-      CONFIG_DIR,
-      CONFIG_FILE,
-      SECRETS_FILE,
-      ENVS_FILE,
-      PATHS,
-      NEVER_PUSH,
-      getGrafana,
-      envNames: envNames2,
-      getEnv: getEnv2,
-      getPersonal,
-      getTools,
-      getBrowser,
-      siteUrl,
-      getScripts,
-      getFiles,
-      getTimeouts,
-      getTests,
-      getPush,
-      getSemantic,
-      getServer,
-      endpoint,
-      reload,
-      load,
-      pin,
-      live,
-      snapshot,
-      generation,
-      serializeSnapshot,
-      restoreSnapshot,
-      validateCandidate,
-      parseEnvFile,
-      interpolate
-    };
+    module2.exports = { CACHE: CACHE2, pool, http: http2, flattenTypes, tryJson, writeJson, readJson, fileStamp, safeName, table: table2 };
   }
 });
 
@@ -114073,7 +114282,7 @@ var require_server2 = __commonJS({
         })
       };
     }
-    async function mcpHandle(msg, session, requestSignal, profile = "all") {
+    async function mcpHandle(msg, session, requestSignal, profile = "all", personal2) {
       const reply = (result) => ({ jsonrpc: "2.0", id: msg.id, result });
       const scope = require_access().current().scopeKey, key = JSON.stringify([scope, session || "", msg.id]);
       switch (msg.method) {
@@ -114087,12 +114296,12 @@ var require_server2 = __commonJS({
             protocolVersion: "2025-03-26",
             capabilities: { tools: { listChanged: false } },
             serverInfo: { name: "dt", version: VERSION3 },
-            instructions: require_webui().prompt(profile)
+            instructions: personal2 ? personal2.schema.description : require_webui().prompt(profile)
           });
         case "ping":
           return reply({});
         case "tools/list":
-          return reply({ tools: await tools.schemas({ profile }) });
+          return reply({ tools: personal2 ? [personal2.schema] : await tools.schemas({ profile }) });
         case "tools/call": {
           if (mcpRequests.has(key)) return { jsonrpc: "2.0", id: msg.id, error: { code: -32600, message: "Request id is already active in this session" } };
           const lifecycle = require_state_machine2().create(require_lifecycles().mcp), controller = new AbortController(), abort = controller.abort.bind(controller);
@@ -114106,7 +114315,10 @@ var require_server2 = __commonJS({
           else requestSignal?.addEventListener("abort", onAbort, { once: true });
           mcpRequests.set(key, controller);
           try {
-            const delivered = require_chat_pressure().response(msg.params.name, await tools.call(msg.params.name, msg.params.arguments || {}, { source: "mcp", session, signal: controller.signal }), { session, usage: msg.params?._meta?.["dev-tool/context"], all: msg.params.arguments?.all === true || msg.params.arguments?.arguments?.all === true });
+            const operation = personal2 ? personal2.operation(msg.params) : msg.params;
+            const invoke = () => tools.call(operation.name, operation.arguments || {}, { source: "mcp", session, signal: controller.signal });
+            const value = operation.networkVia && personal2 ? await require_peer_socket().via(operation.networkVia, invoke) : await invoke();
+            const delivered = require_chat_pressure().response(operation.name, value, { session, usage: msg.params?._meta?.["dev-tool/context"], all: msg.params.arguments?.all === true || msg.params.arguments?.arguments?.all === true });
             const result = delivered.value;
             lifecycle.to("replied");
             return reply({ content: [{ type: "text", text: typeof result === "string" ? result : JSON.stringify(result) }], _meta: { "dev-tool/context": delivered.meta } });
@@ -114124,7 +114336,7 @@ var require_server2 = __commonJS({
           return { jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: `Method not found: ${msg.method}` } };
       }
     }
-    async function mcp(req, res, url) {
+    async function mcp(req, res, url, personal2) {
       const profile = url.searchParams.get("profile") || "all";
       try {
         require_tool_profiles().select([], profile);
@@ -114133,7 +114345,7 @@ var require_server2 = __commonJS({
       }
       const body = await readJsonBody(req);
       const batch = Array.isArray(body);
-      const replies = (await Promise.all((batch ? body : [body]).map((msg) => mcpHandle(msg, req.headers["x-openwebui-chat-id"] || req.headers["x-chat-id"] || req.headers["mcp-session-id"], req.dtSignal, profile)))).filter(Boolean);
+      const replies = (await Promise.all((batch ? body : [body]).map((msg) => mcpHandle(msg, req.headers["x-openwebui-chat-id"] || req.headers["x-chat-id"] || req.headers["mcp-session-id"], req.dtSignal, profile, personal2)))).filter(Boolean);
       if (!replies.length) return send(res, 202, "");
       send(res, 200, batch ? replies : replies[0], { "mcp-session-id": req.headers["mcp-session-id"] || crypto.randomUUID() });
     }
@@ -114779,7 +114991,37 @@ var require_server2 = __commonJS({
       server.listen(port, host, () => console.error(`dt serve: http://${host}:${port}  (mcp: /mcp, admin: /admin)`));
       return server;
     }
-    module2.exports = { start, trusted };
+    function personal(port) {
+      const api = require_personal(), config = require_config();
+      api.activate();
+      const server = httpMod.createServer(async (req, res) => {
+        try {
+          if (!["127.0.0.1", "localhost", "dt-gateway"].includes(req.headers.host?.split(":")[0]) || req.headers.origin)
+            return send(res, 403, { error: "Use a local MCP client" });
+          const url = new URL(req.url, "http://localhost");
+          if (url.pathname !== "/mcp") return send(res, 404, { error: "Unknown endpoint" });
+          if (req.method !== "POST") return send(res, 405, {}, { allow: "POST" });
+          const controller = new AbortController();
+          req.dtSignal = controller.signal;
+          res.once("close", () => {
+            if (!res.writableEnded) controller.abort();
+          });
+          const snapshot = config.load();
+          api.settings();
+          await config.pin(snapshot, () => mcp(req, res, url, api));
+        } catch (error) {
+          if (!res.headersSent) send(res, error.statusCode || 400, errorPayload(error));
+        }
+      });
+      return server.listen(port, "127.0.0.1", () => {
+        console.error("dt MCP http://127.0.0.1:" + port + "/mcp");
+        api.ready().catch((error) => {
+          console.error(error.message);
+          process.exit(1);
+        });
+      });
+    }
+    module2.exports = { start, trusted, personal };
   }
 });
 
@@ -115152,6 +115394,10 @@ var commands = {
   // Container entry point.
   async start() {
     return commands.serve({ lan: true, port: process.env.PORT });
+  },
+  async personal(opts) {
+    if (process.env.DT_PERSONAL !== "1") throw Error("Use dt --config FILE");
+    require_server2().personal(Number(opts.port));
   },
   async serve(opts) {
     const server = require_server2().start({ port: Number(opts.port) || 4e3, host: opts.lan ? "0.0.0.0" : opts.host || "127.0.0.1" });

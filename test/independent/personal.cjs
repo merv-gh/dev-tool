@@ -54,7 +54,7 @@ async function fixture(t,extra={},env={}) {
     if(process.platform==='win32')Object.assign(clean,{SystemRoot:process.env.SystemRoot,TEMP:os.tmpdir()});
     child=spawn(binary,['--config',file],{cwd:home,env:clean,stdio:['ignore','ignore','pipe']});
     child.stderr.on('data',d=>{log+=d;});
-    for(let i=0;i<100 && child.exitCode===null;i++){
+    for(let i=0;i<250 && child.exitCode===null;i++){
       try {await rpc('ping');return;}catch{await delay(60);}
     }
     throw Error('Startup failed '+log);
@@ -90,7 +90,7 @@ async function sshFixture(t,execution){
   fs.chmodSync(path.join(dir,'ssh'),0o755);
   const f=await fixture(t,{execution,envs:{dev:{postgres:{shop:'postgres://test@private.invalid:5432/shop'}}}},{PATH:dir+path.delimiter+process.env.PATH});
   await f.start();
-  f.events=()=>fs.readFileSync(path.join(f.home,'events'),'utf8').trim().split('\n').map(s=>JSON.parse(s));
+  f.events=()=>fs.readFileSync(path.join(f.home,'events'),'utf8').split('\n').slice(0,-1).map(s=>JSON.parse(s));
   for(let n=0;n<100;n++) {
     if(fs.existsSync(path.join(f.home,'events')) && f.events().length>=Object.keys(execution.workers).length)return f;
     await delay(50);
@@ -101,17 +101,30 @@ test('PC default, offline build, laptop network and restart without redispatch',
   const f=await sshFixture(t,{workers:{pc:{ssh:'me@pc'}},runOn:'pc',networkVia:'offline'});
   const selected=await f.call('test_targets');
   assert.equal(selected.runOn,'pc');
+  assert.equal(selected.access,undefined);
+  const contract=await f.call('tool_describe',{name:'test_run'});
+  assert.match(contract.description,/runOn/);
+  assert.equal(contract.inputSchema.properties.service_lease,undefined);
   assert.equal((await f.call('test_targets',{probe:selected.defaultTarget,profile:'node'})).probe.ready,true);
+  let offline;
   for(const networkVia of ['offline','local']){
     const result=await f.call('test_run',{workspace:'orders'},networkVia==='local'?{networkVia}:{});
     assert.equal(result.outcome,'passed',JSON.stringify(result));
     assert.equal(result.execution.host.worker,'pc');
     assert.equal(result.execution.networkVia,networkVia);
+    if(networkVia==='offline')offline=result.job;
     const event=f.events().at(-1);
     assert.deepEqual(event.files,['test/a.test.cjs']);
     assert.equal(event.routes,Number(networkVia==='local'));
   }
-  await f.stop();await f.start();
+  await f.stop();
+  const cfg=JSON.parse(fs.readFileSync(path.join(f.home,'config.json')));
+  cfg.execution.runOn='local';cfg.execution.networkVia='direct';
+  f.write('config.json',cfg);
+  await f.start();
+  const previous=await f.call('test_run',{job:offline});
+  assert.equal(previous.outcome,'passed',JSON.stringify(previous));
+  assert.equal(previous.remote.worker,'pc');
   const history=await f.call('test_run',{workspace:'orders',remote_history:true,target:selected.defaultTarget});
   assert.match(JSON.stringify(history),new RegExp(f.events().find(e=>e.run).run));
   assert.equal(f.events().filter(e=>e.run).length,2);
@@ -146,4 +159,63 @@ test('a disconnected peer never redirects a job or query to the laptop',{skip:pr
   assert.match(result.error,/disconnected/);
   await assert.rejects(f.call('pg_query',{sql:'select 1',db:'shop'},{networkVia:'pc'}),/disconnected/);
   assert.equal((await f.call('test_run',{workspace:'orders'},{runOn:'local'})).outcome,'passed');
+});
+
+test('actual OpenSSH verifies a disposable host, probes and reverse forwards MCP',{skip:process.platform==='win32',timeout:45000},async t=>{
+  const {Server,utils}=require('ssh2');
+  const crypto=require('node:crypto'), net=require('node:net');
+  const key=crypto.generateKeyPairSync('rsa',{modulusLength:2048}).privateKey.export({format:'pem',type:'pkcs1'});
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'dt-ssh-client-'));
+  const credential=crypto.randomBytes(32).toString('hex');
+  const sessions=new Set(), reverse=new Set();
+  let active;
+  const worker=require('node:http').createServer((req,res)=>{
+    if(req.url!=='/v1/probe'||req.headers.authorization!=='Bearer '+credential)return res.writeHead(401).end();
+    res.end(JSON.stringify({protocol:'dt.worker/v1',generationFence:true,reportParts:true,host:false,ready:true,missing:[],slots:1}));
+  }).listen(0,'127.0.0.1');
+  await once(worker,'listening');
+  const ssh=new Server({hostKeys:[key]},client=>{
+    sessions.add(client);
+    client.on('close',()=>sessions.delete(client)).on('error',()=>{});
+    client.on('authentication',ctx=>ctx.method==='publickey'?ctx.accept():ctx.reject());
+    client.on('request',(accept,reject,name,{bindAddr,bindPort})=>{
+      if(name!=='tcpip-forward'||bindAddr!=='127.0.0.1'||![14000,14200].includes(bindPort))return reject();
+      reverse.add(bindPort);accept();
+    });
+    client.on('session',accept=>accept().on('exec',(open,reject,info)=>{
+      if(!info.command.includes('.local/share/dev-tool/worker.key'))return reject();
+      active=client;
+      open().write(credential+'\n');
+    }));
+    client.on('tcpip',(accept,reject,info)=>{
+      if(info.destIP!=='127.0.0.1'||info.destPort!==4101)return reject();
+      const channel=accept(), socket=net.connect(worker.address().port,'127.0.0.1');
+      socket.on('error',()=>channel.destroy());channel.on('error',()=>socket.destroy());
+      socket.pipe(channel).pipe(socket);
+    });
+  });
+  ssh.listen(0,'127.0.0.1');await once(ssh,'listening');
+  t.after(()=>{
+    for(const session of sessions)session.end();
+    ssh.close();worker.closeAllConnections();worker.close();fs.rmSync(dir,{recursive:true,force:true});
+  });
+  const port=ssh.address().port;
+  const identity=path.join(dir,'identity'),cfg=path.join(dir,'ssh_config');
+  require('node:child_process').execFileSync('ssh-keygen',['-q','-t','ed25519','-N','','-f',identity]);
+  fs.writeFileSync(path.join(dir,'known'),'[127.0.0.1]:'+port+' ssh-rsa '+utils.parseKey(key).getPublicSSH().toString('base64')+'\n');
+  fs.writeFileSync(cfg,['Host isolated','HostName 127.0.0.1','Port '+port,'IdentitiesOnly yes','IdentityAgent none',
+    'GlobalKnownHostsFile /dev/null','UserKnownHostsFile "'+dir+'/known"','IdentityFile "'+identity+'"',''].join('\n'));
+  const f=await fixture(t,{execution:{workers:{pc:{ssh:'me@isolated'}},runOn:'pc',networkVia:'offline'}},{DT_SSH_CONFIG:cfg});
+  await f.start();
+  for(let i=0;i<100&&!active;i++)await delay(60);
+  assert.ok(active);
+  assert.deepEqual([...reverse].sort(),[14000,14200]);
+  const {defaultTarget}=await f.call('test_targets');
+  assert.equal((await f.call('test_targets',{probe:defaultTarget,profile:'node'})).probe.ready,true);
+  const channel=await new Promise((resolve,reject)=>active.forwardOut('127.0.0.1',14000,'127.0.0.1',12345,(err,ch)=>err?reject(err):resolve(ch)));
+  const body=JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'});
+  channel.write('POST /mcp HTTP/1.1\r\nHost: dt-gateway:8443\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: '+body.length+'\r\n\r\n'+body);
+  let reply='';
+  for await(const data of channel)reply+=data;
+  assert.match(reply,/"name":"dt"/);
 });

@@ -41,3 +41,16 @@ The harness reports setup failures separately through stderr. It is separate fro
 - [run.cjs](run.cjs) compares the registered MCP names and serialized input schemas for the fixture user. Schema changes include descriptions and key order. The top-level `differences` array compares common assertion outcomes, including the actual values of failures. Equal passes mean agreement on the asserted fields only. Worker-only checks are under `worker.cases`.
 - [structure.cjs](structure.cjs) counts JS under `lib/` plus CLI and server, and Rust under `native/src/`. Counts include comments and inline tests. Its graph follows literal relative CommonJS requires, including lazy ones. Dynamic paths and cross-process calls are outside the graph. The counterfactual removes one edge in memory.
 - [coverage.cjs](coverage.cjs) merges function entries by source offset across V8 profiles of the packaged server and reader threads, including both launches. [flush.cjs](flush.cjs) requests a snapshot before shutdown. V8 reports functions that it recognizes, including module wrappers. Lazy compilation can change the denominator. The scope excludes dependencies, separate bundles and front-end assets. LLVM uses the Rust toolchain's own tools, only instrumented `native/src/` files and the binaries listed in each profile. The runner checks that native SQLite and result operations executed and, on macOS, that worker code ran. The percentages describe this suite alone.
+
+## Single-user branch
+
+The earlier comparison uses the protected `up` and worker modes. Test the separate one-tool listener with a built executable from this branch.
+
+```sh
+cargo build --locked --manifest-path native/Cargo.toml
+node --test test/placement.test.js test/independent/personal.cjs native/personal-install.test.cjs
+node native/embed.cjs
+DT_BINARY=native/target/release/dt node --test test/independent/personal.cjs
+```
+
+[personal.cjs](personal.cjs) uses HTTP against the actual executable and a disposable config. It checks a local Node build, retained results, remote dispatch and recovery across a default change, network exit selection, query socket separation, missing workers and real OpenSSH forwards. [ssh-fixture.cjs](ssh-fixture.cjs) simulates remote Linux workers and reports. The OpenSSH check uses a local ssh2 server, generated keys and a synthetic probe. SSH cases run on Unix. The installer check mocks Docker, systemd and downloads. None of these tests require access to your infrastructure.

@@ -1,10 +1,10 @@
 # One dev-tool for a trusted user
 
-**Refactoring plan, not a released interface.** The proposed commands, config and downloads below describe the goal. The starting point is `codex/rust-executor` at `bec6c45`. The [earlier comparison](executor-comparison.md) measured `4a5ab33`.
+**Implemented on the single-user branch.** Built on the Rust preview at `bec6c45`. The [earlier comparison](executor-comparison.md) measured `4a5ab33`. The install URLs below require a tagged release containing the new assets.
 
 Run **one MCP server on the laptop**. The laptop is already a worker. Add a Linux PC when you need its CPU, Docker or network. A job has two independent choices, **where it runs** and **where it connects from**. Either machine can do either job.
 
-## What I type
+## Start on the laptop
 
 Start the laptop binary with the existing config. With no workers configured this is the entire setup.
 
@@ -12,12 +12,29 @@ Start the laptop binary with the existing config. With no workers configured thi
 dt --config ~/dev-tool/config.json
 ```
 
-For a remote worker, run one of these once on a trusted Linux host with SSH access. The second includes Open WebUI. These are **future release URLs**.
+Register `http://127.0.0.1:4000/mcp` as a Streamable HTTP server. Set `DT_PORT` to change the laptop port. This listener serves only MCP. For a retained view, pass its final URL component as `id` to `result_read`. Use the legacy launcher if you want the admin site and HTML views.
+
+To build the standalone executable from this branch, use Rust and an official Node 24 installation with its license file. Run these from the root of a fresh checkout.
+
+```sh
+npm ci --ignore-scripts
+npm run build
+node native/embed.cjs
+native/target/release/dt --config ~/dev-tool/config.json
+```
+
+The executable extracts the matching runtime to a private temporary directory and removes it on normal shutdown. Local-only use needs no SSH, Docker, external Node or Rust after building. Git and project-specific build tools may still be necessary. The development build from `cargo build --manifest-path native/Cargo.toml` uses installed Node and the checkout's `dist`.
+
+## Add a worker
+
+Use a trusted Linux x86-64 host with a systemd user session, OpenSSH and Docker Engine with Compose for builds. Verify that the laptop can connect using noninteractive SSH and a known host key. Once the tagged release exists, run **one** of these on the worker. The second includes Open WebUI.
 
 ```sh
 wget -qO- https://github.com/merv-gh/dev-tool/releases/latest/download/install_worker.sh | sh
 wget -qO- https://github.com/merv-gh/dev-tool/releases/latest/download/install_worker.sh | sh -s -- --webui
 ```
+
+The installer pins the archive digest, keeps the service key and UI data across reinstalls, and rolls back a failed worker health check. Without Docker it supports proxy-only startup. Rerun after installing Docker to prepare build images. The worker service is `dt-personal.service`. Use `journalctl --user -u dt-personal.service` for logs. Open WebUI listens on the worker's loopback port 3000. Use `ssh -N -L 3000:127.0.0.1:3000 me@pc` from the laptop to open it at `http://127.0.0.1:3000`. The laptop must stay running.
 
 Add one optional section to the laptop config and run the same laptop command. Here the PC builds and uses the laptop VPN. Remove the `box` entry if there is only one PC.
 
@@ -34,13 +51,22 @@ Add one optional section to the laptop config and run the same laptop command. H
 }
 ```
 
-Expose one MCP tool, `dt`, at the laptop's loopback `/mcp` endpoint. Reuse the registry's existing dispatch and validation. Its description teaches `tool_search` and `tool_describe` so clients can discover operations through the same tool. Open WebUI uses that same endpoint through SSH.
+The laptop exposes one MCP tool, `dt`, which uses the existing registry for dispatch and validation. Its description teaches `tool_search` and `tool_describe` so clients can discover operations through the same tool. Open WebUI uses that same endpoint through SSH.
 
 ```json
 {"name":"dt","arguments":{"name":"test_run","arguments":{"workspace":"orders"},"runOn":"pc","networkVia":"box"}}
 ```
 
-The outer `name` is the MCP tool. The inner `name` selects an existing operation. Overrides apply to one invocation. Existing multi-tool clients keep their current entry point during migration.
+This example shows the `params` field of an MCP `tools/call` request. The outer `name` is the MCP tool. The inner `name` selects an existing operation. Overrides apply to one invocation. Existing multi-tool clients keep their current entry point during migration.
+
+| Operation | Placement in this branch |
+| --- | --- |
+| `test_run` | Select laptop native execution with direct networking, or a Linux worker with any supported provider. Remote snapshots require a committed Git workspace. |
+| `test_targets` | List configured placements. Pass a remote ID as `probe` and `profile` as `node`, `gradle` or `maven` to check availability. |
+| `pg_query` | Runs on the laptop. For a single TCP host, selects the DNS and TCP provider with `networkVia`. The query still uses the configured Postgres connection and read-only transaction. |
+| Other operations | Run as before on the laptop. Explicit unsupported overrides fail. Global execution settings apply to test placement and the network default for `pg_query`. They do not tunnel unrelated tools. |
+
+When changing settings, restart the laptop process. Poll a prior test by passing only its `job` to `test_run`. Keep the original SSH destination configured for recovery. The journal for each destination lives under `cache/personal-runs`. No local build runs on behalf of a disconnected worker.
 
 ## Three things to remember
 
@@ -88,7 +114,7 @@ sequenceDiagram
     end
 ```
 
-Start remote connections in the background. A missing PC leaves local work usable. Report the affected host and reason when selected. The laptop must be running for remote MCP calls. SSH verifies the host and carries private traffic. Keep listeners on loopback or private sockets. No dt users, roles, access tokens, manual pairing secrets or UI-specific execution rules in this flow. Service credentials and any private integration secrets remain separate.
+Start remote connections in the background. A missing PC leaves local work usable. Report the affected host and reason when selected. The laptop must be running for remote MCP calls. SSH verifies the host and carries private traffic. Keep listeners on loopback or private sockets. No dt accounts, roles or manually supplied access tokens are needed. Anyone on the trusted laptop or connected worker with access to the private MCP listener can use the enabled operations. Service credentials and any private integration secrets remain separate.
 
 ## Routing
 
@@ -97,9 +123,9 @@ Resolve each field in order of call override, config default, then built-in defa
 | runOn | networkVia | What happens |
 | --- | --- | --- |
 | local | direct | Native laptop process using its normal routes, including any active VPN |
-| pc | direct | PC build using the PC network |
+| pc | direct | PC build using the PC network through its own provider. The laptop still relays the stream. |
 | pc | local | PC build reaching private dependencies through the laptop |
-| local | pc | Laptop operation reaching a service visible from the PC |
+| local | pc | Laptop pg_query reaching a database visible from the PC |
 | pc | box | PC build reaching a service visible from the box |
 | pc | offline | PC build with external networking disabled by the runtime |
 
@@ -127,21 +153,31 @@ sequenceDiagram
 - Validate capabilities before dispatch. Unsupported tunnelling, unenforceable offline mode or a missing provider returns an error. Never quietly use another network or rerun a job. A VPN must already be connected. Selecting a host alone cannot guarantee a particular VPN interface.
 - Keep cache lookups and workspace metadata local. Use placement for executable work. Reject explicit overrides an operation cannot honor. Polling, cancellation and recovery use the saved run ID and original machine even after config changes.
 
-## Refactor in small steps
+## What changed in each stage
 
-| Step | Change in the Rust branch | Exit check |
+| Stage | Implementation | Checks |
 | --- | --- | --- |
-| 1. Break the dependency cycle | Remove the `test-targets.webui()` call from `lib/config.js:getTests`. Pass settings and runtime capabilities into one pure resolver. Make discovery, compile checks and execution use it. | Config cannot reach the registry. The same inputs produce the same plan from CLI, MCP and UI. |
-| 2. Build the local path | Add `dt --config` in `native/src/bin/dt.rs`. Open the existing store once. Wrap the Node registry with the single MCP tool. Start the embedded worker with no SSH dependency. Bundle the Node payload for local smoke tests. | On a clean laptop, one binary and command can discover tools, read a fixture catalog, run a native task and recover its result after restart. |
-| 3. Add one PC | Replace generated user profiles and synthetic `lab-*` targets in `native/connect.cjs` and `native/session.cjs` with the worker map. Adapt `lib/native-runner.js` and local execution to the same run contract. Keep Rust dispatch, journal, verified evidence and per-run rootless Docker. | Run the same fixture locally and on the PC. Confirm direct, offline and PC through laptop routing. Disconnect mid-run and recover exactly one receipt. |
-| 4. Generalize the connection | Replace the exactly-one-worker check and fixed forwards in `native/src/coordinator.rs` with a session per host and private sockets or allocated ports. Split provider-side DNS and connect from relay in `native/src/broker/`. | Laptop through PC and PC through box reach a fixture visible only to the selected provider. Concurrent jobs choose different exits. Loss of one exit never causes a direct retry. |
-| 5. Finish distribution | Extend `native/package.cjs` and the native workflow from CI archives to versioned GitHub releases. Turn `native/provision-worker.sh` into the release installer and make `native/compose.pc.yml` opt-in. | Test fresh install, repeated install, rollback, UI off/on and version mismatch without a source checkout. |
-| 6. Retire duplicated paths | Remove UI/account branches from the new runtime in `lib/test-targets.js`, `tools-code.js`, workspace editor and task harness. Retire pairing scripts after migration. | No role or token needed for any single-user operation. Existing protected deployments still enforce their original settings. |
+| 1. Config | `lib/placement.js` validates names, defaults and overrides. `getTests()` returns configured values. Java preparation checks the actual placement separately. | Placement table, protected compilation and config dependency graph |
+| 2. Local | `native/src/personal.rs` launches one registry and a private catalog reader. `lib/personal.js` maps the MCP envelope to the existing tools. | One advertised tool, search, describe, cached read, real Node test, retained result after restart |
+| 3. Worker | `native/src/coordinator/peers.rs` gives each host a journal, broker and SSH session. Builds reuse existing snapshot, dispatch, recovery, evidence and rootless Docker code. | Synthetic remote build, history and polling after a default change |
+| 4. Network | `broker/provider.rs` uses the existing DNS and IPv4 TCP protocol. `lib/peer-socket.js` separates Postgres connections by provider. | Two simultaneous exits, database handshake, disconnected provider, real OpenSSH reverse forwarding |
+| 5. Packaging | `native/embed.cjs` builds the laptop executable. `native/worker-release.cjs` builds the archive and version-specific installer. The native workflow publishes after tagged builds pass. | Standalone executable and isolated installer lifecycle with mocked Linux commands |
+| 6. Compatibility | Personal discovery, editor test commands, task placement and compilation use the same target decisions. The protected launcher remains available. | Existing local suite, independent personal suite and Rust tests |
 
-**Release contract.** Publish a platform-specific laptop executable embedding the matching Node runtime and `dist` payload, extracted into a private versioned cache if needed. No separate Node, Rust, Git checkout or Docker for MCP startup. Use system SSH for remote machines. Report missing build tools per operation. The Linux installer fetches the matching worker release, verifies it against the release manifest, activates it atomically, starts a user service and rolls back a failed health check. Keep UI data across upgrades. Check Docker prerequisites only for features that use it.
+### Migration limits
 
-**Migration.** Keep the old launcher and its access checks intact while migrating. Never implicitly open a protected profile in trusted mode. Import legacy targets explicitly, preserving offline defaults, database needs and VPN restrictions. Reject unmapped restrictions. Preserve owner-scoped data and original files, with a reversible mapping to the selected personal workspace. Do not merge accounts. Any future shared-user policy belongs at the request boundary.
+Personal mode requires a local `config.json` without configured access tokens, an API key declaration, paired targets or runner URLs. Existing team homes, pinned VPN policies, database leases and owner-scoped workspaces stay with the [protected launcher](native-executor.md). No accounts, workspaces or credentials are merged or rewritten. There is no automatic conversion of paired homes. Do not remove protections from a shared installation to make it work in personal mode.
 
-**Verification.** Extend the [independent suite](../test/independent/README.md) with a single-user profile. Check one advertised tool, search and describe, operation results, persisted state and the routing table above. Use isolated DNS and per-host test servers to record who actually connected. Keep identity tests for the old profiles. Track known failures separately and compare coverage per runtime. The earlier loopback measurements do not verify SSH, VPN, Docker or installation.
+Worker routing supports the managed Linux build network and individual supported connectors. It cannot redirect arbitrary native processes, change OS routes or establish a VPN. The worker service uses fixed loopback ports 4101 and 4102 and accepts SSH reverse forwards on 14000 and 14200. Use one session per worker host. Laptop-side ports for peer connections are allocated dynamically.
 
-**First PR** — extract the pure resolver and its table tests. Keep the existing launcher working. Enable only local/direct behavior initially in the new path. Add remote combinations as their runtime checks pass. No scheduler, peer mesh, account system or full Rust port is needed for that first change.
+### Reproduce the checks
+
+```sh
+cargo test --locked --manifest-path native/Cargo.toml
+cargo build --locked --manifest-path native/Cargo.toml
+node --test test/placement.test.js test/independent/personal.cjs native/personal-install.test.cjs
+npm run test:local -- --concurrency 5
+npm run build:check
+```
+
+The [independent suite](../test/independent/README.md) uses disposable homes, protocol fixtures and local OpenSSH. A synthetic worker confirms dispatch and return traffic. A real Linux build with VPN, an installed systemd service and the Open WebUI container still need host-level verification.

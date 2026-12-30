@@ -2,7 +2,7 @@
 use super::*;
 use crate::broker::provider::Provider;
 use std::sync::RwLock;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 type Link = Arc<RwLock<Option<Connection>>>;
 struct Connection {
@@ -10,8 +10,6 @@ struct Connection {
     key: String,
     provider: Provider,
 }
-
-use tokio::io::{AsyncBufReadExt, BufReader};
 
 #[derive(Clone)]
 pub(super) struct Peer {
@@ -44,6 +42,10 @@ impl Peer {
             .strip_prefix(worker)
             .and_then(|n| n.strip_prefix("--via--"))
             .context("invalid placement")?;
+        ensure!(
+            self.link.read().unwrap().is_some(),
+            "worker {worker} is disconnected"
+        );
         if via == "offline" {
             return Ok(vec![]);
         }

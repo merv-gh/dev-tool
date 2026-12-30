@@ -26,6 +26,14 @@ pub async fn start(file: PathBuf) -> Result<()> {
         node.env_remove(key);
     }
     let _peers = crate::coordinator::attach(home, port, &mut node).await?;
+    #[cfg(unix)]
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let shutdown = async {
+        #[cfg(unix)]
+        tokio::select! {_=tokio::signal::ctrl_c()=>(),_=term.recv()=>()}
+        #[cfg(not(unix))]
+        let _ = tokio::signal::ctrl_c().await;
+    };
     let mut child = node
         .arg(script)
         .arg("personal")
@@ -38,7 +46,7 @@ pub async fn start(file: PathBuf) -> Result<()> {
     tokio::select! {
         r=catalog.serve()=>r?,
         r=child.wait()=>ensure!(r?.success(),"MCP server exited"),
-        _=tokio::signal::ctrl_c()=>{child.kill().await?;}
+        _=shutdown=>{child.kill().await?;}
     }
     Ok(())
 }
