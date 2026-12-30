@@ -235,6 +235,11 @@ const commands = {
     return commands.serve({ lan: true, port: process.env.PORT });
   },
 
+  async personal(opts) {
+    if (process.env.DT_PERSONAL !== '1') throw Error('Use dt --config FILE');
+    require('./server').personal(Number(opts.port));
+  },
+
   async serve(opts) {
     const server = require('./server').start({ port: Number(opts.port) || 4000, host: opts.lan ? '0.0.0.0' : (opts.host || '127.0.0.1') });
     require('./lib/tool-availability').supervise(server);

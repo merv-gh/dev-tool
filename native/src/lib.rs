@@ -13,6 +13,7 @@ mod jobs;
 mod journal;
 pub mod leases;
 pub mod pairing;
+pub mod personal;
 mod reports;
 pub mod repository;
 mod runtime;

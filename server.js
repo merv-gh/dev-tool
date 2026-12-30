@@ -57,7 +57,7 @@ function status() {
 }
 
 // ── MCP (Streamable HTTP, JSON responses) ─────────────────────────────
-async function mcpHandle(msg, session, requestSignal, profile = 'all') {
+async function mcpHandle(msg, session, requestSignal, profile = 'all', personal) {
   const reply = (result) => ({ jsonrpc: '2.0', id: msg.id, result });
   const scope=require('./lib/access').current().scopeKey,key=JSON.stringify([scope,session||'',msg.id]);
   switch (msg.method) {
@@ -67,15 +67,16 @@ async function mcpHandle(msg, session, requestSignal, profile = 'all') {
         protocolVersion: '2025-03-26',
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: 'dt', version: VERSION },
-        instructions: require('./lib/webui').prompt(profile),
+        instructions: personal ? personal.schema.description : require('./lib/webui').prompt(profile),
       });
     case 'ping': return reply({});
-    case 'tools/list': return reply({ tools: await tools.schemas({profile}) });
+    case 'tools/list': return reply({ tools: personal ? [personal.schema] : await tools.schemas({profile}) });
     case 'tools/call': {
       if(mcpRequests.has(key))return {jsonrpc:'2.0',id:msg.id,error:{code:-32600,message:'Request id is already active in this session'}};
       const lifecycle=require('./lib/state-machine').create(require('./lib/lifecycles').mcp),controller=new AbortController(),abort=controller.abort.bind(controller);controller.abort=why=>{if(lifecycle.terminal)return;lifecycle.to('cancelling');abort(why);};const onAbort=()=>controller.abort(requestSignal.reason);if(requestSignal?.aborted)onAbort();else requestSignal?.addEventListener('abort',onAbort,{once:true});mcpRequests.set(key,controller);
       try {
-        const delivered = require('./lib/chat-pressure').response(msg.params.name, await tools.call(msg.params.name, msg.params.arguments || {}, { source: 'mcp', session,signal:controller.signal }),{session,usage:msg.params?._meta?.['dev-tool/context'],all:msg.params.arguments?.all===true || msg.params.arguments?.arguments?.all===true});
+        const operation = personal ? personal.operation(msg.params) : msg.params;
+        const delivered = require('./lib/chat-pressure').response(operation.name, await tools.call(operation.name, operation.arguments || {}, { source: 'mcp', session,signal:controller.signal }),{session,usage:msg.params?._meta?.['dev-tool/context'],all:msg.params.arguments?.all===true || msg.params.arguments?.arguments?.all===true});
         const result = delivered.value;
         lifecycle.to('replied');
         return reply({ content: [{ type: 'text', text: typeof result === 'string' ? result : JSON.stringify(result) }],_meta:{'dev-tool/context':delivered.meta} });
@@ -90,12 +91,12 @@ async function mcpHandle(msg, session, requestSignal, profile = 'all') {
   }
 }
 
-async function mcp(req, res, url) {
+async function mcp(req, res, url, personal) {
   const profile=url.searchParams.get('profile') || 'all';
   try{require('./lib/tool-profiles').select([],profile);}catch(error){return send(res,400,{error:error.message});}
   const body = await readJsonBody(req);
   const batch = Array.isArray(body);
-  const replies = (await Promise.all((batch ? body : [body]).map(msg => mcpHandle(msg, req.headers['x-openwebui-chat-id'] || req.headers['x-chat-id'] || req.headers['mcp-session-id'],req.dtSignal,profile)))).filter(Boolean);
+  const replies = (await Promise.all((batch ? body : [body]).map(msg => mcpHandle(msg, req.headers['x-openwebui-chat-id'] || req.headers['x-chat-id'] || req.headers['mcp-session-id'],req.dtSignal,profile,personal)))).filter(Boolean);
   if (!replies.length) return send(res, 202, '');
   send(res, 200, batch ? replies : replies[0], { 'mcp-session-id': req.headers['mcp-session-id'] || crypto.randomUUID() });
 }
@@ -498,4 +499,27 @@ function start({ port = 4000, host = '127.0.0.1' } = {}) {
   return server;
 }
 
-module.exports = { start, trusted };
+// The personal listener deliberately has no admin pages, cookies or story routing.
+function personal(port) {
+  const api=require('./lib/personal'), config=require('./lib/config');
+  api.settings();
+  const server=httpMod.createServer(async(req,res)=>{
+    try {
+      if (!['127.0.0.1','localhost'].includes(req.headers.host?.split(':')[0]) || req.headers.origin)
+        return send(res,403,{error:'Use a local MCP client'});
+      const url=new URL(req.url,'http://localhost');
+      if(url.pathname!=='/mcp')return send(res,404,{error:'Unknown endpoint'});
+      if(req.method!=='POST')return send(res,405,{}, {allow:'POST'});
+      const controller=new AbortController();
+      req.dtSignal=controller.signal;
+      res.once('close',()=>{if(!res.writableEnded)controller.abort();});
+      const snapshot=config.load();
+      api.settings();
+      await config.pin(snapshot,()=>mcp(req,res,url,api));
+    } catch(error) {
+      if(!res.headersSent)send(res,error.statusCode||400,errorPayload(error));
+    }
+  });
+  return server.listen(port,'127.0.0.1',()=>console.error('dt MCP http://127.0.0.1:'+port+'/mcp'));
+}
+module.exports = { start, trusted, personal };

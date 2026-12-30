@@ -3,6 +3,9 @@ async fn main() -> anyhow::Result<()> {
     #[cfg(windows)]
     own_process_tree()?;
     match std::env::args().nth(1).as_deref() {
+        Some("--config") if std::env::args().len() == 3 => {
+            dt_executor::personal::start(std::env::args_os().nth(2).unwrap().into()).await
+        }
         Some("up") | None => dt_executor::coordinator::up().await,
         Some("connect") => dt_executor::coordinator::connect().await,
         Some("init") if std::env::args().len() == 3 => {
@@ -12,7 +15,7 @@ async fn main() -> anyhow::Result<()> {
             println!("{}", dt_executor::nonce());
             Ok(())
         }
-        _ => anyhow::bail!("usage: dt [up|token|init SSH_ALIAS]"),
+        _ => anyhow::bail!("usage: dt [--config FILE|up|token|init SSH_ALIAS]"),
     }
 }
 
