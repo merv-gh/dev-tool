@@ -1,10 +1,11 @@
 import * as vscode from 'vscode'
 import {execFile} from 'node:child_process'
 import {realpathSync} from 'node:fs'
+import {invoke,Action,Workspace,TaskContext} from './client'
+import {createHash} from 'node:crypto'
 
 type Task = {id:string; title:string; folder:string}
 type Preview = {node:string; adapter:string; home:string; tasks:Task[]}
-type Action = (action:string, args?:Record<string,string>) => Promise<any>
 type Entry = {label:string; kind:string; file?:string; children?:Entry[]}
 const scheme='dt-context'
 
@@ -15,7 +16,7 @@ class Files implements vscode.FileSystemProvider {
   readonly onDidChangeFile = this.changes.event
   readonly revisions = new Map<string,string>()
   private timestamps = new Map<string,number>()
-  constructor(readonly task:string, readonly call:Action) {}
+  constructor(public task:string, readonly call:Action) {}
   uri(file:string){return vscode.Uri.from({scheme,authority:this.task,path:'/'+file})}
   private file(uri:vscode.Uri){
     if(uri.authority!==this.task) throw vscode.FileSystemError.FileNotFound(uri)
@@ -54,39 +55,61 @@ class Files implements vscode.FileSystemProvider {
   dispose(){this.changes.dispose()}
 }
 
-export function workspaces(context:vscode.ExtensionContext, preview:Preview,
+export function workspaces(context:vscode.ExtensionContext, preview:Preview|undefined,
   show:(key:string,title:string,html:string)=>void) {
-  const root=vscode.workspace.workspaceFolders?.[0]?.uri
-  if(!root || vscode.workspace.workspaceFolders?.length!==1) return
-  const active=preview.tasks.find(t=>realpathSync(t.folder)===realpathSync(root.fsPath))
-  if(!active)return
-  const call:Action=(action,args={})=>new Promise((resolve,reject)=>{
-    const proc=execFile(preview.node,[preview.adapter],{
-      env:{DT_HOME:preview.home,DT_PREVIEW:'1'},cwd:preview.home,timeout:10000,maxBuffer:4*1024*1024
-    },(error,stdout)=>{
-      if(error)return reject(error)
-      try{
-        const reply=JSON.parse(stdout)
-        if(reply.error)reject(Error(reply.error))
-        else resolve(reply.value)
-      }catch(e){reject(e)}
+  let active: Workspace|undefined, selected: TaskContext|undefined
+  const discover=async ():Promise<Workspace[]>=>preview?preview.tasks.map(t=>({...t,contexts:[t],repo:'payments',ref:'main'})):invoke('workspaces')
+  const call:Action=async(action,args={})=>{
+    if(!active || !selected)throw Error('Select a workspace and task context first.')
+    if(!preview)return invoke(action,{...args,workspace:active.id,context:selected.id})
+    const id=active.id
+    return new Promise((resolve,reject)=>{
+      const proc=execFile(preview.node,[preview.adapter],{
+        env:{DT_HOME:preview.home,DT_PREVIEW:'1'},cwd:preview.home,timeout:10000,maxBuffer:4*1024*1024
+      },(error,stdout)=>{
+        if(error)return reject(error)
+        try{
+          const reply=JSON.parse(stdout)
+          if(reply.error)reject(Error(reply.error))
+          else resolve(reply.value)
+        }catch(e){reject(e)}
+      })
+      proc.stdin?.end(JSON.stringify({...args,id,action}))
     })
-    proc.stdin?.end(JSON.stringify({...args,id:active.id,action}))
-  })
-  const files=new Files(active.id,call)
+  }
+  const files=new Files('',call)
   const refresh=new vscode.EventEmitter<void>()
+  async function load(){
+    const root=vscode.workspace.workspaceFolders?.[0]?.uri
+    const list=await discover()
+    const path=root && vscode.workspace.workspaceFolders?.length===1 && root.scheme==='file'?realpathSync(root.fsPath):null
+    active=list.find(t=>{try{return realpathSync(t.folder)===path}catch{return false}})
+    const saved=context.workspaceState.get<string>('context')
+    selected=active?.contexts.find(c=>c.id===saved) || (active?.contexts.length===1?active.contexts[0]:undefined)
+    files.task=createHash('sha256').update(JSON.stringify([active?.id,selected?.id])).digest('hex')
+    refresh.fire()
+  }
+  let loading=load()
+  loading.catch(()=>{})
+  const reload=()=>{loading=load();return loading}
   const tree=vscode.window.createTreeView<Entry>('devTool.context',{
     treeDataProvider:{
       onDidChangeTreeData:refresh.event,
       async getChildren(parent) {
         if(parent)return parent.children||[]
+        await loading
+        if(!active)return [{label:'Switch Workspace…',kind:'switch'}]
+        if(!selected)return [{label:'Select or create task context…',kind:'select'}]
         const {notes,playbooks,runs}=await call('list')
         const group=(label:string,kind:string,names:string[])=>({label,kind:'group',
-          children:names.map(file=>({label:file,kind,file}))})
+          children:names.map(file=>({label:preview?file:file.slice(file.indexOf('/')+1),kind,file}))})
         return [
-          {label:active.id.toUpperCase(),kind:'task'},
+          {label:preview?selected.id.toUpperCase():selected.id,kind:'task'},
           group('Context files','note',notes),
-          group('Playbooks','playbook',playbooks),
+          {...group('Playbooks','playbook',playbooks),children:[
+            ...group('Playbooks','playbook',playbooks).children,
+            ...preview?[]:[{label:'All saved playbooks…',kind:'browse'}]
+          ]},
           {label:'Run results',kind:'group',children:runs.length ?
             runs.map(({file,label}:any,i:number)=>({file,label:'#'+(runs.length-i)+'  '+label,kind:'run'})) :
             [{kind:'empty',label:'No runs yet'}]}
@@ -96,14 +119,17 @@ export function workspaces(context:vscode.ExtensionContext, preview:Preview,
         const item=new vscode.TreeItem(row.label,row.children?vscode.TreeItemCollapsibleState.Expanded:vscode.TreeItemCollapsibleState.None)
         item.contextValue=row.kind
         const action=(command:string,title:string)=>({command,title,arguments:[row.file]})
-        if(row.kind==='task'){
+        if(row.kind==='switch')item.command=action('devTool.switchWorkspace','Switch Workspace')
+        else if(row.kind==='select')item.command=action('devTool.selectContext','Select Task Context')
+        else if(row.kind==='browse')item.command=action('devTool.browseScripts','Open Saved Playbook')
+        else if(row.kind==='task'){
           item.iconPath=new vscode.ThemeIcon('repo')
-          item.description=active.title
-          item.command=action('devTool.switchWorkspace','Switch Workspace')
+          item.description=selected?.title
+          item.command=preview?action('devTool.switchWorkspace','Switch Workspace'):action('devTool.selectContext','Select Task Context')
         }else if(row.file){
           const result=row.kind==='run'
-          item.iconPath=new vscode.ThemeIcon(result?(row.label.includes('Failed')?'error':'pass'):
-            row.kind==='playbook'?'file-code':'markdown',result?new vscode.ThemeColor(row.label.includes('Failed')?'testing.iconFailed':'testing.iconPassed'):undefined)
+          item.iconPath=new vscode.ThemeIcon(result&&!preview?'history':result?(row.label.includes('Failed')?'error':'pass'):
+            row.kind==='playbook'?'file-code':'markdown',result&&preview?new vscode.ThemeColor(row.label.includes('Failed')?'testing.iconFailed':'testing.iconPassed'):undefined)
           item.command=action(result?'devTool.openResult':'devTool.openContext',result?'Open Result':'Open File')
         }
         item.tooltip=item.description?row.label+' · '+item.description:row.label
@@ -111,39 +137,110 @@ export function workspaces(context:vscode.ExtensionContext, preview:Preview,
       }
     }
   })
-  tree.description='Offline fixtures'
+  tree.description=preview?'Offline fixtures':'Live'
   const register=(id:string,fn:(arg?:any)=>Promise<any>)=>context.subscriptions.push(
     vscode.commands.registerCommand('devTool.'+id,async arg=>{
       try{await fn(arg)}catch(error){void vscode.window.showErrorMessage((error as Error).message)}
     }))
   context.subscriptions.push(files,refresh,tree,vscode.workspace.registerFileSystemProvider(scheme,files,{isCaseSensitive:true}))
-  register('switchWorkspace',async ()=>{
-    const target=await vscode.window.showQuickPick(preview.tasks.map(task=>({
-      label:task.id.toUpperCase()+' · '+task.title,description:task===active?'Current workspace':'payments',task
-    })),{title:'Switch Workspace',placeHolder:'Choose a task workspace'})
-    if(!target||target.task===active)return
+  const requireClean=()=>{
     if(vscode.workspace.textDocuments.some(d=>d.isDirty))
-      throw Error('Save or discard open edits before switching workspaces.')
+      throw Error('Save or discard open edits before switching workspaces or contexts.')
+  }
+  register('switchWorkspace',async ()=>{
+    const options=(await discover()).map(task=>({
+      label:preview?task.id.toUpperCase()+' · '+task.contexts[0].title:task.repo+' · '+task.id,
+      description:task.id===active?.id?'Current workspace':task.ref,
+      detail:task.contexts.map(c=>c.title).join(', '),task
+    }))
+    if(!options.length)throw Error('No checkouts. Create or open a workspace in dev-tool first.')
+    const target=await vscode.window.showQuickPick(options,{title:'Switch Workspace',placeHolder:'Choose a task workspace',matchOnDetail:true})
+    if(!target||target.task.id===active?.id)return
+    requireClean()
     await vscode.commands.executeCommand('vscode.openFolder',vscode.Uri.file(target.task.folder),{forceReuseWindow:true})
   })
+  if(!preview){
+    register('refresh',reload)
+    register('selectContext',async()=>{
+      await reload()
+      if(!active)throw Error('Switch to a registered workspace first.')
+      const choice=await vscode.window.showQuickPick([
+        ...active.contexts.map(c=>({label:c.title,description:c.id,id:c.id})),
+        {label:'Create linked task context…',description:'',id:''}
+      ],{title:'Select Task Context'})
+      if(!choice)return
+      requireClean()
+      let id=choice.id
+      if(!id){
+        const title=await vscode.window.showInputBox({title:'New task context',prompt:active.repo})
+        if(!title)return
+        id=(await invoke('createContext',{workspace:active.id,title})).id
+      }
+      await context.workspaceState.update('context',id)
+      await reload()
+    })
+    register('browseScripts',async()=>{
+      const file=await vscode.window.showQuickPick((await call('list',{all:true})).playbooks as string[],
+        {title:'All saved playbooks · shared scripts'})
+      if(file)await vscode.commands.executeCommand('devTool.openContext',file)
+    })
+  }
   register('openContext',async file=>vscode.window.showTextDocument(files.uri(file),{preview:false,viewColumn:vscode.ViewColumn.One}))
   const result=async(file:string)=>{
-    const {html,ok,stale}=await call('result',{file})
-    show(active.id+'/'+file,'Refund check · '+(ok?'Passed':'Failed')+(stale?' · Historical':''),html)
+    const task=files.task
+    const {html,title,ok,stale}=await call('result',{file})
+    if(task===files.task)show(task+'/'+file,(title||'Refund check')+' · '+(ok?'Passed':'Failed')+(stale?' · Historical':''),html)
   }
   register('openResult',result)
   register('runPlaybook',async (row?:Entry)=>{
-    const {playbooks}=await call('list')
-    const file=row?.file||await vscode.window.showQuickPick(playbooks,{title:'Run Playbook · '+active.id.toUpperCase()+' · Offline fixtures'})
-    if(!file||!playbooks.includes(file))return
+    const task=files.task
+    const {playbooks}=await call('list',{all:true})
+    let file=row?.file
+    if(!file){
+      const current=vscode.window.activeTextEditor?.document.uri
+      if(!preview && current?.scheme===scheme && current.authority===task && playbooks.includes(current.path.slice(1)))
+        file=current.path.slice(1)
+      else file=await vscode.window.showQuickPick(playbooks as string[],{title:'Run Playbook · '+selected?.id})
+    }
+    if(!file||!playbooks.includes(file)||files.task!==task)return
     const doc=await vscode.workspace.openTextDocument(files.uri(file))
     if(doc.isDirty)throw Error('Save the playbook before running it.')
     const revision=files.revisions.get(file)
     if(!revision)throw Error('Reopen the playbook before running it.')
-    await vscode.window.withProgress({location:vscode.ProgressLocation.Window,title:'Running fixture playbook'},async()=>{
-      const record=await call('run',{file,revision})
+    const params:Record<string,unknown>={}
+    if(!preview){
+      const definition=JSON.parse(doc.getText())
+      await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false})
+      for(const [key,p] of Object.entries<any>(definition.params||{})){
+        const value=await vscode.window.showInputBox({title:'Run '+file,prompt:key+' · '+(p.description||p.type||'JSON or text'),
+          value:p.default===undefined?'':JSON.stringify(p.default),ignoreFocusOut:true})
+        if(value===undefined)return
+        if(value===''){if(p.required)throw Error(key+' is required');continue}
+        try{params[key]=JSON.parse(value)}catch{params[key]=value}
+      }
+      const steps=definition.steps.map((s:any)=>s.tool||s.http?.split(' ')[0]||s.script||Object.keys(s)[0])
+      const ok=await vscode.window.showWarningMessage('Run '+file+' in '+selected?.id+'?',{
+        modal:true,detail:steps.join(' → ')+'\nRuns the saved definition and inherited hooks against configured services. Changes may be permanent.'
+      },'Run saved playbook')
+      if(!ok)return
+    }
+    if(task!==files.task || doc.isDirty || files.revisions.get(file)!==revision)throw Error('Selection or document changed. Review again.')
+    await vscode.window.withProgress({location:vscode.ProgressLocation.Window,title:'Running '+file},async()=>{
+      const record=await call('run',{file,revision,params})
+      if(task!==files.task)return
       refresh.fire()
       await result(record.file)
     })
   })
+  return async(view:string,label:string)=>{
+    try{
+      await loading
+      if(!active)throw Error('Switch to a registered workspace first.')
+      const input=await vscode.window.showInputBox({title:label,prompt:'Retained '+view+' result ID or /show/ URL'})
+      if(!input)return
+      const result=input.trim().split(/[?#]/)[0].split('/').pop()
+      const response=await invoke('view',{view,result,workspace:active.id})
+      show(view+'/'+result,response.title,response.html)
+    }catch(error){void vscode.window.showErrorMessage((error as Error).message)}
+  }
 }

@@ -366,7 +366,8 @@ services:
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/dev-tool.json
     volumes:
       - grafana-data:/var/lib/grafana
-      - ./dev/observability/provisioning:/etc/grafana/provisioning:ro
+      - ./dev/observability/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./dev/observability/provisioning/datasources/prometheus.yaml:/etc/grafana/provisioning/datasources/prometheus.yaml:ro
       - ./dev/grafana/provisioning/datasources/dev-tool.yaml:/etc/grafana/provisioning/datasources/dev-tool.yaml:ro
       - ./dev/observability/dashboards:/var/lib/grafana/dashboards:ro
     ports: ["127.0.0.1:${DT_GRAFANA_PORT:-3300}:3000"]

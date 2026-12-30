@@ -1,4 +1,4 @@
-// Build an unpacked, sample-only extension for a disposable code-server profile.
+// Build the live extension. Only the isolated smoke harness passes a preview manifest.
 const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
@@ -15,11 +15,13 @@ const labels = {
 async function build(target) {
   // Never package personal views, connection settings or real task results.
   const views = require('../../lib/views')
+  const preview=process.argv[3] && JSON.parse(fs.readFileSync(process.argv[3], 'utf8'))
   const samples = path.join(target, 'samples')
-  fs.mkdirSync(samples, { recursive: true })
+  fs.mkdirSync(preview?samples:target, { recursive: true })
   const commands = []
   for (const {name, builtin, hasSample} of views.list()) {
     if (!builtin) continue
+    if (preview) {
     if (!hasSample && name !== 'capabilities') throw Error('Missing visualization fixture for '+name)
     const definition = views.get(name)
     const sample = name === 'capabilities'
@@ -27,38 +29,39 @@ async function build(target) {
       : definition.sample
     const html = views.render(name, sample, {}, {embed: true, metaCsp: true, definition})
     fs.writeFileSync(path.join(samples, name + '.html'), html)
+    }
     const title = labels[name] || name.split('-').map(word =>
       ['api','ci','ui','tla','xml','json'].includes(word) ? word.toUpperCase() : word[0].toUpperCase()+word.slice(1)
     ).join(' ')
     commands.push({command:'devTool.view.'+name, category:'Dev-tool', title})
   }
   const manifest = {
-    name: 'view-preview', displayName: 'Dev-tool Visualization Preview',
+    name: preview?'view-preview':'workspaces', displayName: preview?'Dev-tool Visualization Preview':'Dev-tool Workspaces',
     publisher: 'dev-tool', version: '0.0.1', engines: {vscode: '^1.85.0'},
-    capabilities: { untrustedWorkspaces: { supported: true } },
+    capabilities: { untrustedWorkspaces: { supported: false } },
     main: './extension.js', extensionKind: ['workspace'], contributes: {commands}
   }
-  // The runner supplies private, disposable roots. An ordinary sample build
-  // has no workspace access and does not advertise an unavailable backend.
-  if (process.argv[3]) {
-    const preview = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'))
-    manifest.devToolPreview = preview
-    manifest.capabilities.untrustedWorkspaces.supported = false
-    manifest.activationEvents = ['onStartupFinished']
+  if (preview) manifest.devToolPreview = preview
+  else commands.push(
+    {command:'devTool.selectContext',category:'Dev-tool',title:'Select Task Context…'},
+    {command:'devTool.refresh',category:'Dev-tool',title:'Refresh Task Context',icon:'$(refresh)'},
+    {command:'devTool.browseScripts',category:'Dev-tool',title:'Open Saved Playbook…'}
+  )
+    manifest.activationEvents = ['onStartupFinished','onFileSystem:dt-context']
     fs.copyFileSync(path.join(__dirname,'context.svg'),path.join(target,'context.svg'))
     Object.assign(manifest.contributes,{
       viewsContainers:{activitybar:[{id:'devTool',title:'Dev-tool',icon:'context.svg'}]},
       views:{devTool:[{id:'devTool.context',name:'Task Context'}]},
       menus:{
         'view/item/context':[{command:'devTool.runPlaybook',when:'view == devTool.context && viewItem == playbook',group:'inline'}],
-        'view/title':[{command:'devTool.switchWorkspace',when:'view == devTool.context',group:'navigation'}]
+        'view/title':[{command:'devTool.switchWorkspace',when:'view == devTool.context',group:'navigation'},
+          ...preview?[]:[{command:'devTool.refresh',when:'view == devTool.context',group:'navigation'}]]
       }
     })
     commands.push(
       {command:'devTool.switchWorkspace',category:'Dev-tool',title:'Switch Workspace…',icon:'$(arrow-swap)'},
       {command:'devTool.runPlaybook',category:'Dev-tool',title:'Run Playbook…',icon:'$(play)'}
     )
-  }
   fs.writeFileSync(path.join(target, 'package.json'), JSON.stringify(manifest,null,2))
   esbuild.buildSync({entryPoints:[path.join(__dirname,'extension.ts')], bundle:true,
     outfile:path.join(target,'extension.js'), platform:'node', external:['vscode']})

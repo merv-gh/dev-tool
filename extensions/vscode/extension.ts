@@ -23,18 +23,19 @@ export function activate(context: vscode.ExtensionContext) {
       panel.webview.html = `<!doctype html><html><head>
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:">
         <style>body{padding:0;margin:0}iframe{display:block;width:100%;height:100vh;border:0}</style>
-        </head><body><iframe title="Dev-tool sample" sandbox="allow-scripts" srcdoc="${src}"></iframe></body></html>`
+        </head><body><iframe title="${context.extension.packageJSON.devToolPreview?'Dev-tool sample':'Dev-tool result'}" sandbox="allow-scripts" srcdoc="${src}"></iframe></body></html>`
   }
+  const preview=context.extension.packageJSON.devToolPreview
+  const openView=workspaces(context,preview,show)
   for(const {command,title} of commands.filter(c=>c.command.startsWith('devTool.view.'))) {
     context.subscriptions.push(vscode.commands.registerCommand(command, async () => {
+      const name = command.slice('devTool.view.'.length)
+      if(!preview) return openView(name,title)
       const current = panels.get(command)
       if(current)return current.reveal()
-      const name = command.slice('devTool.view.'.length)
       const html = await readFile(join(context.extensionPath, 'samples', name + '.html'), 'utf8')
       show(command,title+' · Sample',html)
     }))
   }
-  const preview=context.extension.packageJSON.devToolPreview
-  if(preview)workspaces(context,preview,show)
   context.subscriptions.push({dispose() { for (const panel of panels.values()) panel.dispose() }})
 }

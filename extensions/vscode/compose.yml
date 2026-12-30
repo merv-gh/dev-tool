@@ -1,0 +1,39 @@
+services:
+  ide-init:
+    image: ${DT_NODE_IMAGE:-node:22-bookworm}
+    user: "0:0"
+    volumes:
+      - ide-ipc:/run/dt-private
+      - ide-data:/home/coder
+    command: ["sh", "-ec", "chown ${DT_UID:-1000}:${DT_GID:-1000} /run/dt-private /home/coder && chmod 700 /run/dt-private /home/coder"]
+  dt:
+    depends_on:
+      ide-init: { condition: service_completed_successfully }
+    environment:
+      DT_IDE_SOCKET: /run/dt-private/ide.sock
+    volumes:
+      - ide-ipc:/run/dt-private
+  ide:
+    build: ./extensions/vscode
+    user: "${DT_UID:-1000}:${DT_GID:-1000}"
+    depends_on:
+      dt: { condition: service_healthy }
+    environment:
+      HOME: /home/coder
+      DT_IDE_SOCKET: /run/dt-private/ide.sock
+    volumes:
+      - ide-data:/home/coder
+      - ide-ipc:/run/dt-private
+      - dt-work:/var/dt-work
+      - dt-git:/var/dt-git
+    ports:
+      - "127.0.0.1:${DT_IDE_PORT:-8080}:8080"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+volumes:
+  ide-ipc: {}
+  ide-data: {}

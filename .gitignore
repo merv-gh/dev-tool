@@ -64,3 +64,4 @@ node_modules/
 
 # Temporary worker credential staging.
 /.pair.*/
+/extensions/vscode/out/
