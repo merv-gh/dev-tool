@@ -675,8 +675,23 @@ async fn execute(
         }
         let [memory, cpu] = BUILD.docker_limits();
         let mut c = Command::new("docker");
+        c.arg("run");
+        let net = if let Some(engine) = &task.engine {
+            match crate::testcontainers::attach(&mut c, b, root, &net, task, engine).await {
+                Ok(shared) => shared,
+                Err(e) if task.stop.is_cancelled() => return Err(e),
+                Err(e) => {
+                    // Unsupported nested user namespaces must not break ordinary builds.
+                    // Failed sidecars still belong to this run's cleanup and reservation.
+                    eprintln!("private Testcontainers engine unavailable: {e:#}");
+                    task.update(|s| s.output.push_str("Private Docker unavailable. Check rootless Docker support on the PC. Continuing without Testcontainers.\n"));
+                    net
+                }
+            }
+        } else {
+            net
+        };
         c.args([
-            "run",
             "--pull=never",
             "--label",
             &label,

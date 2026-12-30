@@ -96,9 +96,9 @@ application settings. Pairing stores the machine trust and grants separately.
 `workspace_terminal` with
 `{"workspace":"YOUR_WORKSPACE_ID","action":"run","command":"./gradlew test --tests OrderTest","allow_build":true}`.
 `./mvnw test` and Windows wrapper names work too. These use the same test
-job and require both tools. Arbitrary shell commands, extra tasks and a
-Docker daemon are unavailable there. For Testcontainers, run the trusted
-checkout in your own [terminal](#run-a-trusted-checkout-in-a-terminal).
+job and require both tools. Arbitrary shell commands and extra tasks are unavailable.
+For Java Testcontainers, use the same test command. See
+[private Docker on the PC](#private-docker-on-the-pc).
 
 ## Launcher commands
 
@@ -152,9 +152,45 @@ The launcher probes the engine's API range. When a newer engine rejects the
 default of older docker-java clients, the launcher supplies a compatible
 `api.version` for this process. An explicit Java setting or
 `DOCKER_API_VERSION` wins. It never reconfigures Docker, disables Ryuk or
-exposes the PC daemon to WebUI. The paired worker still reports
-`testcontainers: false`. Use a terminal checkout or the original trusted
-Compose runner for those projects.
+exposes the PC daemon to WebUI. These terminal settings apply only to the trusted checkout.
+
+## Private Docker on the PC
+
+Run `test_run` with the workspace as usual. On a paired Linux worker, Gradle
+and Maven tests automatically get a fresh rootless Docker engine. There is
+no project setting, separate target or Windows Docker requirement.
+To check the worker, call `test_targets` with
+`{"probe":"lab-executor","profile":"gradle"}` using your target name.
+`probe.testcontainers` checks the image, device and configured capacity.
+It cannot prove kernel support, registry access or service readiness.
+
+* The installer pulls `docker:28.5.2-dind-rootless`. The worker checks for it
+  at startup. The PC needs user namespaces, rootless overlayfs, and
+  `/dev/net/tun`. The engine runs as UID 1000 with SETUID and SETGID,
+  relaxed seccomp and system path restrictions, and the RootlessKit
+  AppArmor profile where installed. These allowances apply to the engine
+  only. Use a trusted build machine and reviewed projects.
+* The build gets the **job's own** `/var/run/docker.sock`. Testcontainers
+  connects to published ports on `127.0.0.1`. The engine sees the project
+  at `/src` read-only. Host paths, host Docker credentials and other runs'
+  containers are unavailable. Ryuk and startup checks are disabled in this
+  mode. The worker removes the engine and its volumes on completion,
+  cancellation or recovery. Reusable containers do not persist across jobs.
+* With laptop routing enabled, nested services and registry pulls use the
+  same DNS and TCP relay as the build. Offline jobs need cached images.
+  The worker can preload up to eight literal versioned public image names
+  such as `postgres:14`, `redis:7-alpine` and `confluentinc/cp-kafka:6.2.1`
+  from the PC's verified repository names. Dynamic tags, custom registries
+  and other images require a reachable registry.
+* Node jobs, warm service leases, database preparation and workers without
+  enough total capacity skip the engine. A failed engine startup leaves the
+  ordinary build available. For a trusted project requiring host Docker,
+  use the [terminal](#run-a-trusted-checkout-in-a-terminal).
+
+To verify integration, use `native/fixtures/testcontainers` from the Git
+checkout as a Gradle workspace. It needs Maven Central or equivalent cached
+dependencies and the two service images above. The test checks for an empty
+daemon, executes a PostgreSQL query and creates and lists a Kafka topic.
 
 ## Set up the Linux PC from Git
 
@@ -307,7 +343,7 @@ environment of a reviewed build target, or the VPN address ranges.
 | WebUI MCP calls to built-in connectors, including PostgreSQL, Consul and Bitbucket | The executor on the laptop uses its own DNS, credentials and VPN. Check that the selected environment is allowed. |
 | WebUI's paired OpenAI connection | The laptop contacts `LLM_BASE_URL` using its normal OS routing. |
 | Gradle, Maven or Node running in a worker build | Offline by default. Use [the laptop network](#use-the-laptop-network-for-a-build) for private DNS and TCP, or grant [one private HTTPS service](#enable-one-private-service). |
-| Other PC containers, image pulls and browser processes | No automatic VPN forwarding. A service running on the PC needs its own approved connection or a laptop-side adapter. |
+| Other PC containers, host image pulls and browser processes | No automatic VPN forwarding. A service running on the PC needs its own approved connection or a laptop-side adapter. |
 
 ## OpenAI-compatible provider on the laptop VPN
 
@@ -648,7 +684,7 @@ with its length as a four-byte big-endian integer. It excludes status events.
   Review the remaining source for embedded secrets before pairing.
 * Build admission uses `tools.buildConcurrency`, `execution.workers.lab.maxBuilds`
   and `DT_WORKER_BUILDS`. Start at two. Use separate workspaces for
-  parallel runs. A checkout has one writer. No project gets the Docker socket.
+  parallel runs. A checkout has one writer. No project gets the PC's Docker socket.
   The coordinator and worker take turns across principals and then stories.
   Each queue allows 32 outstanding requests with a 64 MiB combined size
   limit on scheduling inputs. After eight later requests pass a waiting
@@ -657,7 +693,8 @@ with its length as a four-byte big-endian integer. It excludes status events.
 * A Linux worker reserves a whole build together with its dependencies.
   Docker limits match the reservations. A build uses 3072 MiB and 2000
   milli-CPUs, PostgreSQL adds 512 MiB and 500 milli-CPUs, and each relay
-  adds 48 MiB and 125 milli-CPUs. Pending cleanup keeps the reservation
+  adds 48 MiB and 125 milli-CPUs. Private Docker adds 3072 MiB and 2000
+  milli-CPUs per job. Pending cleanup keeps the reservation
   across restarts. Lower the combined ceilings with `DT_WORKER_MEMORY_MIB`
   and `DT_WORKER_CPU_MILLIS` in the PC's `.env.worker` to leave space for
   WebUI, Ollama or other services. By default the worker counts available
@@ -720,8 +757,8 @@ PostgreSQL runs with Docker networking disabled. A private relay maps
 `127.0.0.1:5432` inside the build to that job's PostgreSQL Unix socket.
 Use the injected `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`,
 `SPRING_DATASOURCE_PASSWORD` or `DATABASE_URL`. Existing projects that
-always start their own Testcontainers need the terminal path or the legacy
-runner. A managed database does not supply a Docker API.
+start their own Testcontainers can use [private Docker](#private-docker-on-the-pc)
+without requesting a managed database.
 
 Use the same target, environment and workspace to create and reuse a named
 checkpoint. Network-enabled runs cannot open checkpoints saved offline or
@@ -1138,8 +1175,8 @@ checksums, sends a PostgreSQL SSLRequest in each run, checks for two distinct
 JUnit execution IDs, and requires a cache hit and no uploads on the second run.
 
 This is an incremental port. The current native worker supports test builds
-with per-run PostgreSQL and reusable PostgreSQL or Redis dependencies. It cannot run socket-based
-Testcontainers jobs, native fixture leases, coverage helpers, behavior replay
+with private Docker for JVM Testcontainers, per-run PostgreSQL and reusable
+PostgreSQL or Redis dependencies. It cannot run native fixture leases, coverage helpers, behavior replay
 or the full service supervisor remotely. Keep using the existing Compose
 deployment for those capabilities. The broker uses SSH and per-run capabilities
 with separate application credentials. Mutual TLS, native storage migration,

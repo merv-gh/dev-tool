@@ -27,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
 struct Worker {
+    engine: Option<String>,
     leases: Option<Arc<crate::leases::Manager>>,
     home: PathBuf,
     journal: Journal,
@@ -43,6 +44,7 @@ struct Pending {
 }
 #[derive(Clone)]
 pub(crate) struct Task {
+    pub engine: Option<String>,
     pub pin: Option<Arc<crate::leases::Pin>>,
     pub stop: CancellationToken,
     private_output: bool,
@@ -154,6 +156,18 @@ impl Worker {
             b.routes.len(),
             b.routes.iter().any(|r| r.network),
         );
+        let engine = self
+            .engine
+            .as_ref()
+            .filter(|_| b.lease.is_none() && !b.database.as_ref().is_some_and(|db| db.prepare_only))
+            .and_then(|image| {
+                crate::testcontainers::reserve(b.tool, requested, self.capacity.snapshot().total)
+                    .map(|budget| (image.clone(), budget))
+            });
+        let (engine, requested) = match engine {
+            Some((image, total)) => (Some(image), total),
+            None => (None, requested),
+        };
         let ticket =
             self.capacity
                 .submit(b.lane.clone().unwrap_or_default(), requested, encoded.len())?;
@@ -184,6 +198,7 @@ impl Worker {
         };
         self.journal.accept(&b.run, &s, b.expires, b.generation)?;
         let task = Task {
+            engine,
             pin,
             private_output: b.repository.is_some(),
             stop,
@@ -601,7 +616,7 @@ async fn info(State(w): State<Worker>) -> Json<serde_json::Value> {
     let admission = w.capacity.snapshot();
     Json(serde_json::json!({
         "protocol":"dt.worker/v1","serviceLeases":w.leases.is_some(),"gradleRepository":!w.host,"postgresSnapshots":!w.host,"networkPostgres":cfg!(all(target_os="linux",target_env="musl")) && !w.host,"laptopNetwork":cfg!(all(target_os="linux",target_env="musl")) && !w.host,"generationFence":true,"reportParts":true,"gradleBuildCache":true,
-        "host":w.host,"slots":admission.total.slots,"admission":admission
+        "testcontainers":w.engine.is_some(),"host":w.host,"slots":admission.total.slots,"admission":admission
     }))
 }
 async fn probe(
@@ -614,9 +629,12 @@ async fn probe(
         runtime::missing_images(&req).await
     };
     let admission = w.capacity.snapshot();
+    let cost = Resources::routed(req.postgres, usize::from(req.relay), req.network);
+    let tc = w.engine.is_some()
+        && crate::testcontainers::reserve(req.tool, cost, admission.total).is_some();
     Ok(Json(
         serde_json::json!({"protocol":"dt.worker/v1","serviceLeases":w.leases.is_some(),"gradleRepository":!w.host,"postgresSnapshots":!w.host,"networkPostgres":cfg!(all(target_os="linux",target_env="musl")) && !w.host,"laptopNetwork":cfg!(all(target_os="linux",target_env="musl")) && !w.host,"generationFence":true,"reportParts":true,"gradleBuildCache":true,"host":w.host,
-        "ready":missing.is_empty(),"slots":admission.free.slots,"missing":missing,"admission":admission}),
+        "testcontainers":tc,"ready":missing.is_empty(),"slots":admission.free.slots,"missing":missing,"admission":admission}),
     ))
 }
 async fn semantic(State(w): State<Worker>, req: Request) -> Response {
@@ -664,6 +682,7 @@ pub async fn serve(host: bool) -> Result<()> {
         .parse()?;
     ensure!((1..=16).contains(&n), "invalid build capacity");
     let mut worker = Worker {
+        engine: crate::testcontainers::installed(host).await,
         leases: None,
         journal: Journal::open(&home)?,
         key,
@@ -782,6 +801,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         fs::create_dir(home.path().join("runs")).unwrap();
         let w = Worker {
+            engine: None,
             leases: None,
             journal: Journal::open(home.path()).unwrap(),
             home: home.path().to_owned(),

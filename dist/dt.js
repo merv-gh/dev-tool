@@ -17413,7 +17413,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "c29a4927f8eb07244183257e1993cc68ff421a69dc25b2a95b556a242afb1207",
+      sourceDigest: "655f924eedaf7aaf82dc8b81aaee352c368b3e31bcbc5989b3ba78944bb3dfdd",
       machines: [
         {
           id: "IO.atomic-file",
@@ -66572,7 +66572,7 @@ ${e.message}`, ms: Date.now() - started });
       if (/Mockito cannot mock this class|Java \d+ \(\d+\) is not supported by the current version of Byte Buddy/.test(r.out + cases.map((k) => k.message).join("\n"))) hints.push('Mockito/Byte Buddy of this project does not support the JDK the tests ran on: point tests.javaHome at the JDK the project builds with (17 or 21), or keep tests.javaToolOptions = "-Dnet.bytebuddy.experimental=true".');
       if (/registry\.bin|Timeout waiting to lock|Could not (write|read) cache value|could not acquire lock|Gradle could not start your build|Unable to lock|DaemonRegistry/i.test(r.out)) hints.push(`Gradle cannot lock its files in ${cfg.gradleHome || "~/.gradle"} or the workspace: that folder is on a mount without working file locks (a Windows drive, SMB, some Docker Desktop mounts). Keep the Gradle home and the workspaces on a local disk or a Docker volume (compose: DT_GRADLE_USER_HOME=/var/dt-build/gradle, DT_WORK_DIR=/var/dt-work); doctor shows which folders are on such mounts.`);
       if (/Could not get unknown property '(\w+)'|Could not resolve all (files|dependencies)|Received status code 401|status code 401|Unauthorized/.test(r.out)) hints.push(`The build needs settings of this machine (a private repository and its credentials): put them in gradle.properties in dt's config folder (or tests.gradleProperties; values may be \${VAR} from .env), or tests.env for environment variables${p.tool === "maven" ? "; for Maven, maven-settings.xml in the config folder (or tests.mavenSettings)" : ""}.`);
-      if (/Could not find a valid Docker environment|DockerClientProviderStrategy|Previous attempts to find a Docker environment failed/.test([r.out, ...cases.map((k) => k.message + " " + k.stack)].join(" "))) hints.push(remote ? "This PC target has no Docker daemon for Testcontainers. For a trusted checkout use executor.ps1 test -Project <path> or ./executor test <path> in a terminal with Docker. A managed PostgreSQL target only works when the project supports an external datasource." : getTests().runnerUrl ? "Testcontainers found no Docker on the runner: doctor shows its Docker check (the socket mount, DT_DOCKER_GID)." : "Testcontainers needs Docker: run builds on the runner (compose: the jdk profile starts it with the host's Docker socket), or give dt a DOCKER_HOST.");
+      if (/Could not find a valid Docker environment|DockerClientProviderStrategy|Previous attempts to find a Docker environment failed/.test([r.out, ...cases.map((k) => k.message + " " + k.stack)].join(" "))) hints.push(remote ? "Testcontainers could not connect to private Docker. Probe the PC with test_targets and the Gradle or Maven profile. Check the rootless engine image, Linux user namespaces and worker capacity. For trusted projects you can also use executor.ps1 test -Project <path> in a terminal with Docker." : getTests().runnerUrl ? "Testcontainers found no Docker on the runner: doctor shows its Docker check (the socket mount, DT_DOCKER_GID)." : "Testcontainers needs Docker: run builds on the runner (compose: the jdk profile starts it with the host's Docker socket), or give dt a DOCKER_HOST.");
       if (/Failed to determine a suitable driver class|Connection to .* refused|password authentication failed/.test(r.out)) hints.push(remote ? "If the project accepts a Spring datasource, check test_targets for PostgreSQL and use postgres with mode=fresh." : "The tests wanted a database: run with db (env + db) so test_run loads the DDL snapshot into a throwaway database.");
       const effects = observation && require_behavior_proof().finish(id, observation, cases);
       const ok = !cleanupErrors.length && r.code === 0 && counts.failed === 0 && counts.errors === 0 && !compile.length && counts.passed > 0;
@@ -85551,7 +85551,7 @@ var require_tools_code = __commonJS({
         {
           name: "test_targets",
           group: "code",
-          description: "Show my build permissions, default test machine, network and optional services. A target is a saved choice of these settings. Usually call test_run with just workspace.",
+          description: "Show my build permissions, default test machine, network and optional services. Probe a target with profile gradle or maven to check private Docker for Testcontainers. Usually call test_run with just workspace.",
           input: {
             workspace: str("With probe=lab-pg, lab-executor or lab-vpn, check PostgreSQL and list this workspace\u2019s references, revisions and expiry times"),
             probe: str("Check one native target, its SSH worker, images and route settings without uploading files or opening service connections"),
@@ -85567,7 +85567,11 @@ var require_tools_code = __commonJS({
                   Object.assign(t, { available: false, availability: "restart required", reason: result.configuration.reason });
               }
             }
-            if (a.probe !== void 0) result.probe = await runner.probe(a.probe, a.profile, a.workspace);
+            if (a.probe !== void 0) {
+              result.probe = await runner.probe(a.probe, a.profile, a.workspace);
+              const target = result.targets.find((t) => t.id === a.probe);
+              if (target && typeof result.probe.testcontainers === "boolean") target.testcontainers = result.probe.testcontainers;
+            }
             return result;
           }
         },
@@ -91963,7 +91967,7 @@ var require_workspace_editor = __commonJS({
       return {
         readOnlyCommands: ["pwd", "ls", "git status", "git diff", "git diff --stat", "git log", "git branch"],
         buildCommands: native ? ["gradle test", "./gradlew test", "mvn test", "./mvnw test"] : ["gradle test", "gradle build", "gradle dependencies", "mvn test", "mvn verify"],
-        ...native && { testTarget: targets.defaultTarget(), testHint: "Use test_run with workspace alone, or allow_build=true for a test command. No shell or Docker daemon." },
+        ...native && { testTarget: targets.defaultTarget(), testHint: "Use test_run with workspace alone, or allow_build=true for a test command. No arbitrary shell commands." },
         buildsEnabled: native ? testsEnabled : cfg.terminalBuilds === true && require_access().current().role === "admin" && !!(tests.runnerUrl && tests.runnerToken),
         maxFileBytes: MAX_FILE,
         maxOutputBytes: MAX_OUTPUT
@@ -93348,7 +93352,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "c29a4927f8eb07244183257e1993cc68ff421a69dc25b2a95b556a242afb1207";
+      if (true) return "655f924eedaf7aaf82dc8b81aaee352c368b3e31bcbc5989b3ba78944bb3dfdd";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -105714,7 +105718,7 @@ var require_tools = __commonJS({
           const input = { ...visible[i].input };
           for (const key of ["behavior", "joern", "coverage", "coverage_base", "fixture_template", "fixture_path", "fixture_runtime", "fixture_bindings", "allow_incomplete", "db", "ddl_path", "check", "fix"]) delete input[key];
           input.mode = { ...input.mode, enum: ["auto", "build", "all", "diff"], description: "Use the project test command on the PC." };
-          visible[i] = { ...visible[i], input, description: "Run tests on the paired PC. Pass workspace only for all tests, tests for names or scope=diff for changed tests. Omit target to use the configured network. Poll with job only. No Docker daemon for Testcontainers." };
+          visible[i] = { ...visible[i], input, description: "Run tests on the paired PC. Pass workspace only for all tests, tests for names or scope=diff for changed tests. Omit target to use the configured network. Poll with job only. Gradle and Maven can use private Docker for Testcontainers. Check test_targets with probe for availability." };
         }
       }
       const schemas2 = require_tool_profiles().select(visible, profile).map((t) => ({
@@ -107593,7 +107597,6 @@ var require_test_targets = __commonJS({
       const metadata = {
         ...policy && { postgres: policy },
         ...worker && {
-          testcontainers: false,
           network: !manifest.routes?.length ? "offline" : require_config().load().raw.execution.routes[manifest.routes[0]].executorRouting ? "executor DNS and TCP" : "pinned VPN",
           dependencyDownloads: manifest.resolveDependencies === true
         },

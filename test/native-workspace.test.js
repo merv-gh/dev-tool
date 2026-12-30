@@ -19,6 +19,7 @@ test('paired WebUI runs resumed Gradle workspaces with the default PC worker, in
   let current=true;
   t.mock.method(global,'fetch',async(url,options)=>{
     if(url.endsWith('/configuration'))return Response.json({current});
+    if(url.endsWith('/probe'))return Response.json({ready:true,testcontainers:JSON.parse(options.body).tool==='gradle'});
     if(url.includes('/job/'))return Response.json(null);
     if(url.endsWith('/build')){
       const body=JSON.parse(options.body);
@@ -38,6 +39,12 @@ test('paired WebUI runs resumed Gradle workspaces with the default PC worker, in
   assert.equal(targets.configuration.current,true);
   assert.equal(targets.access.tools.test_run,'enabled');
   assert.equal(targets.access.role,'user');
+  assert.equal(targets.targets.find(t=>t.id==='lab-offline').testcontainers,undefined);
+  for (const profile of ['gradle','node']) {
+    const checked=await tools.call('test_targets',{probe:'lab-offline',profile});
+    assert.equal(checked.probe.testcontainers,profile==='gradle');
+    assert.equal(checked.targets.find(t=>t.id==='lab-offline').testcontainers,profile==='gradle');
+  }
   const schemas=await tools.schemas();
   const schema=schemas.find(s=>s.name==='test_run');
   assert.ok(schema);

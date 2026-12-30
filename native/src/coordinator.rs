@@ -729,7 +729,7 @@ async fn probe(State(c): State<Coordinator>, Json(q): Json<Probe>) -> Api<Value>
             "worker version or isolation mismatch"
         );
         let mut result=json!({"target":q.target, "worker":q.worker,"profile":q.tool,
-            "ready":info["ready"],"missing":info["missing"],"slots":info["slots"],
+            "testcontainers":info["testcontainers"]==true,"ready":info["ready"],"missing":info["missing"],"slots":info["slots"],
             "checkedRoutes":routes.len(),"connectedToDependencies":false});
         if routes.iter().any(|(_,r)|r.network) && q.tool==Tool::Gradle{
             result["gradleRepositorySupported"]=json!(info["gradleRepository"]==true);
@@ -749,6 +749,9 @@ async fn probe(State(c): State<Coordinator>, Json(q): Json<Probe>) -> Api<Value>
         if let Some(admission)=info.get("admission") {
             let limits:Snapshot=serde_json::from_value(admission.clone())?;
             let requested=Resources::routed(pg,routes.len(),context.is_some());
+            let requested=if info["testcontainers"]==true {
+                crate::testcontainers::reserve(q.tool,requested,limits.total).unwrap_or(requested)
+            } else { requested };
             let fits=requested.fits(limits.total);
             result["admission"]=json!({"requested":requested,"total":limits.total,"free":limits.free,"queued":limits.queued,"fits":fits});
             if !fits{result["ready"]=json!(false);}

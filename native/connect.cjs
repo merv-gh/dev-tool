@@ -231,7 +231,7 @@ if (require.main===module) {
       console.error('Open WebUI uses lab-ui (user), '+tools+' in '+(token.envs||['all environments']).join(', ')+'. Home restrictions still apply.');
       console.error('Use test_run with workspace only. Default PC build '+id+' is '+network+'. Use test_targets to check permissions.');
       if (!route) console.error('Offline builds cannot download dependencies. To allow laptop networking, restart with executor.ps1 connect -ExecutorNetwork.');
-      console.error('For trusted projects using Testcontainers, run executor.ps1 test -Project <path> in a terminal with Docker.');
+      console.error('Gradle and Maven tests can use private Docker on the PC. For a trusted local checkout use executor.ps1 test -Project <path>.');
       return;
     }
     if(process.argv[2]==='--gradle-home'){

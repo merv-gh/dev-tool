@@ -1,6 +1,8 @@
-# Pull-only compose file. No engine access from inside a job.
+# Pull-only compose file. Builds never receive the PC daemon socket.
 name: dt-job-images
 services:
+  testcontainers:
+    image: docker:28.5.2-dind-rootless
   gradle:
     image: ${DT_GRADLE_IMAGE:-gradle:8.14-jdk21}
   maven:

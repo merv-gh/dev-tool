@@ -17,6 +17,7 @@ mod reports;
 pub mod repository;
 mod runtime;
 mod semantic;
+mod testcontainers;
 pub mod worker;
 
 use anyhow::{Result, ensure};

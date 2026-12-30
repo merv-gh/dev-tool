@@ -92,6 +92,10 @@ if [ "$mode" = worker ] || [ "$mode" = install-worker ]; then
   if [ "$pull" = yes ]; then
     docker compose --env-file .env.worker -f native/compose.images.yml pull
     docker build --tag dt-network:1 - < native/network.Dockerfile
+  elif [ "$mode" = install-worker ]; then
+    # Upgrades need the private engine too. Preserve offline installations.
+    docker compose --env-file .env.worker -f native/compose.images.yml pull --policy missing testcontainers ||
+      echo 'Private Docker image unavailable. Retry ./executor install-worker when online.' >&2
   fi
   if [ "$models" = yes ]; then sh native/model-provider.sh; fi
   if [ "$semantic" = yes ]; then semantic_worker; fi
