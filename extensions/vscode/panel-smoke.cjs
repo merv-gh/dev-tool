@@ -1,14 +1,15 @@
 // The same checks exercise the installed desktop VSIX and the code-server bundle.
 const assert=require('node:assert/strict')
-module.exports=async({page,command,row,frame,capture,remote=false})=>{
+module.exports=async({page,command,row,frame,capture,tool,script,remote=false})=>{
   const picker=page.locator('.quick-input-widget')
   const header=name=>page.locator('.sidebar .pane-header').filter({hasText:new RegExp(name,'i')}).first()
   const modal=label=>page.getByText(label,{exact:true}).first().click()
   const tab=label=>page.locator('.tabs-container .tab').filter({hasText:label}).first()
   const enter=async(title,value)=>{
     await picker.getByText(title,{exact:false}).first().waitFor()
-    if(value!==undefined)await picker.locator('input:visible').first().fill(value)
-    await page.keyboard.press('Enter')
+    const prompt=picker.locator('input:visible').first()
+    if(value!==undefined)await prompt.fill(value)
+    await prompt.press('Enter')
   }
   await header('PostgreSQL').waitFor()
   assert.equal(await page.locator('.sidebar .pane-header').count(),11)
@@ -77,7 +78,7 @@ module.exports=async({page,command,row,frame,capture,remote=false})=>{
   console.log('Verified semantic analysis and TLA+ tabs')
   const choose=async title=>{
     await command(title)
-    await enter('Search Cached Catalog','kafka: '+topic)
+    await enter('Search Cached Catalog ·','kafka: '+topic)
     await picker.getByText(topic,{exact:true}).first().click()
   }
   await choose('Compare Resource Across Environments')
@@ -88,8 +89,59 @@ module.exports=async({page,command,row,frame,capture,remote=false})=>{
   await choose('Add Resource to Playbook')
   await enter('Tool arguments as JSON')
   await picker.getByText('Create new playbook…').first().click()
-  await enter('New Playbook','topic-check')
+  await enter('Name using letters','topic-check')
   await tab('topic-check.json').waitFor()
   await page.locator('.view-line').filter({hasText:'kafka_last'}).first().waitFor()
   console.log('Verified comparison, task attachment and playbook creation')
+  const readSteps=async()=>(await tool('script_get',{id:script})).steps
+  const original=await readSteps()
+  const append=async()=>{
+    await choose('Add Resource to Playbook')
+    await enter('Tool arguments as JSON')
+    // VS Code only renders the visible slice of long script lists.
+    await picker.getByText('Create new playbook…').first().waitFor()
+    const path='playbooks/'+script+'.json'
+    await picker.locator('input:visible').first().fill(path)
+    await picker.locator('.monaco-list-row').filter({hasText:path}).first().click()
+  }
+  await append()
+  const dirty=page.locator('.tabs-container .tab.dirty').filter({hasText:script.split('/').pop()+'.json'})
+  const confirm=page.getByText('Add step',{exact:true}).first()
+  await confirm.or(dirty).first().waitFor()
+  if(await confirm.isVisible()){
+    await page.keyboard.press('Escape')
+    await confirm.waitFor({state:'hidden'})
+    assert.deepEqual(await readSteps(),original)
+    await append()
+    await confirm.click()
+    console.log('Verified Auto Save confirmation and cancellation')
+  }else{
+    assert.deepEqual(await readSteps(),original)
+    console.log('Verified manual edits stay local until Save')
+  }
+  await command('Save','File')
+  await dirty.waitFor({state:'hidden'})
+  for(let i=0;i<30 && (await readSteps()).length===original.length;i++)
+    await new Promise(resolve=>setTimeout(resolve,150))
+  assert.deepEqual(await readSteps(),[...original,{tool:'kafka_last',args:{env:remote?'lab':'local',topic,n:10}}])
+  console.log('Verified appended step preserves all existing steps')
+  if(remote){
+    for(const [panel,item,action,args,title,match] of [
+      ['Elasticsearch','refund-events','Search Elasticsearch',{index:'refund-events',query:'order==1042'},'es_search','4200'],
+      ['Consul','refund-api','Inspect Live Consul Service',{name:'refund-api',exact:true,version:false},'consul_service','passing'],
+      ['API Requests',null,'Send API Request',{request:{method:'GET',url:'http://refund-api:8080/refunds/1042'}},'api_request_replay','4200']
+    ]){
+      await command('Browse '+panel)
+      if(item){
+        await row(item).click()
+        await tab(item+' · lab').waitFor()
+      }
+      await command(action)
+      await enter('Tool arguments as JSON',JSON.stringify(args))
+      await modal('Run')
+      await tab(title).waitFor()
+      await frame.getByText(new RegExp(match)).first().waitFor({state:'attached'})
+      console.log('Verified '+panel)
+    }
+  }
 }

@@ -190,6 +190,6 @@ async function verify(first,second){
   await page.keyboard.press('Enter')
   await page.locator('.tabs-container').getByText('Receipt '+second.id).first().waitFor()
   await frame.getByText(/4200/).first().waitFor()
-  await require('./panel-smoke.cjs')({page,command,row,frame,capture})
+  await require('./panel-smoke.cjs')({page,command,row,frame,capture,tool,script:second.script})
   console.log('Desktop VSIX verified with one standalone local dt')
 }

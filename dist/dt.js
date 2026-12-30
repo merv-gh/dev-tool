@@ -18474,7 +18474,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "1b90ff5dbc826a80023e05594453c05efb9378b44e632a045187a416658e59d8",
+      sourceDigest: "55566217cd3f5c818d6ea467e0e07bb9060be93246494c7b702d713de3e7e4ba",
       machines: [
         {
           id: "IO.atomic-file",
@@ -95166,7 +95166,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "1b90ff5dbc826a80023e05594453c05efb9378b44e632a045187a416658e59d8";
+      if (true) return "55566217cd3f5c818d6ea467e0e07bb9060be93246494c7b702d713de3e7e4ba";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -109469,6 +109469,8 @@ ${source}
 // lib/ide-panels.js
 var require_ide_panels = __commonJS({
   "lib/ide-panels.js"(exports2, module2) {
+    var path3 = require("node:path");
+    var { readJson, safeName, CACHE: CACHE2 } = require_util2();
     var config = require_config();
     var results = require_results();
     var indexed = /* @__PURE__ */ new Set(["pg", "pgfn", "kafka", "consul", "es", "api", "svc", "docs", "site", "repo"]);
@@ -109546,6 +109548,23 @@ var require_ide_panels = __commonJS({
         disk: results.storage()
       };
     }
+    function cached(item) {
+      const root = path3.join(CACHE2, environment(item.env));
+      if (item.kind === "es") {
+        const index = readJson(path3.join(root, "es", safeName(item.name) + ".json"));
+        if (index?.index === item.name) return index;
+      }
+      if (item.kind === "consul") {
+        const snapshot = readJson(path3.join(root, "consul.json"));
+        if (snapshot?.services && Object.hasOwn(snapshot.services, item.name))
+          return { service: item.name, syncedAt: snapshot.syncedAt, ...snapshot.services[item.name] };
+      }
+      if (item.kind === "svc" && /^[a-zA-Z0-9_@-][\w.@-]*$/.test(item.name)) {
+        const passport = require_passport().load(item.name);
+        if (passport) return require_redact().clean(passport);
+      }
+      return item;
+    }
     function output(value, title, render) {
       const id = results.referenceId(value?.view || value?.analysisView || value?.traceView);
       const saved = id && results.load(id);
@@ -109565,7 +109584,7 @@ var require_ide_panels = __commonJS({
           return catalog(input, tool, signal);
         case "inspect": {
           const title = input.title || "Catalog";
-          return { title, html: render("json", input.data, title) };
+          return { title, html: render("json", input.item ? cached(input.item) : input.data, title) };
         }
         case "compare": {
           const { item, other } = input;
@@ -109594,7 +109613,13 @@ var require_ide_panels = __commonJS({
           if (scoped.has(name)) params.env = environment(env);
           const value = await tool(name, params, signal);
           const title = name + (scoped.has(name) ? " \xB7 " + env : "");
-          if (name === "catalog_sync" && value.state === "running") return { job: value.job, running: true };
+          if (value?.job && ["running", "queued"].includes(value.state)) {
+            const poll = { job: value.job };
+            if (name === "passport") poll.service = params.service;
+            else if (name !== "catalog_sync") poll.waitMs = 1e4;
+            if (name === "tla_path") Object.assign(poll, value.next?.arguments);
+            return { running: true, poll };
+          }
           return output(value, title, render);
         }
         default:

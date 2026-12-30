@@ -33,7 +33,26 @@ async function seed(order){
   fs.writeFileSync(path,JSON.stringify(task))
   return task
 }
+async function indexFixture(){
+  const {id:workspace}=await tool('workspace_create',{name:'paymentanalysis'})
+  for(const name of ['Ledger.java','PaymentService.java']){
+    const content=fs.readFileSync(__dirname+'/fixture/'+name,'utf8')
+    await tool('workspace_write',{workspace,path:'src/main/java/shop/payments/'+name,content,expected_revision:null,check:false})
+  }
+  let graph=await tool('semantic_index',{env:'lab',repo:'work/'+workspace,language:'java',waitMs:30000})
+  for(let i=0;i<5 && graph.state==='running';i++)
+    graph=await tool('semantic_index',{job:graph.job,waitMs:30000})
+  assert.ok(graph.analyses?.[0]?.id,graph.error||'Expected a retained Java analysis from the semantic worker')
+  console.log('Indexed payment fixture with Joern')
+  return graph.analyses[0].id
+}
 async function main(){
+  if(process.env.DT_PANEL_JOERN==='1')process.env.DT_PANEL_ANALYSIS=await indexFixture()
+  for(const what of ['pg','kafka','consul','es']){
+    let sync=await tool('catalog_sync',{env:'lab',what})
+    while(sync.state==='running')sync=await tool('catalog_sync',{env:'lab',job:sync.job})
+    assert.equal(sync.state,'done')
+  }
   const first=await seed(1042),second=await seed(1043)
   console.log('Created checkout, linked context, baseline and script for each case')
   await verify(first,second)
@@ -186,7 +205,7 @@ async function verify(first,second){
     await row('notes/contract.md').waitFor()
     await row('#1 ').waitFor()
     console.log('Created a new linked context and switched back to its sibling')
-    await require('./panel-smoke.cjs')({page,command,row,frame,remote:true,capture:name=>page.screenshot({path:state+'/'+name+'.png'})})
+    await require('./panel-smoke.cjs')({page,command,row,frame,tool,script:second.script,remote:true,capture:name=>page.screenshot({path:state+'/'+name+'.png'})})
   }catch(e){
     await page.screenshot({path:state+'/debug.png'}).catch(()=>{})
     console.error((await page.locator('body').innerText()).slice(-500))

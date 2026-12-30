@@ -67,3 +67,17 @@ test('attach and compose use the linked context and never overwrite an existing 
   const record=await request({...args,...saved,action:'run',revision});
   assert.equal((await request({...args,...record,action:'result'})).ok,true);
 });
+test('cached Elasticsearch and Consul details do not need a live connection',async()=>{
+  fs.mkdirSync(path.join(home,'cache/dev/es'),{recursive:true});
+  fs.writeFileSync(path.join(home,'cache/dev/es/receipts.json'),JSON.stringify({index:'receipts',fields:{payment:'keyword'}}));
+  fs.writeFileSync(path.join(home,'cache/dev/consul.json'),JSON.stringify({services:{billing:{instances:[{id:'billing-prod-123'}]}}}));
+  const inspect=(kind,name)=>request({action:'inspect',item:{kind,name,env:'dev'}});
+  assert.match((await inspect('es','receipts')).html,/keyword/);
+  assert.match((await inspect('consul','billing')).html,/billing-prod-123/);
+});
+test('a pending analysis is polled by job id without resubmitting its source request',async()=>{
+  const {request:panel}=require('../lib/ide-panels');
+  const pending=await panel({action:'panelTool',name:'semantic_index',env:'dev',args:{repo:'work/a'}},
+    async()=>({state:'running',job:'abc'}));
+  assert.deepEqual(pending,{running:true,poll:{job:'abc',waitMs:10000}});
+});

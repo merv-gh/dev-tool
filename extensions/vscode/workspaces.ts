@@ -197,7 +197,10 @@ export function workspaces(context:vscode.ExtensionContext, preview:Preview|unde
     await vscode.commands.executeCommand('vscode.openFolder',vscode.Uri.file(target.task.folder),{forceReuseWindow:true})
   })
   if(!preview){
-    register('refresh',reload)
+    register('refresh',async()=>{
+      await reload()
+      await vscode.commands.executeCommand('devTool.reload')
+    })
     register('openNote',async()=>{
       const file=await vscode.window.showQuickPick((await call('list')).notes as string[],{title:'Open Context File'})
       if(file)await vscode.commands.executeCommand('devTool.openContext',file)
@@ -234,12 +237,18 @@ export function workspaces(context:vscode.ExtensionContext, preview:Preview|unde
       if(file===createLabel)return create(step)
       const doc=await vscode.workspace.openTextDocument(files.uri(file))
       const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false})
+      if(vscode.workspace.getConfiguration('files',doc).get('autoSave','off')!=='off'){
+        const answer=await vscode.window.showWarningMessage('Add '+step.tool+' to '+file+'?',{
+          modal:true,detail:'Auto Save is enabled. This can update the shared playbook immediately.\n'+JSON.stringify(step.args,null,2)
+        },'Add step')
+        if(!answer)return
+      }
       if(files.task!==task||doc.isDirty)throw Error('Save your current playbook edits first.')
       const definition=JSON.parse(doc.getText())
       definition.steps.push(step)
       if(!await editor.edit(edit=>edit.replace(new vscode.Range(doc.positionAt(0),doc.positionAt(doc.getText().length)),
         JSON.stringify(definition,null,2)+'\n')))throw Error('Could not insert step')
-    })
+    },env=>{tree.description=env||'Live'})
     register('selectContext',async()=>{
       await reload()
       if(!active)throw Error('Switch to a registered workspace first.')

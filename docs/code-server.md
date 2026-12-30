@@ -30,9 +30,11 @@ If the browser restores an existing folder in **Restricted Mode**, the extension
 
 ## Work on a task
 
+See the [shared sidebar and command guide](vscode.md#browse-the-sidebar) for catalog browsing, environment selection, playbook composition and Joern analysis.
+
 1. Use `workspace_open` or `workspace_create` in dev-tool if the list is empty. Press **F1 → Dev-tool: Switch Workspace…**. Select the checkout by repository, ID or task title. Review the folder trust prompt. Save dirty tabs before switching.
 2. Open **Dev-tool → Task Context**. One linked context opens automatically. Choose **Select Task Context…** to switch or create another. Task notes come from the context file store. The editor saves UTF-8 files through `context_write`. Use **Refresh Task Context** after another client adds files. Reopen an externally changed file before editing again.
-3. **Playbooks** shows saved scripts whose first collection component matches the context ID, workspace ID or service. For example, save `pay-184/refund-check` with `script_save` to list it under context `pay-184`. **Open Saved Playbook…** also finds shared scripts. Saving JSON updates that shared definition for other clients.
+3. **Playbooks & Scripts** shows saved scripts whose first collection component matches the context ID, workspace ID or service. For example, save `pay-184/refund-check` with `script_save` to list it under context `pay-184`. **Open Saved Playbook…** also finds shared scripts. Saving JSON updates that shared definition for other clients.
 4. Choose **Run Playbook…** with the script open or click its play icon. Supply parameters as JSON or text. Review the steps and confirm. Use configured secrets in tools, never in the JSON or prompts. Runs can change external systems. The saved top-level revision is pinned. Inherited hooks, called scripts and live services can change between runs.
 5. Under **Run results**, reopen a capture to inspect its checks and retained step previews. A historical marker means the saved playbook changed or disappeared. Opening the capture never repeats the calls. If a timeout or retention failure occurs, check the task history and service state before trying again.
 6. For an existing visualization, select its named **Dev-tool** command and paste a matching saved `/show/<id>` URL or ID. This uses the local retained record and built-in renderer. Custom views stay in Admin. Interactive views that need host navigation or a live server bridge can have limited functionality inside the sandbox.
@@ -62,19 +64,19 @@ The extension runs on the checkout host. It checks the real folder against the w
 
 ## Reproduce the integration test
 
-Use an empty, disposable Compose project. The following recipe uses a controlled HTTP endpoint with two receipts, a real PostgreSQL server, a Kafka broker and Kafka UI. It creates checkouts and writes test data. The checkout host needs the prerequisites above. The Playwright client needs Chromium.
+Use an empty, disposable Compose project. The following recipe uses a controlled HTTP endpoint with two receipts, a real PostgreSQL server, a Kafka broker, Kafka UI, Consul and Elasticsearch. It creates checkouts and writes test data. The checkout host needs the prerequisites above. The Playwright client needs Chromium.
 
 ```sh
 export DT_HOME="$(mktemp -d)" COMPOSE_PROJECT_NAME="dt-ide-test-$$"
 printf 'COMPOSE_PROFILES=testdb\nDT_SEMANTIC_ENABLED=0\nDT_PORT=24400\nDT_IDE_PORT=24808\n' >"$DT_HOME/.env"
 cat >"$DT_HOME/config.json" <<'JSON'
-{"envs":{"lab":{"postgres":{"payments":"postgres://dt:dt@testdb:5432/postgres"},"defaultDb":"payments","kafkaUi":"http://kafka-ui:8080"}},"tools":{"starters":false},"server":{"securityProfile":"local"}}
+{"envs":{"lab":{"postgres":{"payments":"postgres://dt:dt@testdb:5432/postgres"},"defaultDb":"payments","kafkaUi":"http://kafka-ui:8080","consul":"http://consul:8500","elasticsearch":{"hosts":["http://elasticsearch:9200"]}},"empty":{}},"tools":{"starters":false},"server":{"securityProfile":"local"}}
 JSON
 ./extensions/vscode/up.sh
 ide_compose() {
   ./run.sh -f extensions/vscode/compose.yml -f extensions/vscode/test-stack.yml "$@"
 }
-ide_compose up -d testdb broker kafka-ui refund-api
+ide_compose up -d testdb broker kafka-ui refund-api consul elasticsearch
 # Wait for both servers to accept connections before seeding the empty database.
 until ide_compose exec -T testdb pg_isready -U dt -d postgres; do sleep 2; done
 until ide_compose exec -T broker /opt/kafka/bin/kafka-topics.sh --bootstrap-server broker:9092 --list; do sleep 2; done
@@ -90,4 +92,6 @@ For a remote host, run the browser step on your laptop over SSH forwards for por
 
 The test edits source and notes, verifies tool reads, saves and reloads a playbook, runs it through the palette, reopens its capture, switches checkouts, runs inline, opens a retained JSON view and creates a sibling task context. Each run compares HTTP, SQL, Kafka and a retained baseline. For order 1042 the ledger reports 5000 cents against 4200, so exactly one check should fail. All six checks should pass for order 1043.
 
-The wider SSH validation also enabled every root Compose profile. It checked the 14 running services and five successful one-shot jobs in an isolated project. The runner had no host Docker socket. Open WebUI setup used a test model name with no external inference. This exercised the IDE and tool calls end to end, with health or startup checks for auxiliary services.
+The panel checks exercise cached browsing, live queries, a switch to an empty environment, an offline rebuild, TLA+ rendering, resource comparison and playbook creation and editing. By default TLA+ uses declared steps. For a live graph, enable the semantic service in the test stack and set `DT_PANEL_JOERN=1` for the browser step. This creates a separate checkout, indexes the Java payment fixture with Joern, then opens the flow map and TLA+ path for `submit`. To reuse a previously indexed payment fixture, set `DT_PANEL_ANALYSIS` to its retained analysis ID instead.
+
+The earlier full-stack SSH validation also enabled every root Compose profile. It checked the 14 running services and five successful one-shot jobs in an isolated project. The runner had no host Docker socket. Open WebUI setup used a test model name with no external inference. This exercised the IDE and tool calls end to end, with health or startup checks for auxiliary services.

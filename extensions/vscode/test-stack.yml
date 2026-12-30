@@ -30,3 +30,12 @@ services:
           res.writeHead(200,{'content-type':'application/json'})
           res.end(JSON.stringify({order,paid:order===1042?4200:3600}))
         }).listen(8080)
+  consul:
+    image: consul:1.15.4
+    command: ["agent", "-dev", "-client=0.0.0.0"]
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.3
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: -Xms512m -Xmx512m

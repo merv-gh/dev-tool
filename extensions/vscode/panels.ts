@@ -27,7 +27,7 @@ function draft(item:Resource):Step{
     case 'kafka':return {tool:'kafka_last',args:{env,topic:name,n:10}}
     case 'es':return {tool:'es_search',args:{env,index:name,query:'',size:20}}
     case 'consul':return {tool:'consul_service',args:{env,name,exact:true}}
-    case 'api':return {tool:'api_request_replay',args:{request:{method:item.method,url:'https://'+name.split('?')[0]}}}
+    case 'api':return {tool:'api_request_replay',args:{request:{method:item.method,url:'https://<host>'+name.split('?')[0]}}}
     case 'svc':return {tool:'passport',args:{service:name}}
     default:return {tool:'find',args:{env,q:item.kind+': '+name}}
   }
@@ -35,7 +35,7 @@ function draft(item:Resource):Step{
 
 export function panels(context:vscode.ExtensionContext,invoke:Action,
   show:(key:string,title:string,html:string)=>void,workspace:()=>string|undefined,
-  attach:(ref:Resource)=>Promise<void>,addStep:(step:Step)=>Promise<void>){
+  attach:(ref:Resource)=>Promise<void>,addStep:(step:Step)=>Promise<void>,setEnvironment:(env:string)=>void){
   let env=context.workspaceState.get<string>('environment','')
   const views=new Map<string,vscode.TreeView<Row>>()
   const changed=new vscode.EventEmitter<void>()
@@ -48,6 +48,7 @@ export function panels(context:vscode.ExtensionContext,invoke:Action,
   async function environments(){
     const names:string[]=await invoke('environments')
     if(!names.includes(env))env=names[0]||''
+    setEnvironment(env)
     for(const view of views.values())view.description=env
     return names
   }
@@ -116,9 +117,9 @@ export function panels(context:vscode.ExtensionContext,invoke:Action,
   async function execute(name:string,args:Record<string,unknown>,target=env){
     await w.withProgress({location:vscode.ProgressLocation.Window,title:name+' · '+target},async()=>{
       let result=await invoke('panelTool',{env:target,name,args})
-      while(result.running && result.job){
+      while(result.running && result.poll){
         await new Promise(resolve=>setTimeout(resolve,1000))
-        result=await invoke('panelTool',{env:target,name,args:{job:result.job}})
+        result=await invoke('panelTool',{env:target,name,args:result.poll})
       }
       if(name==='catalog_sync')changed.fire()
       display(result)
@@ -130,7 +131,7 @@ export function panels(context:vscode.ExtensionContext,invoke:Action,
     if(item.kind==='pg'||item.kind==='pgfn')return execute(item.kind==='pg'?'pg_table':'pg_function',{name:item.key},item.env)
     if(item.kind==='kafka')return execute('kafka_topic',{topic:item.name},item.env)
     if(item.kind==='api')return execute('api_routes',{q:item.method+' '+item.name.split('?')[0]},item.env)
-    display(await invoke('inspect',{title:item.key+' · '+item.env,data:item}))
+    display(await invoke('inspect',{title:item.key+' · '+item.env,item}))
   }
   register(command('search'),launch)
   register(command('openResource'),launch)
@@ -186,6 +187,8 @@ export function panels(context:vscode.ExtensionContext,invoke:Action,
       if(name==='semantic_index'&&workspace())defaults.repo='work/'+workspace()
       const args=template?await input(title+' · '+target,defaults):{}
       if(!args || target!==env)return
+      if(Object.hasOwn(args,'env'))throw Error('Use Select Environment to change the active environment.')
+      if(name==='api_request_replay' && args.request && /[<>]/.test(args.request.url))throw Error('Replace path and host placeholders before sending.')
       if(confirm&&!await w.showWarningMessage('Run '+name+' · '+target+'?',{modal:true,
         detail:JSON.stringify(args,null,2)+(name==='api_request_replay'?'\nThis sends a real HTTP request.':'')},'Run'))return
       await execute(name,args,target)
@@ -212,13 +215,13 @@ export function panels(context:vscode.ExtensionContext,invoke:Action,
     }
     return rows
   }
-  for(const [id,title] of Object.entries(sections)){
+  for(const id of Object.keys(sections)){
     const view=vscode.window.createTreeView<Row>(command(id),{treeDataProvider:{
       onDidChangeTreeData:changed.event,
       async getChildren(parent){
         try{
           await loading
-          if(parent)return parent.children?.()||[]
+          if(parent)return await parent.children?.()||[]
           const rows=await actions(id)
           if(sources[id]){
             if(id==='pg')rows.push({label:'Functions',icon:'symbol-method',children:()=>browse('pgfn')})
