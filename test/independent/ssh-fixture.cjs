@@ -3,7 +3,7 @@
 const http=require('node:http'), fs=require('node:fs'),crypto=require('node:crypto');
 const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
 const args=process.argv.slice(2), host=args.at(-2), key=hash(host);
-const forwards=args.flatMap((s,i)=>s==='-L'?[args[i+1]]:[]);
+if(host==='missing')process.exit(1); const forwards=args.flatMap((s,i)=>s==='-L'?[args[i+1]]:[]);
 const port=n=>Number(forwards.find(s=>s.endsWith(':'+n)).split(':')[1]);
 const log=data=>fs.appendFileSync('events',JSON.stringify({host,...data})+'\n');
 const line=Buffer.from(JSON.stringify({type:'test:pass',data:{name:'remote',file:'/work/test/a.test.cjs',nesting:0,details:{duration_ms:4}}}));
@@ -22,6 +22,9 @@ http.createServer(async(req,res)=>{
   if(path==='/v1/run'){
     const b=JSON.parse(buffer);
     log({run:b.run,files:b.files.map(f=>f.path),routes:b.routes.length,downloads:b.resolve_dependencies});
+    if(fs.existsSync('exercise-network')){
+      try {await dns(b.routes[0]);}catch{return res.writeHead(400).end();}
+    }
     const result={state:'finished',scope:b.scope,manifest:hash(buffer),root:'/work',code:0,
       events:[{seq:1,state:'finished',at:1700000000}],message:'fixture',output:'',elapsed_ms:4,cleanup_pending:false,reports:[],
       artifact:{sha256:hash(bytes),bytes:bytes.length,parts:[hash(bytes)]}};
@@ -32,3 +35,39 @@ http.createServer(async(req,res)=>{
   if(path.startsWith('/v1/run/'))return reply(runs.get(path.split('/')[3]));
   res.writeHead(404).end();
 }).listen(port(4101),'127.0.0.1',()=>{log({connected:true});console.log(key);});
+
+// An isolated DNS namespace. The name below cannot resolve on the laptop.
+const net=require('node:net');
+net.createServer(socket=>{
+  let bytes=Buffer.alloc(0);
+  socket.on('error',()=>{});
+  function read(chunk){
+    bytes=Buffer.concat([bytes,chunk]);
+    if(bytes.length<66)return;
+    if(bytes.subarray(0,64).toString()!==hash('dt.network/v1/'+key))return socket.destroy();
+    if(bytes[64]===1){
+      if(bytes.length<66+bytes[65])return;
+      log({dns:bytes.subarray(66).toString()});
+      return socket.end(Buffer.from([1,192,0,2,12]));
+    }
+    if(bytes.length<71)return;
+    log({tcp:bytes.subarray(65,69).join('.'),port:bytes.readUInt16BE(69)});
+    socket.off('data',read);
+    socket.write(Buffer.from([1]));
+    socket.once('data',()=>{
+      const error=Buffer.from('SERROR\0C08006\0Mfixture on '+host+'\0\0');
+      const header=Buffer.alloc(5);header[0]=69;header.writeUInt32BE(error.length+4,1);
+      socket.end(Buffer.concat([header,error]));
+    });
+  }
+  socket.on('data',read);
+}).listen(port(4102),'127.0.0.1');
+async function dns(route){
+  const reverse=args.find(a=>a.startsWith('127.0.0.1:14200:'));
+  const client=net.connect(Number(reverse.split(':').at(-1)),'127.0.0.1');
+  const name=Buffer.from('build.invalid');
+  client.write(Buffer.concat([Buffer.from(route.capability),Buffer.from([1,name.length]),name]));
+  let reply=Buffer.alloc(0);
+  for await(const b of client){reply=Buffer.concat([reply,b]);if(reply.length>=5)break;}
+  if(reply.toString('hex')!=='01c000020c')throw Error('missing DNS response');
+}

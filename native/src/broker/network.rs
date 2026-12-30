@@ -1,6 +1,6 @@
 //! A network grant scopes one isolated workload to operator-approved private
 //! IPv4 prefixes or the explicitly enabled executor routing table. Even a direct-IP connection goes through the same checks.
-use super::{Entry, Route};
+use super::Route;
 use anyhow::{Context, Result, bail, ensure};
 use std::net::{Ipv4Addr, SocketAddr};
 use tokio::{
@@ -70,9 +70,9 @@ impl Route {
         Ok(())
     }
 }
-impl Entry {
+impl Route {
     fn permitted(&self, ip: Ipv4Addr) -> Result<()> {
-        self.route.check_ip(ip)?;
+        self.check_ip(ip)?;
         ensure!(
             !if_addrs::get_if_addrs()?
                 .iter()
@@ -81,7 +81,11 @@ impl Entry {
         );
         Ok(())
     }
-    pub(super) async fn request(&self, stream: &mut TcpStream) -> Result<Option<SocketAddr>> {
+    pub(super) async fn request(
+        &self,
+        stream: &mut TcpStream,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<Option<SocketAddr>> {
         match stream.read_u8().await? {
             1 => {
                 let len = usize::from(stream.read_u8().await?);
@@ -93,7 +97,7 @@ impl Entry {
                         || (!name.contains('.') && super::hostname(&format!("{name}.invalid"))),
                     "invalid DNS name"
                 );
-                self.check_source()?;
+                check()?;
                 let mut answer = None;
                 for addr in lookup_host((name, 0)).await? {
                     if let SocketAddr::V4(addr) = addr {
@@ -102,7 +106,7 @@ impl Entry {
                     }
                 }
                 let ip = answer.context("no approved IPv4 answer")?;
-                self.check_source()?;
+                check()?;
                 stream.write_u8(1).await?;
                 stream.write_all(&ip.octets()).await?;
                 Ok(None)

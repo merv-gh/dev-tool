@@ -1201,6 +1201,7 @@ fn internal_api(c: &Coordinator) -> Router {
     Router::new()
         .route("/semantic/{*operation}", get(semantic).post(semantic))
         .route("/build", post(start))
+        .route("/dial", post(peers::dial))
         .route("/environment", post(environment))
         .route("/history/{scope}", get(history))
         .route("/job/{owner}/{job}", get(job_binding))

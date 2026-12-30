@@ -3,6 +3,7 @@
 pub(crate) mod audit;
 mod interface;
 mod network;
+pub mod provider;
 use crate::{Grant, nonce};
 use anyhow::{Result, bail, ensure};
 use audit::Audit;
@@ -25,6 +26,8 @@ use tokio_util::sync::CancellationToken;
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Route {
+    #[serde(skip)]
+    pub(crate) provider: Option<provider::Provider>,
     #[serde(default)]
     pub network: bool,
     #[serde(default)]
@@ -151,17 +154,25 @@ impl Entry {
     async fn open(&self, mut client: TcpStream) -> Result<()> {
         self.check_source()
             .inspect_err(|_| self.audit.deny("interface_changed"))?;
+        if let Some(provider) = &self.route.provider {
+            let mut peer = provider.open().await?;
+            self.audit.connections.fetch_add(1, Relaxed);
+            return relay(&mut client, &mut peer, &self.audit, true).await;
+        }
         let dest = if let Some(dest) = self.dest {
             self.check_dns()
                 .await
                 .inspect_err(|_| self.audit.deny("dns_changed"))?;
             dest
         } else {
-            let answer = timeout(Duration::from_secs(5), self.request(&mut client))
-                .await
-                .map_err(anyhow::Error::from)
-                .and_then(|r| r)
-                .inspect_err(|_| self.audit.deny("network_request_denied"))?;
+            let answer = timeout(
+                Duration::from_secs(5),
+                self.route.request(&mut client, || self.check_source()),
+            )
+            .await
+            .map_err(anyhow::Error::from)
+            .and_then(|r| r)
+            .inspect_err(|_| self.audit.deny("network_request_denied"))?;
             let Some(dest) = answer else { return Ok(()) };
             dest
         };
@@ -400,6 +411,7 @@ mod tests {
     }
     fn fixture() -> Route {
         Route {
+            provider: None,
             network: false,
             executor_routing: false,
             host: "orders.dev.example".into(),

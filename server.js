@@ -76,7 +76,9 @@ async function mcpHandle(msg, session, requestSignal, profile = 'all', personal)
       const lifecycle=require('./lib/state-machine').create(require('./lib/lifecycles').mcp),controller=new AbortController(),abort=controller.abort.bind(controller);controller.abort=why=>{if(lifecycle.terminal)return;lifecycle.to('cancelling');abort(why);};const onAbort=()=>controller.abort(requestSignal.reason);if(requestSignal?.aborted)onAbort();else requestSignal?.addEventListener('abort',onAbort,{once:true});mcpRequests.set(key,controller);
       try {
         const operation = personal ? personal.operation(msg.params) : msg.params;
-        const delivered = require('./lib/chat-pressure').response(operation.name, await tools.call(operation.name, operation.arguments || {}, { source: 'mcp', session,signal:controller.signal }),{session,usage:msg.params?._meta?.['dev-tool/context'],all:msg.params.arguments?.all===true || msg.params.arguments?.arguments?.all===true});
+        const invoke=()=>tools.call(operation.name, operation.arguments || {}, {source:'mcp', session,signal:controller.signal});
+        const value=operation.networkVia && personal ? await require('./lib/peer-socket').via(operation.networkVia,invoke) : await invoke();
+        const delivered = require('./lib/chat-pressure').response(operation.name, value,{session,usage:msg.params?._meta?.['dev-tool/context'],all:msg.params.arguments?.all===true || msg.params.arguments?.arguments?.all===true});
         const result = delivered.value;
         lifecycle.to('replied');
         return reply({ content: [{ type: 'text', text: typeof result === 'string' ? result : JSON.stringify(result) }],_meta:{'dev-tool/context':delivered.meta} });

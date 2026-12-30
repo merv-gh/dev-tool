@@ -88,7 +88,7 @@ async function sshFixture(t,execution){
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   fs.copyFileSync(path.join(__dirname,'ssh-fixture.cjs'),path.join(dir,'ssh'));
   fs.chmodSync(path.join(dir,'ssh'),0o755);
-  const f=await fixture(t,{execution},{PATH:dir+path.delimiter+process.env.PATH});
+  const f=await fixture(t,{execution,envs:{dev:{postgres:{shop:'postgres://test@private.invalid:5432/shop'}}}},{PATH:dir+path.delimiter+process.env.PATH});
   await f.start();
   f.events=()=>fs.readFileSync(path.join(f.home,'events'),'utf8').trim().split('\n').map(s=>JSON.parse(s));
   for(let n=0;n<100;n++) {
@@ -115,4 +115,35 @@ test('PC default, offline build, laptop network and restart without redispatch',
   const history=await f.call('test_run',{workspace:'orders',remote_history:true,target:selected.defaultTarget});
   assert.match(JSON.stringify(history),new RegExp(f.events().find(e=>e.run).run));
   assert.equal(f.events().filter(e=>e.run).length,2);
+});
+test('two SSH peers, concurrent DNS exits and laptop database via box',{skip:process.platform==='win32'},async t=>{
+  const f=await sshFixture(t,{workers:{pc:{ssh:'me@pc'},box:{ssh:'box'}}});
+  fs.cpSync(path.join(f.home,'work/orders'),path.join(f.home,'work/parcels'),{recursive:true});
+  f.write('cache/work/parcels.json',{id:'parcels',path:path.join(f.home,'work/parcels'),sha:'fixture',project:'T',repo:'parcels',createdAt:new Date().toISOString()});
+  f.write('exercise-network','1');
+  const builds=await Promise.all(['pc','box'].map(runOn=>f.call('test_run',{workspace:runOn==='pc'?'orders':'parcels'},
+    {runOn,networkVia:runOn==='pc'?'box':'pc'})));
+  for(const result of builds)assert.equal(result.outcome,'passed',JSON.stringify(result));
+  assert.deepEqual(f.events().filter(e=>e.dns==='build.invalid').map(e=>e.host).sort(),['box','pc']);
+  const result=await f.call('test_run',{workspace:'orders'},{runOn:'pc',networkVia:'direct'});
+  assert.equal(result.outcome,'passed',JSON.stringify(result));
+  assert.equal(f.events().filter(e=>e.dns).at(-1).host,'pc');
+  for(const host of ['box','pc']){
+    await assert.rejects(f.call('pg_query',{sql:'select 1',db:'shop'},{networkVia:host}),new RegExp('fixture on '+host));
+    assert.deepEqual(f.events().slice(-2),[{host,dns:'private.invalid'},{host,tcp:'192.0.2.12',port:5432}]);
+  }
+});
+test('a disconnected peer never redirects a job or query to the laptop',{skip:process.platform==='win32'},async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'dt-absent-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  fs.copyFileSync(path.join(__dirname,'ssh-fixture.cjs'),path.join(dir,'ssh'));
+  fs.chmodSync(path.join(dir,'ssh'),0o755);
+  const f=await fixture(t,{execution:{workers:{pc:{ssh:'missing'}},runOn:'pc'},
+    envs:{dev:{postgres:{shop:'postgres://test@private.invalid:5432/shop'}}}},{PATH:dir+path.delimiter+process.env.PATH});
+  await f.start();
+  const result=await f.call('test_run',{workspace:'orders'});
+  assert.equal(result.state,'failed');
+  assert.match(result.error,/disconnected/);
+  await assert.rejects(f.call('pg_query',{sql:'select 1',db:'shop'},{networkVia:'pc'}),/disconnected/);
+  assert.equal((await f.call('test_run',{workspace:'orders'},{runOn:'local'})).outcome,'passed');
 });
