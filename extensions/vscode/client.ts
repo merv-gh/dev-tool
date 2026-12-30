@@ -46,7 +46,7 @@ export function client(port:number, socketPath=process.env.DT_IDE_SOCKET,expecte
   async function connect(){
     const id=randomUUID()
     const {data,session}=await post(target,{jsonrpc:'2.0',id,method:'initialize',params:{
-      protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'dev-tool.workspaces',version:'0.3.2'}
+      protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'dev-tool.workspaces',version:'0.3.3'}
     }})
     if(data?.id!==id || data.result?.serverInfo?.name!=='dt' ||
        data.result.capabilities?.experimental?.['dev-tool/ide']?.version!==1)

@@ -38,7 +38,7 @@ async function build(target) {
   }
   const manifest = {
     name: preview?'view-preview':'workspaces', displayName: preview?'Dev-tool Visualization Preview':'Dev-tool Workspaces',
-    publisher: 'dev-tool', version: preview?'0.0.1':'0.3.2', engines: {vscode: '^1.85.0'},
+    publisher: 'dev-tool', version: preview?'0.0.1':'0.3.3', engines: {vscode: '^1.85.0'},
     capabilities: { untrustedWorkspaces: { supported: false } },
     main: './extension.js', extensionKind: ['workspace'], contributes: {commands}
   }

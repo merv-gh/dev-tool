@@ -115,11 +115,13 @@ async function main(){
 }
 main().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{
  if(child && child.exitCode===null){const closed=once(child,'close');child.kill('SIGINT');await closed}
+ await require('../lib/observations').close();
+ await require('../lib/telemetry').shutdown();
  await require('../lib/isolate').stop();
  // The oracle persists call history on a worker thread. Drain its last
  // projection write before removing the temporary catalog.
  await require('../lib/state-store').close();
  // On Windows a terminated Job can still have outstanding file handles.
  // Use async removal so read-only attributes and transient locks are retried.
- await fs.promises.rm(home,{recursive:true,force:true,maxRetries:10,retryDelay:100});
+ await fs.promises.rm(home,{recursive:true,force:true,maxRetries:3,retryDelay:100});
 });
