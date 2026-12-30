@@ -219,12 +219,13 @@ home path, builder and access choices. On macOS this record is in
 
 On upgrade the default launcher recognizes the old generated SSH settings,
 preserves access limits and reuses the previous work and cache directories
-when present. Leave earlier files in place for recovery. An incomplete
-installation missing its generated account can use the first connection
-command above. Explicitly revoked access stays blocked. For a manually
-customized legacy installation only, pass its original `-PairedHome` to
-continue using that installation. Do not pass your application folder as
-`-PairedHome`.
+when present. It checks each build target separately. Disabled examples,
+custom targets and missing targets stay unavailable without blocking startup.
+An unsupported default never switches to a live network automatically.
+For trusted builds that need laptop networking, start once with
+`.\executor.ps1 -ExecutorNetwork`. Leave earlier files in place for recovery.
+An installation missing its generated account can use the first connection
+command above. Explicitly revoked access stays blocked.
 
 Open [WebUI](http://127.0.0.1:3000) while the launcher runs. Windows
 reconnects with `.\executor.ps1`. Stop with Ctrl+C.

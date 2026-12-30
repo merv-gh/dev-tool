@@ -16,6 +16,45 @@ function locations(legacy){
   const dir=legacy ? path.dirname(path.resolve(legacy)) : defaults;
   return {legacy:legacy || path.join(dir,'paired'),file:path.join(dir,'connection.json')};
 }
+const offlineIds=['lab-offline','lab-pg'];
+function webuiTarget(t){
+  if(t?.worker!=='lab' || t.reviewed!==true || !Array.isArray(t.principals) || !t.principals.includes('lab-ui'))return;
+  // Only the shared WebUI grant belongs to this connection.
+  return {...t,principals:['lab-ui']};
+}
+function migrateTargets(old,settings){
+  const targets=old.tests?.targets||{};
+  // Missing or restricted targets must not reappear with fresh-install defaults.
+  // Keep only supported non-secret preferences, never arbitrary command or env fields.
+  for(const id of offlineIds){
+    const t=webuiTarget(targets[id]);
+    const expected=base.tests.targets[id];
+    if(same(t,expected))continue;
+    const overrides={};
+    if(t?.gradleBuildCache===false || t?.gradleBuildCache===undefined)overrides.gradleBuildCache=false;
+    if(id==='lab-pg' && Array.isArray(t?.postgresModes) && t.postgresModes.includes('fresh') &&
+       t.postgresModes.every(m=>['fresh','persistent','template'].includes(m)))overrides.postgresModes=t.postgresModes;
+    const normalized=t && {routes:[],gradleBuildCache:false,...t};
+    (settings.offline??={})[id]=same(normalized,{...expected,...overrides})?overrides:false;
+  }
+  // Ignore unrelated workers, private targets and disabled examples. A live
+  // grant must still match the generated route and its reviewed revision.
+  for(const id of ['lab-executor','lab-vpn']){
+    const t=webuiTarget(targets[id]);
+    const route=old.execution.routes?.[id];
+    if(!t || !route || !settings.envs.includes(t.environment))continue;
+    const policy=id==='lab-executor'?{executorRouting:true,allowedAddresses:[]}:
+      {vpnInterface:route.vpnInterface,allowedAddresses:route.allowedAddresses};
+    if(id==='lab-vpn' && (typeof policy.vpnInterface!=='string' || !policy.vpnInterface.trim() ||
+       !Array.isArray(policy.allowedAddresses) || !policy.allowedAddresses.length))continue;
+    const generated={envs:{[t.environment]:{}},execution:{workers:old.execution.workers},tests:{targets:{}}};
+    applyNetwork(generated,settings,t.environment,policy);
+    if(same(t,generated.tests.targets[id]) && same(route,generated.execution.routes[id]))
+      (settings.routes??=[]).push({environment:t.environment,policy});
+  }
+  const selected=old.tests?.webuiTarget;
+  settings.target=[...offlineIds,'lab-executor','lab-vpn'].includes(selected)?selected:'lab-offline';
+}
 function previous(old,options) {
   const ssh=path.join(old,'ssh.config');
   if(!fs.existsSync(ssh))return;
@@ -56,25 +95,7 @@ function previous(old,options) {
     const provider=oldConfig.llm.pairedProvider;
     settings.model={environment:provider.environment,models:provider.models,expiresAt:model.expiresAt};
   }
-  for(const [id,t] of Object.entries(oldConfig.tests?.targets||{})){
-    if(!t.worker)continue;
-    if(!['lab-offline','lab-pg','lab-executor','lab-vpn'].includes(id) || t.worker!=='lab' ||
-       t.reviewed!==true || !same(t.principals,['lab-ui']))throw Error('Custom worker permissions require the explicit -PairedHome launcher.');
-    if(id==='lab-pg' || id==='lab-offline'){
-      if(!same(t,base.tests.targets[id]))throw Error('Custom offline targets require the explicit -PairedHome launcher.');
-      continue;
-    }
-    const route=oldConfig.execution.routes?.[id];
-    const policy=id==='lab-executor'?{executorRouting:true,allowedAddresses:[]}:
-      {vpnInterface:route?.vpnInterface,allowedAddresses:route?.allowedAddresses};
-    // Rebuild and compare the entire managed route before carrying its grant.
-    const copy=structuredClone(oldConfig);
-    applyNetwork(copy,ui,t.environment,policy);
-    (settings.routes??=[]).push({environment:t.environment,policy});
-  }
-  if(!oldConfig.tests?.targets?.['lab-offline'] || !oldConfig.tests.targets['lab-pg'])
-    throw Error('Custom worker permissions require the explicit -PairedHome launcher.');
-  settings.target=oldConfig.tests.webuiTarget || 'lab-offline';
+  migrateTargets(oldConfig,settings);
   const trust=path.join(old,'pc-builder');
   if(fs.existsSync(trust)){
     if(fs.readFileSync(trust,'utf8').trim().toLowerCase()!==digest(fs.readFileSync(ssh)))
@@ -134,10 +155,18 @@ function resolve(options={},paths=locations()) {
   for(const field of ['tools','story','expiresAt'])if(state[field]!==undefined)ui[field]=state[field];
   const config={envs:Object.fromEntries(names.map(n=>[n,{}])),server:{accessTokens:[ui]},
     execution:{workers:{lab:{transport:'openssh',hostAlias:host,maxBuilds:state.maxBuilds||2,semantic:state.semantic}}},
-    tests:{targets:{'lab-offline':base.tests.targets['lab-offline'],'lab-pg':base.tests.targets['lab-pg']}}};
+    tests:{targets:{}}};
+  for(const id of offlineIds){
+    const overrides=state.offline?.[id];
+    if(overrides===false)continue;
+    const target={...base.tests.targets[id]};
+    if(overrides?.gradleBuildCache===false)target.gradleBuildCache=false;
+    if(id==='lab-pg' && overrides?.postgresModes)target.postgresModes=overrides.postgresModes;
+    config.tests.targets[id]=target;
+  }
   for(const r of state.routes||[])applyNetwork(config,ui,r.environment,r.policy);
-  config.tests.webuiTarget=state.target||'lab-offline';
-  if(!Object.hasOwn(config.tests.targets,config.tests.webuiTarget))throw Error('The saved build network is unavailable.');
+  // Never switch an unavailable default to a live route implicitly.
+  config.tests.webuiTarget=Object.hasOwn(config.tests.targets,state.target) ? state.target : 'lab-offline';
   linked(root,config,()=>({}));
   return {state,config,login,record:paths.file};
 }
@@ -195,9 +224,11 @@ async function run(binary,plan) {
   delete env.DT_SSH_CONFIG;
   for(const name of ['DT_WORKER_TOKEN','DT_UI_TOKEN','DT_MODEL_TOKEN'])delete env[name];
   const target=payload.config.tests.webuiTarget;
-  console.error('Using '+source+' with '+plan.state.pc+'. WebUI builds: '+target+'.');
+  console.error('Using '+source+' with '+plan.state.pc+'.');
   if(target==='lab-executor')console.error('Builds use laptop DNS and TCP, including VPN destinations.');
-  if(target==='lab-offline')console.error('Offline builds. Enable the laptop network once for private downloads.');
+  else if(target==='lab-vpn')console.error('Builds use the selected VPN interface and private ranges.');
+  else if(!Object.hasOwn(payload.config.tests.targets,target))console.error('No approved default build. To use the laptop network for trusted builds, restart with -ExecutorNetwork.');
+  else console.error('Offline builds. For trusted builds needing private downloads, restart with -ExecutorNetwork.');
   const child=spawn(binary,['connect'],{env,stdio:['pipe','inherit','inherit']});
   const stop=()=>{if(child.exitCode===null)child.kill('SIGTERM');};
   process.once('SIGTERM',stop);

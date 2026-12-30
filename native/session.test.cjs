@@ -97,7 +97,63 @@ test('upgrade keeps existing workspaces and routing without depending on old cre
   assert.deepEqual(application(f,prepare(resolve({},paths),rotated)),[legacy,'http://qa']);
   assert.equal(fs.readFileSync(path.join(legacy,'work','prior'),'utf8'),'owned');
 });
-test('migration preserves restricted grants and rejects revoked or modified permissions',t=>{
+test('a disabled example and custom worker cannot block a normal restart or explicit connection',t=>{
+  const {link,edit,paths,home,legacy}=fixture(t);
+  link();
+  old.executorNetwork(legacy,'dev');
+  edit((_,c)=>{
+    c.tests.targets['lab-orders']=require('./config.example.json').tests.targets['lab-orders'];
+    c.tests.targets.external={worker:'other',reviewed:true,principals:['other'],env:{KEY:'do-not-copy'}};
+    c.tests.targets['lab-executor'].principals.push('other');
+    c.tests.targets['lab-pg'].postgresModes=['fresh'];
+    c.tests.targets['lab-offline'].gradleBuildCache=false;
+  });
+  const original=fs.readFileSync(path.join(legacy,'config.json'),'utf8');
+  for(const options of [{},{source:home,pc,network:true}]){
+    const plan=resolve(options,paths);
+    const {targets,webuiTarget}=plan.config.tests;
+    assert.equal(webuiTarget,'lab-executor');
+    assert.deepEqual(targets['lab-executor'].principals,['lab-ui']);
+    assert.deepEqual(targets['lab-pg'].postgresModes,['fresh']);
+    assert.equal(targets['lab-offline'].gradleBuildCache,false);
+    assert.equal(targets.external,undefined);
+    assert.equal(targets['lab-orders'],undefined);
+    assert.doesNotMatch(JSON.stringify(plan),/do-not-copy/);
+  }
+  prepare(resolve({},paths),rotated);
+  assert.equal(fs.readFileSync(path.join(legacy,'config.json'),'utf8'),original);
+  assert.equal(resolve({},paths).config.tests.webuiTarget,'lab-executor');
+});
+test('only the unchanged VPN grant survives when another network target is restricted',t=>{
+  const {link,edit,paths,legacy}=fixture(t);
+  link();
+  old.executorNetwork(legacy,'dev');
+  old.laptopNetwork(legacy,'fixture VPN','10.1.0.0/16','dev');
+  edit((_,c)=>c.tests.targets['lab-executor'].principals=['other']);
+  const {config}=prepare(resolve({},paths),rotated);
+  assert.equal(config.tests.webuiTarget,'lab-vpn');
+  assert.deepEqual(Object.keys(config.execution.routes),['lab-vpn']);
+  assert.deepEqual(config.execution.routes['lab-vpn'].allowedAddresses,['10.1.0.0/16']);
+  assert.deepEqual(resolve({},paths).config.execution.routes,config.execution.routes);
+});
+test('missing targets and a changed live grant stay unavailable without blocking SSH',t=>{
+  const {link,edit,paths,home,legacy}=fixture(t);
+  link();
+  old.executorNetwork(legacy,'dev');
+  edit((_,c)=>{
+    delete c.tests.targets['lab-pg'];
+    c.tests.targets['lab-offline'].principals=['other'];
+    c.execution.routes['lab-executor'].ttlSeconds=5;
+  });
+  const first=prepare(resolve({},paths),rotated);
+  assert.deepEqual(first.config.tests.targets,{});
+  assert.equal(first.config.execution.routes,undefined);
+  assert.deepEqual(resolve({},paths).config.tests.targets,{});
+  const next=prepare(resolve({source:home,pc,network:true},paths),rotated);
+  assert.deepEqual(Object.keys(next.config.tests.targets),['lab-executor']);
+  assert.equal(resolve({},paths).config.tests.webuiTarget,'lab-executor');
+});
+test('migration preserves restricted grants and rejects revoked identities',t=>{
   const {link,edit,paths}=fixture(t);
   link();
   edit(ui=>{ui.tools=['find'];ui.story='limited';});
@@ -107,7 +163,7 @@ test('migration preserves restricted grants and rejects revoked or modified perm
   assert.equal(plan.state.story,'limited');
   assert.throws(()=>resolve({tools:'enabled'},paths),/customized/);
   edit((ui,c)=>c.tests.targets['lab-offline'].reviewed=false);
-  assert.throws(()=>resolve({},paths),/permissions/);
+  assert.equal(resolve({},paths).config.tests.targets['lab-offline'],undefined);
   edit(ui=>ui.revoked=true);
   assert.throws(()=>resolve({},paths),/revoked/);
 });
