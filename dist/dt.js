@@ -18474,7 +18474,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "36c82fc8241d72662d7b80d7c41cb26051883145857b109dd1bc5dd3f93548ec",
+      sourceDigest: "96904ae9da32f31cba97b5afbfa5573a38c256f8e6c2f85eefe06aafe3bfa3ab",
       machines: [
         {
           id: "IO.atomic-file",
@@ -95166,7 +95166,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "36c82fc8241d72662d7b80d7c41cb26051883145857b109dd1bc5dd3f93548ec";
+      if (true) return "96904ae9da32f31cba97b5afbfa5573a38c256f8e6c2f85eefe06aafe3bfa3ab";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -109466,6 +109466,201 @@ ${source}
   }
 });
 
+// lib/ide.js
+var require_ide = __commonJS({
+  "lib/ide.js"(exports2, module2) {
+    var fs3 = require("node:fs");
+    var path3 = require("node:path");
+    var W = require_workspace();
+    var C = require_context();
+    var tool = (name, args, signal) => require_tools().call(name, args, { source: "ide", signal });
+    function localOnly() {
+      const config = require_config();
+      const server = config.getServer();
+      if (config.generation().lastError || server.apiKey || server.accessTokens.length || server.securityProfile !== "local" || require_access().current().scopeKey !== "legacy")
+        throw Error("IDE requires the trusted local configuration");
+    }
+    function checkout(id) {
+      const meta = W.checkId(id, { recordUse: false });
+      const folder = fs3.realpathSync(meta.path);
+      if (meta.id !== id || path3.dirname(folder) !== fs3.realpathSync(W.WORK) || path3.basename(folder) !== id || !fs3.statSync(folder).isDirectory())
+        throw Error("Workspace directory does not match its saved identity");
+      return { folder, repo: meta.project + "/" + meta.repo, service: meta.service };
+    }
+    async function workspaces(signal) {
+      const rows = await tool("workspace_list", {}, signal);
+      const links = /* @__PURE__ */ new Map();
+      for (const { context: context2 } of C.indices()) {
+        if (!context2) continue;
+        for (const id of context2.workspaces) {
+          if (!links.has(id)) links.set(id, []);
+          links.get(id).push({ id: context2.id, title: context2.title });
+        }
+      }
+      const available = [];
+      for (const w of rows) {
+        if (!w.exists) continue;
+        try {
+          const { folder } = checkout(w.id);
+          available.push({ id: w.id, repo: w.repo, ref: w.ref, folder, contexts: links.get(w.id) || [] });
+        } catch (error) {
+          console.error("Skipping unavailable IDE workspace", w.id, error.message);
+        }
+      }
+      return available;
+    }
+    async function inventory(id, signal) {
+      const entries = [];
+      let page;
+      do {
+        page = await tool("context_list", { id, recursive: true, offset: entries.length }, signal);
+        entries.push(...page.entries);
+      } while (page.truncated && page.entries.length);
+      return entries.filter((e) => !e.dir);
+    }
+    async function script(id, signal) {
+      const { id: actual, revision, savedAt, requiredParams, ...definition } = await tool("script_get", { id }, signal);
+      if (actual !== id) throw Error("Exact saved playbook required");
+      return { definition, revision };
+    }
+    function render(view, data, title) {
+      const views = require_views();
+      const definition = views.get(view);
+      if (!definition.builtin) throw Error("Open custom views in Admin");
+      return views.render(view, data, { title }, { definition, metaCsp: true });
+    }
+    async function report(id, file, signal) {
+      if (!/^calls\/[a-zA-Z0-9._-]+\.json$/.test(file)) throw Error("Unknown run");
+      const capture = JSON.parse((await tool("context_read", { id, path: file }, signal)).content);
+      const { arguments: args = {}, result = {}, error } = capture;
+      if (capture.tool !== "script_run") return { html: render("json", capture, capture.tool), title: capture.tool, ok: !!capture.ok };
+      const revision = args.expected_revision;
+      let stale = false;
+      if (revision) {
+        try {
+          stale = (await script(args.id, signal)).revision !== revision;
+        } catch {
+          stale = true;
+        }
+      }
+      const ok = !!capture.ok && result.ok === true;
+      const title = args.id || "Playbook";
+      const steps = result.steps || [];
+      const checks = steps.map((s) => {
+        const tests = (result.tests?.list || []).filter((t) => t.script === s.script && t.step === s.step);
+        const failed = tests.filter((t) => !t.ok);
+        return {
+          step: s.step,
+          source: s.do,
+          name: s.name || "",
+          status: !s.ok ? "Error" : failed.length ? "Failed" : tests.length ? "Passed" : "Completed",
+          checks: tests.map((t) => t.error ? t.name + " \xB7 " + t.error : t.name).join(" \xB7 ") || s.error || ""
+        };
+      });
+      const cells = steps.map((s, i) => {
+        const value = s.result;
+        let data2;
+        if (value?.response) data2 = { request: value.request, response: value.response };
+        else if (Array.isArray(value?.rows)) data2 = { rows: value.rows };
+        else data2 = { state: value === void 0 ? null : value };
+        return {
+          id: String(i),
+          title: s.name || s.do,
+          kind: s.do,
+          status: checks[i].status,
+          data: data2,
+          error: s.error,
+          step: s
+        };
+      });
+      const data = {
+        id,
+        title,
+        run: capture.startedAt,
+        revision,
+        execution: ok ? "Passed" : "Failed",
+        verdict: stale ? "Previous playbook revision" : "Recorded run",
+        checks,
+        cells,
+        gaps: [error?.message, result.error, ...(result.cleanupErrors || []).map((e) => e.message || String(e))].filter(Boolean),
+        params: args.params,
+        definition: { report: "Captured step previews. Full source coverage depends on the underlying tool." }
+      };
+      return { title, ok, stale, html: render("notebook", data, title) };
+    }
+    async function request(input, signal) {
+      localOnly();
+      const { action, workspace, context: id, file, revision, content } = input;
+      if (action === "workspaces") return workspaces(signal);
+      const active = checkout(workspace);
+      if (action === "createContext") {
+        if (typeof input.title !== "string" || !input.title.trim()) throw Error("A context title is required");
+        const created = await tool("context_open", { title: input.title, workspaces: [workspace], repositories: [active.repo] }, signal);
+        return { id: created.id, title: created.title };
+      }
+      if (action === "view") {
+        const record = require_results().load(input.result);
+        if (!record || record.kind !== "view" || record.view !== input.view) throw Error("No matching retained view. Check its ID and type.");
+        return { title: record.title || record.view, html: render(record.view, record.data, record.title) };
+      }
+      if (!id || !C.linkedToWorkspace(id, workspace)) throw Error("Select a context linked to this workspace");
+      if (action === "list") {
+        const files = await inventory(id, signal);
+        const { scripts } = await tool("script_list", {}, signal);
+        const related = new Set([id, workspace, active.service].filter(Boolean));
+        return {
+          notes: files.filter((f) => !f.path.startsWith("calls/")).map((f) => "notes/" + f.path),
+          playbooks: scripts.filter((s) => !s.error && (input.all || related.has(s.id.split("/")[0]))).map((s) => "playbooks/" + s.id + ".json"),
+          runs: files.filter((f) => f.path.startsWith("calls/") && f.path.endsWith(".json")).reverse().map((f) => ({ file: f.path, label: f.summary || f.path }))
+        };
+      }
+      if (action === "save" && !/^[0-9a-f]{64}$/.test(revision || "")) throw Error("Read before saving");
+      if (action === "save" && typeof content !== "string") throw Error("Expected text");
+      if (typeof file !== "string") throw Error("File required");
+      if (action === "result") return report(id, file, signal);
+      if (file.startsWith("notes/") && !file.startsWith("notes/calls/")) {
+        const args = { id, path: file.slice(6) };
+        if (action === "read") {
+          const r = await tool("context_read", { ...args, encoding: "base64" }, signal);
+          const data = Buffer.from(r.content, "base64");
+          if (data.includes(0) || !Buffer.from(data.toString()).equals(data)) throw Error("Only UTF-8 text files can be edited");
+          return { content: data.toString(), revision: r.revision };
+        }
+        if (action === "save") {
+          const { revision: next } = await tool("context_write", { ...args, content, expected_revision: revision }, signal);
+          return { revision: next };
+        }
+      }
+      if (file.startsWith("playbooks/") && file.endsWith(".json")) {
+        const key = file.slice(10, -5);
+        const saved = await script(key, signal);
+        if (action === "run") {
+          if (revision !== saved.revision) throw Error("Playbook changed. Reload before running.");
+          const args = { id: key, expected_revision: revision, params: input.params || {} };
+          const response = await tool("context_run", { id, tool: "script_run", arguments: args, summary: key }, signal);
+          if (!response.saved) throw Error("Execution attempted. Could not retain evidence. Check effects before retrying. " + (response.saveError || ""));
+          return { file: response.saved };
+        }
+        if (action === "read") return { content: JSON.stringify(saved.definition, null, 2) + "\n", revision: saved.revision };
+        if (action === "save") {
+          const definition = JSON.parse(content);
+          if (["id", "revision", "savedAt", "requiredParams"].some((k) => Object.hasOwn(definition, k)))
+            throw Error("Script identity and revision are managed by dev-tool");
+          return tool("script_save", {
+            id: key,
+            expected_revision: revision,
+            definition,
+            description: definition.description,
+            steps: definition.steps
+          }, signal);
+        }
+      }
+      throw Error("Unsupported IDE operation");
+    }
+    module2.exports = { request, localOnly };
+  }
+});
+
 // lib/admin.js
 var require_admin = __commonJS({
   "lib/admin.js"(exports2, module2) {
@@ -110192,201 +110387,6 @@ var require_notebook_player = __commonJS({
       return { result, ...result.view ? { snapshot: require_notebook_view().fromView(result.view) } : {} };
     }
     module2.exports = { snapshot, data, replay };
-  }
-});
-
-// lib/ide.js
-var require_ide = __commonJS({
-  "lib/ide.js"(exports2, module2) {
-    var fs3 = require("node:fs");
-    var path3 = require("node:path");
-    var W = require_workspace();
-    var C = require_context();
-    var tool = (name, args, signal) => require_tools().call(name, args, { source: "ide", signal });
-    function localOnly() {
-      const config = require_config();
-      const server = config.getServer();
-      if (config.generation().lastError || server.apiKey || server.accessTokens.length || server.securityProfile !== "local" || require_access().current().scopeKey !== "legacy")
-        throw Error("IDE requires the trusted local configuration");
-    }
-    function checkout(id) {
-      const meta = W.checkId(id, { recordUse: false });
-      const folder = fs3.realpathSync(meta.path);
-      if (meta.id !== id || path3.dirname(folder) !== fs3.realpathSync(W.WORK) || path3.basename(folder) !== id || !fs3.statSync(folder).isDirectory())
-        throw Error("Workspace directory does not match its saved identity");
-      return { folder, repo: meta.project + "/" + meta.repo, service: meta.service };
-    }
-    async function workspaces(signal) {
-      const rows = await tool("workspace_list", {}, signal);
-      const links = /* @__PURE__ */ new Map();
-      for (const { context: context2 } of C.indices()) {
-        if (!context2) continue;
-        for (const id of context2.workspaces) {
-          if (!links.has(id)) links.set(id, []);
-          links.get(id).push({ id: context2.id, title: context2.title });
-        }
-      }
-      const available = [];
-      for (const w of rows) {
-        if (!w.exists) continue;
-        try {
-          const { folder } = checkout(w.id);
-          available.push({ id: w.id, repo: w.repo, ref: w.ref, folder, contexts: links.get(w.id) || [] });
-        } catch (error) {
-          console.error("Skipping unavailable IDE workspace", w.id, error.message);
-        }
-      }
-      return available;
-    }
-    async function inventory(id, signal) {
-      const entries = [];
-      let page;
-      do {
-        page = await tool("context_list", { id, recursive: true, offset: entries.length }, signal);
-        entries.push(...page.entries);
-      } while (page.truncated && page.entries.length);
-      return entries.filter((e) => !e.dir);
-    }
-    async function script(id, signal) {
-      const { id: actual, revision, savedAt, requiredParams, ...definition } = await tool("script_get", { id }, signal);
-      if (actual !== id) throw Error("Exact saved playbook required");
-      return { definition, revision };
-    }
-    function render(view, data, title) {
-      const views = require_views();
-      const definition = views.get(view);
-      if (!definition.builtin) throw Error("Open custom views in Admin");
-      return views.render(view, data, { title }, { definition, metaCsp: true });
-    }
-    async function report(id, file, signal) {
-      if (!/^calls\/[a-zA-Z0-9._-]+\.json$/.test(file)) throw Error("Unknown run");
-      const capture = JSON.parse((await tool("context_read", { id, path: file }, signal)).content);
-      const { arguments: args = {}, result = {}, error } = capture;
-      if (capture.tool !== "script_run") return { html: render("json", capture, capture.tool), title: capture.tool, ok: !!capture.ok };
-      const revision = args.expected_revision;
-      let stale = false;
-      if (revision) {
-        try {
-          stale = (await script(args.id, signal)).revision !== revision;
-        } catch {
-          stale = true;
-        }
-      }
-      const ok = !!capture.ok && result.ok === true;
-      const title = args.id || "Playbook";
-      const steps = result.steps || [];
-      const checks = steps.map((s) => {
-        const tests = (result.tests?.list || []).filter((t) => t.script === s.script && t.step === s.step);
-        const failed = tests.filter((t) => !t.ok);
-        return {
-          step: s.step,
-          source: s.do,
-          name: s.name || "",
-          status: !s.ok ? "Error" : failed.length ? "Failed" : tests.length ? "Passed" : "Completed",
-          checks: tests.map((t) => t.error ? t.name + " \xB7 " + t.error : t.name).join(" \xB7 ") || s.error || ""
-        };
-      });
-      const cells = steps.map((s, i) => {
-        const value = s.result;
-        let data2;
-        if (value?.response) data2 = { request: value.request, response: value.response };
-        else if (Array.isArray(value?.rows)) data2 = { rows: value.rows };
-        else data2 = { state: value === void 0 ? null : value };
-        return {
-          id: String(i),
-          title: s.name || s.do,
-          kind: s.do,
-          status: checks[i].status,
-          data: data2,
-          error: s.error,
-          step: s
-        };
-      });
-      const data = {
-        id,
-        title,
-        run: capture.startedAt,
-        revision,
-        execution: ok ? "Passed" : "Failed",
-        verdict: stale ? "Previous playbook revision" : "Recorded run",
-        checks,
-        cells,
-        gaps: [error?.message, result.error, ...(result.cleanupErrors || []).map((e) => e.message || String(e))].filter(Boolean),
-        params: args.params,
-        definition: { report: "Captured step previews. Full source coverage depends on the underlying tool." }
-      };
-      return { title, ok, stale, html: render("notebook", data, title) };
-    }
-    async function request(input, signal) {
-      localOnly();
-      const { action, workspace, context: id, file, revision, content } = input;
-      if (action === "workspaces") return workspaces(signal);
-      const active = checkout(workspace);
-      if (action === "createContext") {
-        if (typeof input.title !== "string" || !input.title.trim()) throw Error("A context title is required");
-        const created = await tool("context_open", { title: input.title, workspaces: [workspace], repositories: [active.repo] }, signal);
-        return { id: created.id, title: created.title };
-      }
-      if (action === "view") {
-        const record = require_results().load(input.result);
-        if (!record || record.kind !== "view" || record.view !== input.view) throw Error("No matching retained view. Check its ID and type.");
-        return { title: record.title || record.view, html: render(record.view, record.data, record.title) };
-      }
-      if (!id || !C.linkedToWorkspace(id, workspace)) throw Error("Select a context linked to this workspace");
-      if (action === "list") {
-        const files = await inventory(id, signal);
-        const { scripts } = await tool("script_list", {}, signal);
-        const related = new Set([id, workspace, active.service].filter(Boolean));
-        return {
-          notes: files.filter((f) => !f.path.startsWith("calls/")).map((f) => "notes/" + f.path),
-          playbooks: scripts.filter((s) => !s.error && (input.all || related.has(s.id.split("/")[0]))).map((s) => "playbooks/" + s.id + ".json"),
-          runs: files.filter((f) => f.path.startsWith("calls/") && f.path.endsWith(".json")).reverse().map((f) => ({ file: f.path, label: f.summary || f.path }))
-        };
-      }
-      if (action === "save" && !/^[0-9a-f]{64}$/.test(revision || "")) throw Error("Read before saving");
-      if (action === "save" && typeof content !== "string") throw Error("Expected text");
-      if (typeof file !== "string") throw Error("File required");
-      if (action === "result") return report(id, file, signal);
-      if (file.startsWith("notes/") && !file.startsWith("notes/calls/")) {
-        const args = { id, path: file.slice(6) };
-        if (action === "read") {
-          const r = await tool("context_read", { ...args, encoding: "base64" }, signal);
-          const data = Buffer.from(r.content, "base64");
-          if (data.includes(0) || !Buffer.from(data.toString()).equals(data)) throw Error("Only UTF-8 text files can be edited");
-          return { content: data.toString(), revision: r.revision };
-        }
-        if (action === "save") {
-          const { revision: next } = await tool("context_write", { ...args, content, expected_revision: revision }, signal);
-          return { revision: next };
-        }
-      }
-      if (file.startsWith("playbooks/") && file.endsWith(".json")) {
-        const key = file.slice(10, -5);
-        const saved = await script(key, signal);
-        if (action === "run") {
-          if (revision !== saved.revision) throw Error("Playbook changed. Reload before running.");
-          const args = { id: key, expected_revision: revision, params: input.params || {} };
-          const response = await tool("context_run", { id, tool: "script_run", arguments: args, summary: key }, signal);
-          if (!response.saved) throw Error("Execution attempted. Could not retain evidence. Check effects before retrying. " + (response.saveError || ""));
-          return { file: response.saved };
-        }
-        if (action === "read") return { content: JSON.stringify(saved.definition, null, 2) + "\n", revision: saved.revision };
-        if (action === "save") {
-          const definition = JSON.parse(content);
-          if (["id", "revision", "savedAt", "requiredParams"].some((k) => Object.hasOwn(definition, k)))
-            throw Error("Script identity and revision are managed by dev-tool");
-          return tool("script_save", {
-            id: key,
-            expected_revision: revision,
-            definition,
-            description: definition.description,
-            steps: definition.steps
-          }, signal);
-        }
-      }
-      throw Error("Unsupported IDE operation");
-    }
-    module2.exports = { request, localOnly };
   }
 });
 
@@ -114504,12 +114504,23 @@ var require_server2 = __commonJS({
         case "initialize":
           return reply({
             protocolVersion: "2025-03-26",
-            capabilities: { tools: { listChanged: false } },
+            capabilities: { tools: { listChanged: false }, ...personal2 && { experimental: { "dev-tool/ide": { version: 1 } } } },
             serverInfo: { name: "dt", version: VERSION3 },
             instructions: personal2 ? personal2.schema.description : require_webui().prompt(profile)
           });
         case "ping":
           return reply({});
+        // Desktop VS Code is a client of the trusted laptop listener. Keep editor
+        // documents and rendered HTML out of the model's tool list and chat limits.
+        case "dev-tool/ide": {
+          if (!personal2) return { jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Method not found" } };
+          if (msg.id == null) return null;
+          try {
+            return reply({ value: await require_ide().request(msg.params, requestSignal) });
+          } catch (error) {
+            return { jsonrpc: "2.0", id: msg.id, error: { code: -32e3, message: errorPayload(error).error } };
+          }
+        }
         case "tools/list":
           return reply({ tools: personal2 ? [personal2.schema] : await tools.schemas({ profile }) });
         case "tools/call": {

@@ -65,11 +65,22 @@ async function mcpHandle(msg, session, requestSignal, profile = 'all', personal)
     case 'initialize':
       return reply({
         protocolVersion: '2025-03-26',
-        capabilities: { tools: { listChanged: false } },
+        capabilities: { tools: { listChanged: false }, ...(personal && {experimental:{'dev-tool/ide':{version:1}}}) },
         serverInfo: { name: 'dt', version: VERSION },
         instructions: personal ? personal.schema.description : require('./lib/webui').prompt(profile),
       });
     case 'ping': return reply({});
+    // Desktop VS Code is a client of the trusted laptop listener. Keep editor
+    // documents and rendered HTML out of the model's tool list and chat limits.
+    case 'dev-tool/ide': {
+      if (!personal) return {jsonrpc:'2.0',id:msg.id,error:{code:-32601,message:'Method not found'}};
+      if (msg.id == null) return null;
+      try {
+        return reply({value:await require('./lib/ide').request(msg.params,requestSignal)});
+      } catch (error) {
+        return {jsonrpc:'2.0',id:msg.id,error:{code:-32000,message:errorPayload(error).error}};
+      }
+    }
     case 'tools/list': return reply({ tools: personal ? [personal.schema] : await tools.schemas({profile}) });
     case 'tools/call': {
       if(mcpRequests.has(key))return {jsonrpc:'2.0',id:msg.id,error:{code:-32600,message:'Request id is already active in this session'}};

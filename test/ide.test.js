@@ -129,3 +129,31 @@ test('each built-in palette renderer accepts its matching retained view',async()
     assert.match(response.html,/Content-Security-Policy/,name);
   }
 });
+test('personal MCP serves desktop VS Code and regular dt calls on one port without a socket',async t=>{
+  const srv=require('../server').personal(0);
+  t.after(()=>srv.close());
+  await require('node:events').once(srv,'listening');
+  const url='http://127.0.0.1:'+srv.address().port+'/mcp';
+  let id=0;
+  const rpc=async(method,params={},headers={})=>(await fetch(url,{method:'POST',
+    headers:{'content-type':'application/json',...headers},body:JSON.stringify({jsonrpc:'2.0',id:++id,method,params})})).json();
+  assert.equal((await rpc('initialize')).result.capabilities.experimental['dev-tool/ide'].version,1);
+  assert.deepEqual((await rpc('tools/list')).result.tools.map(t=>t.name),['dt']);
+  assert.ok((await rpc('dev-tool/ide',{action:'workspaces'})).result.value.some(w=>w.id===workspace));
+  const args={...session,file:'notes/progress.md'};
+  const {revision}=(await rpc('dev-tool/ide',{...args,action:'read'})).result.value;
+  const save={...args,action:'save',revision,content:'Desktop edit'};
+  assert.ok((await rpc('dev-tool/ide',save)).result.value.revision);
+  assert.match((await rpc('dev-tool/ide',save)).error.message,/changed/);
+  const read=await rpc('tools/call',{name:'dt',arguments:{name:'context_read',arguments:{id:context,path:'progress.md'}}});
+  assert.equal(JSON.parse(read.result.content[0].text).content,save.content);
+  assert.match((await rpc('dev-tool/ide',{action:'workspaces'},{origin:'https://example.invalid'})).error,/local MCP/);
+});
+test('standard server does not offer the personal IDE extension',async t=>{
+  const srv=require('../server').start({port:0});
+  t.after(()=>srv.close());
+  await require('node:events').once(srv,'listening');
+  const res=await fetch('http://127.0.0.1:'+srv.address().port+'/mcp',{method:'POST',
+    headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'dev-tool/ide',params:{action:'workspaces'}})});
+  assert.equal((await res.json()).error.code,-32601);
+});
