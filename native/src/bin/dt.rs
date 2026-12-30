@@ -4,6 +4,7 @@ async fn main() -> anyhow::Result<()> {
     own_process_tree()?;
     match std::env::args().nth(1).as_deref() {
         Some("up") | None => dt_executor::coordinator::up().await,
+        Some("connect") => dt_executor::coordinator::connect().await,
         Some("init") if std::env::args().len() == 3 => {
             dt_executor::pairing::init(&std::env::args().nth(2).unwrap())
         }

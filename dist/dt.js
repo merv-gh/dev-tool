@@ -465,12 +465,12 @@ var require_home_env = __commonJS({
   "lib/home-env.js"(exports2, module2) {
     var fs3 = require("node:fs");
     var path3 = require("node:path");
+    var candidates = (name) => ["envs/.env." + name, "envs/" + name + ".env", "envs/" + name + "/.env", ".env." + name];
     function environmentFiles(root, cfg) {
       const index = /* @__PURE__ */ Object.create(null);
       for (const [name, def] of Object.entries(cfg.envs)) {
         if (!/^[\w-]+$/.test(name) || !def || typeof def !== "object" || Array.isArray(def)) throw Error("Invalid environment entry.");
-        const candidates = ["envs/.env." + name, "envs/" + name + ".env", "envs/" + name + "/.env", ".env." + name];
-        const matches = candidates.filter((f) => fs3.existsSync(path3.join(root, f)));
+        const matches = candidates(name).filter((f) => fs3.existsSync(path3.join(root, f)));
         if (!def.envFile && !def.envFiles && matches.length > 1) throw Error("Set envFile explicitly for " + name + " because multiple files match.");
         if (def.envFiles && def.envFile) throw Error("Choose envFile or envFiles for " + name);
         const selected = def.envFiles ?? (def.envFile ? [def.envFile] : matches);
@@ -496,7 +496,7 @@ var require_home_env = __commonJS({
       for (const file of environmentFiles(root, { envs: { [name]: def } })[name]) Object.assign(values, parse(privateFile(root, file)));
       return values;
     }
-    module2.exports = { environmentFiles, privateFile, readSelected };
+    module2.exports = { candidates, environmentFiles, privateFile, readSelected };
     function linked(root, paired, parse) {
       const source = JSON.parse(fs3.readFileSync(privateFile(root, "config.json"), "utf8").replace(/^\uFEFF/, ""));
       if (!source.envs || Array.isArray(source.envs) || !Object.keys(source.envs).length || source.execution)
@@ -17405,7 +17405,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "f9d2befc3465211d9d92f273616f13a34c652766723b86ccb75cb217aea55441",
+      sourceDigest: "bdef1a2eb142b44de8ee4f9db4a667ac908b144040730ee904f05525231a1f37",
       machines: [
         {
           id: "IO.atomic-file",
@@ -18828,7 +18828,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/config.js",
-              line: 85,
+              line: 92,
               snippet: "const lifecycle = require('./state-machine').create(require('./lifecycles').config);"
             }
           ],
@@ -93340,7 +93340,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "f9d2befc3465211d9d92f273616f13a34c652766723b86ccb75cb217aea55441";
+      if (true) return "bdef1a2eb142b44de8ee4f9db4a667ac908b144040730ee904f05525231a1f37";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -107689,19 +107689,24 @@ var require_config = __commonJS({
     var activeRevision = null;
     var BUNDLED = path3.basename(__dirname) !== "lib";
     var ROOT = BUNDLED ? __dirname : path3.join(__dirname, "..");
-    var HOME = path3.resolve(process.env.DT_HOME || process.env.DT_CONFIG_DIR || (BUNDLED ? path3.join(ROOT, "..") : ROOT));
-    var CONFIG_FILE = path3.join(HOME, "config.json");
-    var SECRETS_FILE = path3.join(HOME, ".env");
-    var LINK = path3.join(HOME, "source-home");
-    var ENVS_FILE = path3.join(HOME, "envs.json");
+    var session = process[Symbol.for("dt.native.session")];
+    delete process[Symbol.for("dt.native.session")];
+    var CONFIG_DIR = path3.resolve(process.env.DT_HOME || process.env.DT_CONFIG_DIR || (BUNDLED ? path3.join(ROOT, "..") : ROOT));
+    var workers = require("node:worker_threads");
+    if (session) workers.setEnvironmentData("dt.native.data", session.data);
+    var HOME = workers.getEnvironmentData("dt.native.data") || CONFIG_DIR;
+    var CONFIG_FILE = path3.join(CONFIG_DIR, "config.json");
+    var SECRETS_FILE = path3.join(CONFIG_DIR, ".env");
+    var LINK = path3.join(CONFIG_DIR, "source-home");
+    var ENVS_FILE = path3.join(CONFIG_DIR, "envs.json");
     var NOT_ENVS = /* @__PURE__ */ new Set(["personal", "browser", "example"]);
     var PATHS = {
       cache: path3.resolve(process.env.DT_CACHE_DIR || path3.join(HOME, "cache")),
       repos: path3.resolve(process.env.DT_REPOS_DIR || path3.join(HOME, "repos")),
       passports: path3.resolve(process.env.DT_PASSPORTS_DIR || path3.join(HOME, "passports")),
-      plugins: path3.resolve(process.env.DT_PLUGINS_DIR || path3.join(HOME, "plugins")),
-      scripts: path3.resolve(process.env.DT_SCRIPTS_DIR || path3.join(HOME, "scripts")),
-      views: path3.resolve(process.env.DT_VIEWS_DIR || path3.join(HOME, "views")),
+      plugins: path3.resolve(process.env.DT_PLUGINS_DIR || path3.join(CONFIG_DIR, "plugins")),
+      scripts: path3.resolve(process.env.DT_SCRIPTS_DIR || path3.join(CONFIG_DIR, "scripts")),
+      views: path3.resolve(process.env.DT_VIEWS_DIR || path3.join(CONFIG_DIR, "views")),
       work: path3.resolve(process.env.DT_WORK_DIR || path3.join(HOME, "work")),
       // build helpers the runner needs too (dt's JUnit launcher); a volume shared with it in compose
       build: path3.resolve(process.env.DT_BUILD_DIR || path3.join(process.env.DT_CACHE_DIR || path3.join(HOME, "cache"), "build"))
@@ -107760,18 +107765,29 @@ var require_config = __commonJS({
     var state = null;
     var lifecycle = require_state_machine2().create(require_lifecycles().config);
     function secretsVars() {
-      return { ...parseEnvFile(path3.join(HOME, ".env.browser")), ...parseEnvFile(path3.join(HOME, ".env.personal")), ...parseEnvFile(SECRETS_FILE) };
+      return { ...parseEnvFile(path3.join(CONFIG_DIR, ".env.browser")), ...parseEnvFile(path3.join(CONFIG_DIR, ".env.personal")), ...parseEnvFile(SECRETS_FILE) };
     }
     var checkedAt = 0;
     var sig = null;
     function signature(active = state) {
-      const files = [CONFIG_FILE, SECRETS_FILE, ENVS_FILE, path3.join(HOME, ".env.personal"), path3.join(HOME, ".env.browser")];
-      if (active?.linkedRoot) {
+      const files = [CONFIG_FILE, SECRETS_FILE, ENVS_FILE, path3.join(CONFIG_DIR, ".env.personal"), path3.join(CONFIG_DIR, ".env.browser")];
+      if (active?.linkedRoot && !session) {
         const root = active.linkedRoot;
-        files.push(LINK, ...["config.json", ".env", ".env.personal", ".env.browser", ...Object.values(active.raw.tests.gradleEnvFiles).flat()].map((f) => path3.join(root, f)));
+        files.push(LINK, ...["config.json", ".env", ".env.personal", ".env.browser"].map((f) => path3.join(root, f)));
+      }
+      if (active?.format === "config.json") {
+        const root = active.linkedRoot || CONFIG_DIR;
+        for (const [name, def] of Object.entries(active.raw.envs || {})) {
+          if (!/^[\w-]+$/.test(name)) continue;
+          const selected = def?.envFiles ?? (def?.envFile ? [def.envFile] : require_home_env().candidates(name));
+          if (Array.isArray(selected)) {
+            for (const file of selected)
+              if (typeof file === "string" && !file.split(/[\\/]/).includes("..")) files.push(path3.join(root, file));
+          }
+        }
       }
       try {
-        for (const f of fs3.readdirSync(HOME)) if (/^\.env\.[\w-]+$/.test(f)) files.push(path3.join(HOME, f));
+        for (const f of fs3.readdirSync(CONFIG_DIR)) if (/^\.env\.[\w-]+$/.test(f)) files.push(path3.join(CONFIG_DIR, f));
       } catch {
       }
       return files.map((f) => {
@@ -107801,18 +107817,19 @@ var require_config = __commonJS({
       if (state) return state;
       lifecycle.to("validating");
       try {
-        const secrets = secretsVars();
+        const secrets = session ? {} : secretsVars();
         const lookup = (extra = {}) => (k) => extra[k] ?? secrets[k] ?? process.env[k];
         let candidate;
-        if (fs3.existsSync(CONFIG_FILE)) {
-          let raw = JSON.parse(fs3.readFileSync(CONFIG_FILE, "utf8"));
+        if (session || fs3.existsSync(CONFIG_FILE)) {
+          let raw = session?.config || JSON.parse(fs3.readFileSync(CONFIG_FILE, "utf8").replace(/^\uFEFF/, ""));
           let linkedRoot, envVars;
-          if (raw?.execution?.workers?.lab && fs3.existsSync(LINK)) {
-            linkedRoot = fs3.realpathSync(fs3.readFileSync(LINK, "utf8").trim());
+          if (session || raw?.execution?.workers?.lab && fs3.existsSync(LINK)) {
+            linkedRoot = session ? CONFIG_DIR : fs3.realpathSync(fs3.readFileSync(LINK, "utf8").trim());
             const source = require_home_env().linked(linkedRoot, raw, parseEnvFile);
             for (const k of Object.keys(secrets)) if (!source.credentials.includes(k)) delete secrets[k];
             Object.assign(secrets, source.secrets);
             raw = source.raw;
+            if (session) raw.server.accessTokens = raw.server.accessTokens.filter((t) => !["lab-ui", "lab-model"].includes(t.id));
             envVars = source.envVars;
           }
           if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Config must be an object");
@@ -107927,7 +107944,7 @@ var require_config = __commonJS({
       out2.passports = { internalGroups: "${INTERNAL_GROUPS}" };
       out2.graph = { url: "${GRAPH_URL}" };
       out2.tools = { enable: ["all"], disable: [], plugins: [], custom: [] };
-      const b = parseEnvFile(path3.join(HOME, ".env.browser"));
+      const b = parseEnvFile(path3.join(CONFIG_DIR, ".env.browser"));
       out2.browser = { sites: {} };
       for (const k of Object.keys(b).filter((k2) => k2.endsWith("_URL"))) {
         const n = k.slice(0, -4);
@@ -107955,7 +107972,8 @@ var require_config = __commonJS({
       const def = (s.raw.envs || {})[name];
       if (!def) throw new Error(`Unknown env "${name}". Known: ${envNames2().join(", ")}`);
       const envFile = def.envFile || null;
-      const fileVars = s.envVars?.[name] ?? (def.envFiles ? require_home_env().readSelected(HOME, name, def, parseEnvFile) : envFile ? parseEnvFile(path3.join(HOME, envFile)) : {});
+      const discover = !envFile && s.format === "config.json" && /^[\w-]+$/.test(name);
+      const fileVars = s.envVars?.[name] ?? (def.envFiles || discover ? require_home_env().readSelected(CONFIG_DIR, name, def, parseEnvFile) : envFile ? parseEnvFile(path3.join(CONFIG_DIR, envFile)) : {});
       const d = interpolate(def, s.lookup(fileVars));
       const pg = {};
       if (d.postgres && typeof d.postgres === "object") for (const [db, url] of Object.entries(d.postgres)) pg[db] = url || null;
@@ -107976,7 +107994,7 @@ var require_config = __commonJS({
       return cache[name] = {
         name,
         envFile: envFile || path3.basename(CONFIG_FILE),
-        envFileFound: s.envVars ? true : envFile ? fs3.existsSync(path3.join(HOME, envFile)) : s.format === "config.json",
+        envFileFound: s.envVars ? true : envFile ? fs3.existsSync(path3.join(CONFIG_DIR, envFile)) : s.format === "config.json",
         pg,
         clickhouse,
         defaultClickhouseDb: d.defaultClickhouseDb || Object.keys(clickhouse).find((k) => clickhouse[k]) || null,
@@ -108006,7 +108024,7 @@ var require_config = __commonJS({
       const bb = resolved("bitbucket"), jira = resolved("jira"), cf = resolved("confluence"), pp = resolved("passports"), g = resolved("graph"), llm = resolved("llm");
       const v = s.lookup();
       return {
-        found: s.format === "config.json" ? fs3.existsSync(SECRETS_FILE) : fs3.existsSync(path3.join(HOME, ".env.personal")),
+        found: s.format === "config.json" ? fs3.existsSync(SECRETS_FILE) : fs3.existsSync(path3.join(CONFIG_DIR, ".env.personal")),
         bitbucket: { url: trimUrl(bb.url), token: bb.token || void 0 },
         jira: { url: trimUrl(jira.url || v("JIRA_URL")), token: jira.token || v("JIRA_TOKEN"), user: jira.user || v("JIRA_USER"), type: jira.type },
         confluence: { ...cf, url: trimUrl(cf.url) || "", user: cf.user || void 0, token: cf.token || void 0 },
@@ -108113,7 +108131,7 @@ var require_config = __commonJS({
       const c = vars ? interpolate(load().raw.tests || {}, load().lookup(vars)) : resolved("tests"), e = process.env;
       const os = require("os");
       const m2 = path3.join(os.homedir(), ".m2", "repository");
-      const at = (p) => p ? path3.resolve(HOME, p) : null;
+      const at = (p) => p ? path3.resolve(CONFIG_DIR, p) : null;
       const there = (...ps) => ps.map(at).find((p) => p && fs3.existsSync(p)) || null;
       return {
         javaHome: there(c.javaHome, e.DT_JAVA_HOME, e.JAVA_HOME) || (c.runnerUrl ?? e.DT_RUNNER_URL ? null : require_java_env().discover()),
@@ -108121,7 +108139,7 @@ var require_config = __commonJS({
         gradle: there(c.gradle, e.DT_GRADLE),
         mavenRepo: at(c.mavenRepo || e.DT_MAVEN_REPO) || (fs3.existsSync(m2) ? m2 : path3.join(PATHS.cache, "m2")),
         // a settings.xml for the company repository: tests.mavenSettings, or maven-settings.xml in the config folder
-        mavenSettings: at(c.mavenSettings || e.DT_MAVEN_SETTINGS) || (fs3.existsSync(path3.join(HOME, "maven-settings.xml")) ? path3.join(HOME, "maven-settings.xml") : null),
+        mavenSettings: at(c.mavenSettings || e.DT_MAVEN_SETTINGS) || (fs3.existsSync(path3.join(CONFIG_DIR, "maven-settings.xml")) ? path3.join(CONFIG_DIR, "maven-settings.xml") : null),
         gradleProperties: [].concat(c.gradleProperties || []),
         env: c.env && typeof c.env === "object" ? c.env : {},
         // environment variables of dt passed to builds besides PATH, HOME, locale, proxies and JAVA_HOME
@@ -108189,7 +108207,10 @@ var require_config = __commonJS({
     function getServer() {
       const c = resolved("server");
       const e = process.env;
-      const tokens = accessTokens(c.accessTokens);
+      const tokens = accessTokens(session ? [
+        ...c.accessTokens || [],
+        ...session.config.server.accessTokens.map((t) => ({ ...t, token: t.id === "lab-ui" ? session.ui : session.model }))
+      ] : c.accessTokens);
       if (e.DT_NATIVE_URL && load().raw.execution?.workers?.lab) {
         const shared = tokens.find((t) => t.id === "lab-ui");
         if (shared) shared.role = "user";
@@ -108238,7 +108259,7 @@ var require_config = __commonJS({
     module2.exports = {
       ROOT,
       HOME,
-      CONFIG_DIR: HOME,
+      CONFIG_DIR,
       CONFIG_FILE,
       SECRETS_FILE,
       ENVS_FILE,

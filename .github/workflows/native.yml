@@ -101,13 +101,14 @@ jobs:
           cargo build --locked --release --manifest-path native/Cargo.toml --bins
       - run: |
           npm ci --ignore-scripts
-          node --test native/connect.test.cjs native/windows-build.test.cjs native/install-worker.test.cjs test/terminal-build.test.js
+          node --test native/session.test.cjs native/connect.test.cjs native/windows-build.test.cjs native/install-worker.test.cjs test/terminal-build.test.js
           node native/smoke.cjs
           node native/smoke.cjs --bench
           node native/catalog-parity.cjs
           node native/catalog-parity.cjs --local
       - if: runner.os == 'Linux'
         run: |
+          node native/ssh-smoke.cjs --single-home
           docker pull redis:7-alpine
           docker pull postgres:16-alpine
           docker pull node:22-bookworm

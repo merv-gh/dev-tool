@@ -78,6 +78,7 @@ struct Coordinator {
     worker: String,
     config: Arc<Value>,
     env_stamp: Option<String>,
+    connection: Option<(PathBuf, String)>,
     broker: Broker,
     base: String,
     capacity: Scheduler,
@@ -104,6 +105,11 @@ impl Coordinator {
             .timeout(Duration::from_secs(30))
     }
     fn unchanged(&self) -> bool {
+        if let Some((path, expected)) = &self.connection {
+            // The authenticated connection is fixed for this process. The
+            // application reloads its own config and environment files.
+            return fs::read(path).is_ok_and(|bytes| digest(bytes) == *expected);
+        }
         if env_stamp(&self.home).ok().as_ref() != Some(&self.env_stamp) {
             return false;
         }
@@ -1084,7 +1090,7 @@ fn ssh(alias: &str) -> Result<Command> {
     ]);
     Ok(cmd)
 }
-async fn tunnel(c: Coordinator, alias: String) -> Result<()> {
+async fn tunnel(c: Coordinator, alias: String, login: Option<String>) -> Result<()> {
     let w = &c.config["execution"]["workers"][&c.worker];
     if w["startWorker"] == true {
         let status = ssh(&alias)?
@@ -1095,7 +1101,11 @@ async fn tunnel(c: Coordinator, alias: String) -> Result<()> {
         ensure!(status.success(), "worker service startup failed")
     }
     loop {
-        let mut child = ssh(&alias)?
+        let mut command = ssh(&alias)?;
+        if let Some(user) = &login {
+            command.args(["-l", user, "-L", "127.0.0.1:3000:127.0.0.1:3000"]);
+        }
+        let mut child = command
             .args([
                 "-N",
                 "-L",
@@ -1121,8 +1131,59 @@ pub(crate) fn home() -> Result<PathBuf> {
     )
     .canonicalize()?)
 }
+// The launcher sends connection metadata and PC-issued credentials through
+// stdin. Neither command arguments nor the application home contain keys.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Session {
+    login: String,
+    worker_token: String,
+    ui_token: String,
+    model_token: Option<String>,
+    record: PathBuf,
+    stamp: String,
+    data: PathBuf,
+    config: Value,
+}
+
+pub async fn connect() -> Result<()> {
+    use std::io::Read;
+    let mut bytes = vec![];
+    std::io::stdin().take(262145).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= 262144, "connection is too large");
+    let session: Session = serde_json::from_slice(&bytes)
+        .map_err(|_| anyhow::anyhow!("invalid connection from launcher"))?;
+    ensure!(
+        !session.login.is_empty()
+            && !session.login.starts_with('-')
+            && session
+                .login
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            && id(&session.worker_token)
+            && id(&session.ui_token)
+            && session.worker_token != session.ui_token
+            && session
+                .model_token
+                .as_ref()
+                .is_none_or(|v| id(v) && v != &session.worker_token && v != &session.ui_token)
+            && session.config["execution"]["workers"]["lab"]["transport"] == "openssh"
+            && digest(fs::read(&session.record)?) == session.stamp,
+        "invalid or stale SSH connection"
+    );
+    launch(Some(session)).await
+}
+
 pub async fn up() -> Result<()> {
-    let home = home()?;
+    launch(None).await
+}
+
+async fn launch(session: Option<Session>) -> Result<()> {
+    let source = home()?;
+    let home = match &session {
+        Some(s) => s.data.canonicalize()?,
+        None => source.clone(),
+    };
     let binary = env::current_exe()?.parent().unwrap().to_path_buf();
     let bundle = binary.join("dist/dt.js");
     let script = if bundle.exists() {
@@ -1133,10 +1194,14 @@ pub async fn up() -> Result<()> {
     let port: u16 = env::var("DT_PORT")
         .unwrap_or_else(|_| "4000".into())
         .parse()?;
-    let config: Value = match fs::read(home.join("config.json")) {
-        Ok(data) => serde_json::from_slice(&data)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
-        Err(e) => return Err(e.into()),
+    let config: Value = if let Some(s) = &session {
+        s.config.clone()
+    } else {
+        match fs::read(home.join("config.json")) {
+            Ok(data) => serde_json::from_slice(&data)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
+            Err(e) => return Err(e.into()),
+        }
     };
     let catalog = crate::catalog::Service::new(&home, !config["execution"].is_null()).await?;
     if config["execution"].is_null() {
@@ -1174,7 +1239,9 @@ pub async fn up() -> Result<()> {
     }
     let capacity = w["maxBuilds"].as_u64().unwrap_or(2);
     ensure!((1..=16).contains(&capacity), "invalid maxBuilds");
-    let key = if local {
+    let key = if let Some(s) = &session {
+        s.worker_token.clone()
+    } else if local {
         nonce()
     } else {
         let value = dotenvy::from_path_iter(home.join(".env"))
@@ -1217,7 +1284,14 @@ pub async fn up() -> Result<()> {
         backend: format!("http://127.0.0.1:{port}"),
         worker: name.clone(),
         config: Arc::new(config),
-        env_stamp: env_stamp(&home)?,
+        env_stamp: if session.is_some() {
+            None
+        } else {
+            env_stamp(&home)?
+        },
+        connection: session
+            .as_ref()
+            .map(|s| (s.record.clone(), s.stamp.clone())),
         broker: Broker::default(),
         base: format!("http://127.0.0.1:{}", if local { 4101 } else { 14100 }),
         capacity: Scheduler::new(Resources::slots(capacity as usize)),
@@ -1262,10 +1336,19 @@ pub async fn up() -> Result<()> {
     if let Some(policy) = semantic_policy {
         node.env("DT_NATIVE_SEMANTIC", policy);
     }
+    if session.is_some() {
+        let root = script
+            .parent()
+            .and_then(|p| p.parent())
+            .context("missing installation directory")?;
+        node.arg(root.join("native/session.cjs"))
+            .arg("--serve")
+            .stdin(Stdio::piped());
+    }
     let mut node = node
         .arg(script)
         .args(["serve", "--port", &port.to_string()])
-        .env("DT_HOME", &home)
+        .env("DT_HOME", &source)
         .env("DT_SECURITY_PROFILE", "team")
         .env("DT_NATIVE_ADMISSION", "1")
         .env("DT_NATIVE_URL", format!("http://{addr}"))
@@ -1273,6 +1356,19 @@ pub async fn up() -> Result<()> {
         .env_remove("DT_WORKER_TOKEN")
         .kill_on_drop(true)
         .spawn()?;
+    let mut login = None;
+    if let Some(s) = session {
+        use tokio::io::AsyncWriteExt;
+        // Never forward the worker credential to the application.
+        let payload =
+            json!({"config":s.config,"data":s.data,"ui":s.ui_token,"model":s.model_token});
+        node.stdin
+            .take()
+            .context("missing application pipe")?
+            .write_all(&serde_json::to_vec(&payload)?)
+            .await?;
+        login = Some(s.login);
+    }
     let connection = async {
         if local {
             let mut local_worker =
@@ -1284,7 +1380,7 @@ pub async fn up() -> Result<()> {
                     .spawn()?;
             bail!("development worker exited: {}", local_worker.wait().await?)
         } else {
-            tunnel(c.clone(), alias).await
+            tunnel(c.clone(), alias, login).await
         }
     };
     eprintln!("dt native gateway 127.0.0.1:4001, compatibility server 127.0.0.1:{port}");
@@ -1337,6 +1433,7 @@ mod recovery {
             worker: "lab".into(),
             config: Arc::new(config),
             env_stamp: None,
+            connection: None,
             broker: Broker::default(),
             base,
             capacity: Scheduler::new(Resources::slots(2)),

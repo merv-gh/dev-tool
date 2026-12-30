@@ -1,7 +1,7 @@
 {
   "protocol": "dt.repo-source/v1",
   "repo": "dev-tool",
-  "sourceDigest": "f9d2befc3465211d9d92f273616f13a34c652766723b86ccb75cb217aea55441",
+  "sourceDigest": "bdef1a2eb142b44de8ee4f9db4a667ac908b144040730ee904f05525231a1f37",
   "machines": [
     {
       "id": "IO.atomic-file",
@@ -1424,7 +1424,7 @@
       "consumers": [
         {
           "file": "lib/config.js",
-          "line": 85,
+          "line": 92,
           "snippet": "const lifecycle = require('./state-machine').create(require('./lifecycles').config);"
         }
       ],

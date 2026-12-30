@@ -186,11 +186,16 @@ function executorNetwork(home,envName){
 }
 function configureNetwork(home,envName,policy){
   const {file,cfg,token:ui}=pairedUI(home);
+  const result=applyNetwork(cfg,ui,envName,policy);
+  publishConfig(file,cfg);
+  return result;
+}
+function applyNetwork(cfg,ui,envName,policy){
   const name=policy.executorRouting?'lab-executor':'lab-vpn';
   const environment=envName||cfg.execution?.routes?.[name]?.environment||ui?.envs?.[0];
   if((!policy.executorRouting&&!policy.vpnInterface?.trim())||cfg.execution?.workers?.lab?.transport!=='openssh'||
      !Object.hasOwn(cfg.envs||{},environment)||!ui.envs?.includes(environment))
-    throw Error('Use a paired home and an environment granted to lab-ui. Pinned routes also require an adapter and ranges.');
+    throw Error('Choose an environment granted to WebUI for laptop routing. Pinned routes also require an adapter and ranges.');
   function generated(environment){
   const route={network:true,worker:'lab',environment,dependency:name,...policy,ttlSeconds:3600};
   const revision=require('node:crypto').createHash('sha256').update(JSON.stringify(route)).digest('hex');
@@ -211,7 +216,6 @@ function configureNetwork(home,envName,policy){
   cfg.execution.routes[name]=next.route;
   cfg.tests.targets[name]=next.target;
   cfg.tests.webuiTarget=name;
-  publishConfig(file,cfg);
   return {environment,linked:!!cfg.tests.gradleSourceHome};
 }
 if (require.main===module) {
@@ -267,4 +271,4 @@ if (require.main===module) {
     console.error('Created a separate paired home for '+count+' environment(s). WebUI access is limited to the first environment. VPN routes are off.');
   } catch(e) { console.error(e instanceof SyntaxError?'Invalid source configuration':e.message); process.exitCode=1; }
 }
-module.exports={connect,toolPolicy,pcSemantic,laptopNetwork,executorNetwork,gradleHome,webuiEnvironments};
+module.exports={starter,indexing,applyNetwork,privateRanges,connect,toolPolicy,pcSemantic,laptopNetwork,executorNetwork,gradleHome,webuiEnvironments};

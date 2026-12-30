@@ -20,20 +20,24 @@ git pull --ff-only
 .\executor.ps1
 ```
 
-If Windows has neither Cargo nor Docker and you have never selected the
-paired PC as the trusted builder, use `.\executor.ps1 connect -Builder pc`
-once. That choice is remembered for this SSH configuration. The PC runs
-Docker for the Windows build. The launcher sends build sources, without
-your home folder. A first pairing needs the PC's SSH address once. See
-[the setup instructions below](#windows-from-git-with-an-existing-config).
+Use your existing folder with `config.json` and `envs/`. The launcher
+remembers the PC and gets internal credentials over verified SSH each time.
+An upgrade reads the previous connection once and leaves earlier checkouts
+in place. No extra configuration folder or WebUI service login is required.
 
-To start with a specific existing folder use
-`.\executor.ps1 -SourceHome 'C:\private\old-dt'`. With a matching
-pairing it reconnects. Without a pairing it starts that home's server.
-To use the original local installation explicitly, use
-`.\executor.ps1 up -SourceHome 'C:\private\old-dt'` or
-`./executor up /path/to/home`. For remote use on macOS, supply the
-paired home with its SSH configuration as described below.
+For a **first connection** to a trusted [installed PC](#set-up-the-linux-pc-from-git),
+give its SSH address and your existing folder once. This example lets trusted
+builds reach the laptop network, including VPN destinations.
+
+```powershell
+.\executor.ps1 -SourceHome 'C:\private\old-dt' -Pc user@pc.example -ExecutorNetwork
+```
+
+Omit `-ExecutorNetwork` for offline builds on a new connection. The PC
+builds the Windows binaries in Docker. See [Windows setup](#windows-from-git-with-an-existing-config)
+for prerequisites. On macOS use `./executor connect /path/to/home user@pc.example --executor-network`
+once, then `./executor connect`. For laptop-only operation use
+`.\executor.ps1 up -SourceHome 'C:\private\old-dt'` or `./executor up /path/to/home`.
 
 In a new WebUI chat, resume your checkout and use **one call**.
 
@@ -66,17 +70,13 @@ For a worker check, call `test_targets` with `{"probe":"lab-executor","profile":
 substituting your default. This checks setup and image readiness. A real build
 is needed to verify repository access.
 
-**Who has permission?** The account identifies the caller. The role limits
-what that account can do. These settings are independent of Open WebUI's own
-admin role. The connection name `lab-ui` belongs to the executor. Pairing
-creates it under `server.accessTokens` in
-`%LOCALAPPDATA%\dev-tool\paired\config.json`. You do not need a login
-named `lab-ui` or any extra entry in your original home. A custom
-`-PairedHome` changes the location of that connection file.
+**Who has permission?** Open WebUI users share a connection. Its role
+is independent of the admin role in WebUI. The launcher creates the internal
+identity in memory. Leave `server.accessTokens` alone in your original home.
 
 | Caller | Permissions |
 | --- | --- |
-| Shared WebUI connection (`lab-ui`) | Runs as a user. A tool must be enabled in the original home and granted to the account. A fresh pairing has the starter list and first environment. The account can use only its approved worker targets. |
+| Shared WebUI connection (`lab-ui`) | Runs as a user. A tool must be enabled in the original home and granted to the account. A new connection shares the enabled user tools and current environments. Upgrades keep previous limits. The account can use only its approved worker targets. |
 | Operator with an admin credential | Can administer shared configuration, plugins, sync and other global operations. Explicit environment, tool and worker restrictions still apply. Keep this credential out of chat. |
 | Model connection (`lab-model`) | Lists models and forwards completions. No tools. |
 | PC worker | Accepts authenticated build requests from the laptop. Its credential is separate from the model and UI credentials. |
@@ -99,7 +99,7 @@ checkout in your own [terminal](#run-a-trusted-checkout-in-a-terminal).
 
 | Where | Command | Result |
 | --- | --- | --- |
-| Fresh laptop installation, once | `./executor init dt-lab` or `.\executor.ps1 init dt-lab` | Generate separate laptop and PC credentials for an existing SSH alias |
+| macOS or Linux laptop with a remote PC | `./executor connect` | Reconnect using the original home and the saved PC |
 | macOS or Linux laptop | `./executor up` | Start the coordinator, compatibility server and configured SSH forwards |
 | Windows PowerShell | `.\executor.ps1` | Reuse the existing pairing, otherwise start the local server |
 | Linux PC, foreground | `./executor worker` | Start the worker and optional Open WebUI |
@@ -174,7 +174,7 @@ See [the comparison with Compose](research/native-executor-review.md).
 ## Windows from Git with an existing config
 
 On Windows x64, install Git, Node.js 24 and OpenSSH Client. Use the built-in
-`tar.exe`. With **`-Builder pc`** the trusted Linux PC builds both Windows
+`tar.exe`. On a first connection the trusted Linux PC builds both Windows
 executables in Docker over SSH. Windows needs no Cargo, Visual Studio or
 Docker Desktop. The PC needs Docker Buildx with a Linux builder, internet
 access for the first build and permission to run Docker over SSH. Keep the
@@ -191,74 +191,43 @@ git clone --branch codex/rust-executor --single-branch https://github.com/merv-g
 Set-Location dt-native
 ssh -o HostKeyAlgorithms=ssh-ed25519 user@pc.example hostname
 ssh -o BatchMode=yes user@pc.example hostname
-.\executor.ps1 connect -Builder pc -SourceHome 'C:\private\old-dt' -Pc user@pc.example
+.\executor.ps1 -SourceHome 'C:\private\old-dt' -Pc user@pc.example -ExecutorNetwork
 ```
 
 The launcher sends a tar archive of tracked Rust sources, the Cargo manifest
 and lockfile, the Dockerfile and the required embedded scripts and examples.
 It receives `dt.exe` and `dt-worker.exe` and runs the coordinator on Windows
 so it can use the laptop's VPN interfaces. Use only a builder you trust
-to supply executable code. The PC build runs before the configuration import.
-To build separately use `.\executor.ps1 build -Builder pc -Pc user@pc.example`.
+to supply executable code. An extracted release uses the bundled binary.
+Docker builds reuse verified binaries until the tracked inputs change.
+For local builds you can choose `-Builder docker` or `-Builder cargo`.
 
-For local Docker Desktop in Linux container mode use `-Builder docker`.
-With no builder specified the launcher uses a portable package if present,
-then local Cargo if installed, otherwise the Docker build cache or local
-Docker. Local Cargo builds need stable Rust for MSVC and the Visual Studio
-C++ Build Tools with a Windows SDK. Both Docker modes share a cache under
-`native\target\docker-win-*` keyed by build inputs. The launcher checks both
-file digests before reuse. An unchanged Docker build needs no running builder.
+**One application folder.** The launcher reads the original `config.json`,
+`.env`, `.env.personal`, `.env.browser`, `gradle.properties` and environment
+files in place. Each named environment may select `envFile` or an ordered
+`envFiles` array. Later files override earlier values. Without either option,
+it recognizes `envs/.env.dev`, `envs/dev.env`, `envs/dev/.env` or `.env.dev`
+for an environment named `dev`. Choose explicitly if several match.
+Run `.\executor.ps1 sync -Env dev` to refresh its catalog.
 
-The source directory contains `config.json` with an `envs` object and optionally
-`.env`, `.env.personal`, `.env.browser` and per-environment files. It stays
-untouched. The helper creates `%LOCALAPPDATA%\dev-tool\paired` and refuses
-to overwrite an existing home. Keep this location private. For a different
-location pass the same absolute `-PairedHome` each time. The import needs
-ordinary SSH command access to read just the two pairing values. No source
-configuration files go to the PC. A forwarding-only SSH account requires
-the manual setup below.
+**Machine state.** The PC installer creates internal credentials. At startup
+the launcher requests them over SSH and passes them through private pipes.
+It never puts them into your application config or a new laptop token file.
+The non-secret `%LOCALAPPDATA%\dev-tool\connection.json` remembers the PC,
+home path, builder and access choices. On macOS this record is in
+`~/.local/state/dev-tool/` unless you set `XDG_STATE_HOME`.
 
-For each environment, explicit `envFile` wins. For example, a dev entry can
-specify `"envFile":"envs/dev.env"`. With no explicit mapping the importer
-looks for exactly one of `envs/.env.dev`, `envs/dev.env`, `envs/dev/.env`
-and `.env.dev`. More than one match requires an explicit mapping. For multiple
-inputs per environment, use `"envFiles":["envs/common.env","envs/dev.env"]`
-in the source instead. The linked home reads the files in order.
-The last value wins. A shared root `.env` supplies defaults. Update the original
-folder for application settings and credentials. Restart after changing paths
-or adding environments. The paired folder holds SSH settings, generated
-credentials, grants, worker targets and private runtime data. It has a separate
-catalog. Use `.\executor.ps1 sync -Env dev` on the laptop to populate it
-without granting administrative tools to WebUI. For a manually selected home
-use `DT_HOME=/path/to/paired ./executor sync --env dev`.
+On upgrade the default launcher recognizes the old generated SSH settings,
+preserves access limits and reuses the previous work and cache directories
+when present. Leave earlier files in place for recovery. An incomplete
+installation missing its generated account can use the first connection
+command above. Explicitly revoked access stays blocked. For a manually
+customized legacy installation only, pass its original `-PairedHome` to
+continue using that installation. Do not pass your application folder as
+`-PairedHome`.
 
-For an older pairing, use `-SourceHome` once without `-Pc` to switch to
-read-through settings. Reconcile any application settings you previously
-edited in the paired copy with the original first. The link leaves the
-original and older copies intact. The linked runtime ignores those old
-application values. Legacy `envs.json` alone requires migration on a copy
-first. Keep the paired home outside the original.
-
-For subsequent starts use one command in the cloned folder.
-
-```powershell
-.\executor.ps1 connect
-```
-
-After an explicit `connect -Builder pc`, the launcher remembers the choice
-for the same SSH configuration. It can rebuild on the paired PC after a Git
-update. A changed SSH configuration requires renewed trust. Selecting a local
-builder explicitly clears this preference.
-
-Keep it running and open [Open WebUI](http://127.0.0.1:3000). Create the
-initial administrator account on a fresh instance. Select a model and enable
-the dt tools. The paired home grants the WebUI principal only the sample tools
-and the first configured environment, subject to existing tool restrictions.
-Review `server.accessTokens` locally before widening access. Only the offline
-worker targets are added. No live VPN service is enabled by the importer.
-Use separate homes, free ports and separate caches when retaining an older
-Compose installation. The existing laptop should not run another tunnel to
-the same worker while this one is active.
+Open [WebUI](http://127.0.0.1:3000) while the launcher runs. Windows
+reconnects with `.\executor.ps1`. Stop with Ctrl+C.
 
 ## Semantic indexing on the PC
 
@@ -278,12 +247,9 @@ checkout when an older Compose installation already set a semantic endpoint.
 This selects the paired Joern service. With the unmodified starter grant
 it also adds semantic capabilities, indexing, search, trace, query and
 `tla_path`. Custom tool lists remain unchanged.
-Later starts need only `.\executor.ps1`. On macOS use
-`node native/connect.cjs --pc-semantic "$DT_HOME"` before startup.
-With that setting absent, the generated `lab-ui` user automatically uses the
-PC when no semantic URL or token was configured. Set it to `false` to disable
-the bridge. Other principals and standalone Compose keep their existing
-configuration. Use `-UseStarterTools` alone to restore the initial 12 tools.
+Later starts need only `.\executor.ps1`. Fresh connections automatically
+select the PC service. Other principals and standalone Compose keep their
+own settings.
 
 1. Call `semantic_capabilities` and check for `ready: true` and the paired SSH
    transport. This probes the worker. A configured endpoint alone does not
@@ -307,46 +273,22 @@ the parse, query and total memory settings in `native/compose.semantic.yml`.
 
 ## WebUI tools and private network access
 
-The paired home has a separate `server.accessTokens` entry for `lab-ui`.
-The starter list grants 12 tools, even with `tools.enable: ["all"]`.
-The executor checks this list for discovery, direct calls and nested calls.
-If you see “not available to this principal”, check this token in the
-**paired** copy of `config.json`. For “unknown or disabled”, also check the
-exact tool name, `tools.disable`, `DT_TOOLS` and any required plugin installation.
-
-On a trusted WebUI installation, you can opt in to every enabled tool
-available to a regular user. **Every user of that WebUI connection shares
-the grant**, including enabled write operations and future tools. Stop
-the old executor and run once from the Windows checkout.
-
-```powershell
-.\executor.ps1 connect -Builder pc -UseEnabledTools
-```
-
-The switch removes the starter token's `tools` field. It keeps the user
-role, environment list, worker policy and model connection. It refuses to
-overwrite a custom list. Use `-UseStarterTools` to restore the starter list.
-Both choices persist. On macOS, use `node native/connect.cjs --webui-tools
-"$DT_HOME" enabled` or `starter` before restarting. Refresh WebUI and start
-a fresh chat to reload discovery. To grant just a few more tools, edit
-the token's `tools` array directly instead.
+A fresh connection shares **every enabled regular-user tool** with everyone
+using this WebUI connection, including writes and future enabled tools.
+Use a trusted PC and WebUI. To limit discovery and calls to the 12 starter
+tools on Windows, add `-UseStarterTools`. To remove an older starter limit
+use `.\executor.ps1 -UseEnabledTools`. Custom tool lists are preserved.
+If a tool remains unavailable, check `test_targets` for build permissions
+and check the exact tool name, `tools.disable`, `DT_TOOLS` and plugins in
+your original home. Refresh WebUI and open a new chat after changes.
 
 ### Choose environments per tool call
 
-The importer reads every configured environment. The generated WebUI token
-initially receives the first one. Tool access and environment access are
-separate. To offer a selection on an existing pairing, stop the launcher
-and run this once. Use names from `config.json`.
-
-```powershell
-.\executor.ps1 connect -Builder pc -WebUIEnvs 'local,dev' -UseEnabledTools
-```
-
-Use `-WebUIEnvs all` for all currently configured environments. The helper
-saves the exact names. Adding another environment later requires updating
-the selection. This changes access for **everyone using that WebUI connection**.
-Omit `-UseEnabledTools` to preserve your existing tool grants. On macOS use
-`node native/connect.cjs --webui-envs "$DT_HOME" 'local,dev'` before startup.
+Fresh connections include all currently configured environments. Upgrades
+keep the previous selection. To change it use `.\executor.ps1 -WebUIEnvs 'local,dev'`
+or `.\executor.ps1 -WebUIEnvs all`. This saves the exact names. Adding
+another environment later requires updating the selection. Everyone using
+this WebUI connection shares the selection.
 
 Refresh the WebUI tool list and start a new chat. For example, call
 `kafka_last` with `{"env":"dev","topic":"orders","n":5}` or change
@@ -366,8 +308,7 @@ environment of a reviewed build target, or the VPN address ranges.
 The PC's `host.docker.internal` reaches the PC. To use a model service that
 only the laptop can reach, leave its API base and key on the laptop. For a
 paired installation, place `LLM_BASE_URL=https://inference.internal.example/v1`
-and, if required, `LLM_API_KEY` in the paired home's `.env` or `.env.personal`.
-The helper imports these files once. Windows environment variables also work
+and, if required, `LLM_API_KEY` in the original home's `.env` or `.env.personal`. Windows environment variables also work
 when the files have no matching entry. Use the complete API base including any
 deployment prefix. Omit the final `/models` or `/chat/completions`.
 
@@ -377,15 +318,11 @@ deployment prefix. Omit the final `/models` or `/chat/completions`.
    changes. It preserves Ollama and refuses to replace an existing OpenAI
    connection. The managed WebUI reads provider settings from the environment
    at startup. [Admin changes last until the next restart](https://docs.openwebui.com/reference/env-configuration/#enable_persistent_config).
-2. With the VPN connected, stop the old laptop executor and run
-   `.\executor.ps1 connect -Builder pc -UseLaptopModels`. If the variables
-   live in a per-environment file, append `-ModelEnv dev` with its configured
-   name. This selects only that file's provider URL and key. For macOS with
-   an SSH config containing the paired `dt-lab` alias, run
-   `node native/model-setup.cjs "$DT_HOME"` with an optional environment
-   name, then `./executor up`. The setup reads the model pairing token via
-   SSH from `~/dt-executor/.env.webui`. A forwarding-only SSH account needs
-   the operator to provision this token separately.
+2. With the VPN connected run `.\executor.ps1` or `./executor connect`.
+   A new connection detects the PC model bridge automatically. To enable it
+   on an older Windows connection, use `.\executor.ps1 -UseLaptopModels`.
+   If the variables live in a per-environment file, add `-ModelEnv dev`
+   to select that environment's provider URL and key together.
 3. Refresh [WebUI](http://127.0.0.1:3000). The server-side OpenAI connection
    uses `http://dt-gateway:8443/model/v1`. No direct browser connection or
    upstream key in WebUI is required. Later launches can omit the model flags.
@@ -464,6 +401,9 @@ an unpaired UTF-16 surrogate, uses the compatibility reader. Explicit backends
 still take priority. Failed authentication and transport errors stop the call.
 
 ## Prerequisites and pairing
+
+The manual SSH alias and credential instructions below apply only to legacy
+installations. For new installations use the one-command setup above.
 
 Use Node 22.5+ (24 recommended), Git and OpenSSH on the laptop. For a source
 checkout, use the Windows Docker builder above or install current stable Rust
@@ -950,11 +890,9 @@ git pull --ff-only
 
 Omit `-SourceHome` if the original folder is already linked. The default
 environment on first setup is the first granted one. Later starts need
-only `.\executor.ps1 connect -Builder pc`. On macOS use
-`node native/connect.cjs --executor-network "$DT_HOME" dev` before startup.
+only `.\executor.ps1`. On macOS use `./executor connect --executor-network`.
 
-This creates a reviewed `lab-executor` target and saves it in
-`tests.webuiTarget`. The same SSH relay carries DNS lookups and outbound
+This makes `lab-executor` the default build location. The same SSH relay carries DNS lookups and outbound
 IPv4 TCP for the wrapper, Gradle or Maven, and the test process. The
 executor uses its OS routing table, including split-tunnel VPN and public
 routes. The build has no direct PC network interface. Access ends when
@@ -967,9 +905,9 @@ adapter must stay connected, use the pinned option below. Loopback and
 laptop interface addresses, link-local, multicast, general UDP and IPv6
 are excluded from the relay. The setting does not change networking for
 Docker image pulls, unrelated containers, offline scratch databases or
-service leases. To revoke it, stop the launcher, remove `tests.webuiTarget`,
-`tests.targets.lab-executor` and `execution.routes.lab-executor` from the
-paired configuration and restart.
+service leases. To revoke build networking stop the launcher,
+remove the `routes` and `target` fields from the machine connection record
+and restart. Offline builds remain available.
 
 In a fresh WebUI chat call `test_targets` with
 `{"probe":"lab-executor","profile":"gradle"}`. Expect
@@ -1010,15 +948,9 @@ when the client should reach only one service.
    .\executor.ps1 connect -Builder pc -VpnInterface 'Office VPN' -VpnRanges '10.42.0.0/16,172.20.8.0/24'
    ```
 
-   This adds the `lab-vpn` route and sets it as the WebUI default in the paired home. The
-   default is the first granted environment. Use `-VpnEnv dev` to
-   select an environment already granted to the token. On macOS use
-   `node native/connect.cjs --laptop-network "$DT_HOME" utun8 '10.42.0.0/16' dev`
-   and restart the executor. A conflicting target or route requires
-   manual review. For a multihomed adapter set the approved IPv4
-   `vpnSource` on the route in the paired config. To disable access,
-   remove `tests.webuiTarget`, `tests.targets.lab-vpn` and `execution.routes.lab-vpn`
-   and restart.
+   This saves the private network as the default. Use `-VpnEnv dev` to
+   specify the environment. To revoke build networking, stop the launcher,
+   remove `routes` and `target` from the machine connection record and restart.
 3. Call `test_targets` with `{"probe":"lab-vpn","profile":"gradle"}`.
    This checks permissions, image presence, worker capacity and the VPN
    socket binding. It does not attempt a live connection. Select
@@ -1053,21 +985,8 @@ must be reachable through the configured laptop network. The build JVM must
 trust the server certificate. The laptop’s system CA store does not
 automatically become the container’s Java trust store.
 
-New Windows pairings remember the original folder with `config.json` and
-`envs`. For an **existing pairing**, stop the old launcher and run this
-once in the updated Git checkout. Substitute the original folder. Omit
-`-Pc` to keep the current pairing, credentials and VPN configuration.
-
-```powershell
-git pull --ff-only
-.\executor.ps1 connect -Builder pc -SourceHome 'C:\private\old-dt'
-```
-
-Later starts use `.\executor.ps1 connect`. If the file already
-lives beside the paired `config.json`, no relink is necessary. For other
-platforms set `tests.gradleSourceHome` to the original folder or use the
-active `DT_HOME`. In a paired setup the source paths are local to the
-laptop. Restart after changing environment file mappings.
+Keep `gradle.properties` beside your original `config.json` and `envs/`.
+The launcher reads these files directly. Restart after changing file mappings.
 
 * Gradle resolves the first matching key in `tests.gradleProperties` (paths
   relative to the source home), the linked original home’s `gradle.properties`
@@ -1102,7 +1021,7 @@ laptop. Restart after changing environment file mappings.
 ## Diagnose a lost SSH connection
 
 Run `.\executor.ps1 doctor` in another PowerShell window while the
-executor is running. It uses the paired SSH alias without creating new
+executor is running. It uses the saved PC address without creating new
 forwards and tests the PC worker, WebUI and the reverse MCP port.
 `MCP-HTTP-403` is the expected rejection of the unauthenticated test.
 If SSH itself times out, check that the VPN permits a LAN connection to

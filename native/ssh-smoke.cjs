@@ -9,7 +9,8 @@ const {once}=require('node:events');
 const home=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'dt-ssh-'));
 const key=generateKeyPairSync('rsa',{modulusLength:2048}).privateKey.export({format:'pem',type:'pkcs1'});
 const host=utils.parseKey(key).getPublicSSH().toString('base64');
-let token;
+let token,issued;
+const single=process.argv.includes('--single-home');
 const children=[],forwards=[],sessions=new Set();
 let privateService,model;
 const useHttps=process.env.DT_TEST_NATIVE_HTTPS==='1';
@@ -141,6 +142,15 @@ const server=new Server({hostKeys:[key]},client=>{
  client.on('close',()=>sessions.delete(client));
  client.on('error',()=>{});
  client.on('authentication',ctx=>ctx.method==='publickey'?ctx.accept():ctx.reject());
+ if(single)client.on('session',accept=>{
+   accept().on('exec',(open,reject,info)=>{
+     if(!issued || !info.command.includes('native/provision-worker.sh'))return reject();
+     const stream=open();
+     stream.write(issued);
+     stream.exit(0);
+     stream.end();
+   });
+ });
  client.on('request',(accept,reject,name,{bindAddr,bindPort})=>{
    if(name!=='tcpip-forward'||bindAddr!=='127.0.0.1'||![14000,14200].includes(bindPort))return reject?.();
    const listener=net.createServer(socket=>{
@@ -273,12 +283,38 @@ async function main(){
    const [code]=await once(pair,'exit');
    assert.equal(code,0,'Recovery over the test SSH connection failed');
   }
+  if(single && name==='dt'){
+    const app=path.join(home,'original home');
+    fs.mkdirSync(path.join(app,'envs'),{recursive:true});
+    const vars=fs.readFileSync(path.join(home,'.env'),'utf8').split(/\n/).filter(v=>v.startsWith('LLM_'));
+    fs.writeFileSync(path.join(app,'.env'),vars.join('\n'));
+    fs.writeFileSync(path.join(app,'config.json'),JSON.stringify({envs:{dev:{},qa:{}}}));
+    fs.writeFileSync(path.join(app,'envs','dev.env'),'EXAMPLE=one');
+    issued='DT_WORKER_TOKEN='+workerKey+'\nDT_UI_TOKEN='+token+'\nDT_MODEL_TOKEN='+get('../.env','DT_MODEL_TOKEN')+'\n';
+    // Redirect only the fixture's ssh client to its temporary key and port.
+    const bin=path.join(home,'bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin,'ssh'),'#!/bin/sh\nexec /usr/bin/ssh -F "$FIXTURE_CONFIG" "$@"\n',{mode:0o700});
+    const opts={...env,LOCALAPPDATA:path.join(home,'state'),FIXTURE_CONFIG:cfg,PATH:bin+path.delimiter+env.PATH};
+    children.push(spawn(process.execPath,[path.join(__dirname,'session.cjs'),'--start',exe('dt'),'source',app,'pc','test@synthetic','network'],{env:opts,stdio:'inherit'}));
+    continue;
+  }
   const proc=spawn(exe(name),[],{stdio:'inherit',env,cwd:name==='dt-worker'?pc:process.cwd()});
   children.push(proc);
  }
  for(let i=0;i<80;i++){
   try{const t=await tool('test_targets',{});assert(t.targets.some(t=>t.id==='lab-pg'&&t.available));break}
   catch(e){if(i===79)throw e;await delay(200)}
+ }
+ if(single){
+   const t=await tool('test_targets',{});
+   assert.equal(t.defaultTarget,'lab-executor');
+   assert.deepEqual(t.access.environments,['dev','qa']);
+   assert.equal(t.configuration.current,true);
+   const record=fs.readFileSync(path.join(home,'state','dev-tool','connection.json'),'utf8');
+   assert(!record.includes(workerKey) && !record.includes(token));
+   assert(!fs.existsSync(path.join(home,'state','dev-tool','paired')));
+   console.log('Single home and internal SSH credentials passed');
  }
  await model.check('http://127.0.0.1:14000',token);
  await semantic.check(tool);

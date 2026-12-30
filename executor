@@ -13,6 +13,21 @@ if [ "${1:-}" = up ] && [ -n "${2:-}" ]; then
   DT_HOME=$(cd "$2" && pwd -P)
   export DT_HOME
 fi
+if [ "${1:-}" = connect ]; then
+  shift
+  if [ "$#" -gt 3 ]; then echo "Use ./executor connect [home [user@host]] [--executor-network]" >&2; exit 2; fi
+  folder= pc= network=
+  for arg in "$@"; do
+    case "$arg" in
+      --executor-network) network=network ;;
+      *) if [ -z "$folder" ]; then folder=$(cd "$arg" && pwd -P); else pc=$arg; fi ;;
+    esac
+  done
+  set -- connect
+  if [ -n "$folder" ]; then set -- "$@" source "$folder"; fi
+  if [ -n "$pc" ]; then set -- "$@" pc "$pc"; fi
+  if [ -n "$network" ]; then set -- "$@" network; fi
+fi
 cd "$(dirname "$0")"
 export PATH="$HOME/.cargo/bin:$PATH"
 mode=${1:-up}
@@ -87,6 +102,7 @@ else
   bin=native/target/debug
 fi
 case "$mode" in
+  connect) shift; exec node native/session.cjs --start "$bin/dt" "$@" ;;
   init) exec "$bin/dt" "$@" ;;
   up|token) exec "$bin/dt" "$mode" ;;
   smoke) exec node native/smoke.cjs ;;
@@ -144,5 +160,5 @@ UNIT
     echo 'Worker did not confirm laptop routing. Check systemctl --user status dt-worker.service and the Linux musl package.' >&2
     exit 1
     ;;
-  *) echo "usage: ./executor [test|sync|up|init SSH_ALIAS|worker|install-worker|token|smoke|bench|webui-smoke|model-provider|network-image|semantic] [--pull] [--semantic] [--models]" >&2; exit 2 ;;
+  *) echo "usage: ./executor [test|sync|up|connect|init SSH_ALIAS|worker|install-worker|token|smoke|bench|webui-smoke|model-provider|network-image|semantic] [--pull] [--semantic] [--models]" >&2; exit 2 ;;
 esac
