@@ -48,9 +48,10 @@ async function verify(first,second){
   const sidebar=page.locator('.sidebar .monaco-list-row')
   const row=label=>sidebar.filter({hasText:label}).first()
   const command=async (title,category='Dev-tool')=>{
+    await picker.waitFor({state:'hidden'})
     await page.keyboard.press('F1')
     await prompt.waitFor()
-    await page.keyboard.insertText(category+' '+title)
+    await picker.locator('input:visible').first().fill('>'+category+' '+title)
     await picker.locator('.monaco-list-row').filter({hasText:category+': '+title}).first().click()
   }
   const openSidebar=async()=>{
@@ -185,6 +186,7 @@ async function verify(first,second){
     await row('notes/contract.md').waitFor()
     await row('#1 ').waitFor()
     console.log('Created a new linked context and switched back to its sibling')
+    await require('./panel-smoke.cjs')({page,command,row,frame,remote:true,capture:name=>page.screenshot({path:state+'/'+name+'.png'})})
   }catch(e){
     await page.screenshot({path:state+'/debug.png'}).catch(()=>{})
     console.error((await page.locator('body').innerText()).slice(-500))

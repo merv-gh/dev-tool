@@ -52,3 +52,20 @@ test('desktop client waits for MCP initialization and never replays a dropped ru
     'initialize','notifications/initialized','dev-tool/ide']);
   assert.deepEqual(calls.filter(c=>c[1]==='run'),[['dev-tool/ide','run','local-test']]);
 });
+
+test('all eleven native views share the same container and expose actions through the palette',()=>{
+  const {contribute,sections,tools,focus,command,toolCommand}=require('../extensions/vscode/panels.cjs');
+  const manifest={contributes:{views:{devTool:[{id:'devTool.context'}]},menus:{'view/item/context':[{}],'view/title':[]},commands:[]}};
+  contribute(manifest);
+  const c=manifest.contributes;
+  assert.equal(c.views.devTool.length,11);
+  const commands=new Set(c.commands.map(item=>item.command));
+  for(const id of Object.keys(sections)){
+    assert.equal(c.views.devTool.find(v=>v.id===command(id)).visibility,'collapsed');
+    assert.ok(commands.has(focus(id)));
+  }
+  for(const id of Object.keys(tools))assert.ok(commands.has(toolCommand(id)),id);
+  for(const entry of Object.values(c.menus).flat().filter(m=>m.command))assert.ok(commands.has(entry.command),entry.command);
+  for(const id of ['compare','addStep','createScript','sync','openNote','history','environment','search','attach'])
+    assert.ok(commands.has(command(id)),id);
+});

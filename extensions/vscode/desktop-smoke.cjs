@@ -54,7 +54,7 @@ async function main(){
   probe.listen(port,'127.0.0.1')
   await once(probe,'listening')
   await new Promise(resolve=>probe.close(resolve))
-  fs.writeFileSync(config,JSON.stringify({envs:{local:{}},tools:{starters:false}}))
+  fs.writeFileSync(config,JSON.stringify({envs:{local:{},empty:{}},tools:{starters:false}}))
   dt=spawn(binary,['--config',config],{env:{...env,DT_PORT:String(port)},stdio:['ignore','ignore','pipe']})
   let log=''
   dt.stderr.on('data',chunk=>{log=(log+chunk).slice(-1000)})
@@ -63,6 +63,10 @@ async function main(){
     return rpc('initialize').catch(()=>false)
   },'dt --config')
   assert.deepEqual((await rpc('tools/list')).tools.map(t=>t.name),['dt'])
+  const cache=path.join(root,'cache/local/kafka')
+  fs.mkdirSync(cache,{recursive:true})
+  fs.writeFileSync(path.join(cache,'local-refunds.json'),JSON.stringify({topic:'local-refunds',fields:{amount:'number'},messages:1,samples:[{amount:42}]}))
+  await tool('catalog_sync',{env:'local',what:'index'})
   const first=await seed('pay-101',5000), second=await seed('pay-102',4200)
   const {value}=await rpc('dev-tool/ide',{action:'workspaces'})
   const folder=value.find(w=>w.id===first.workspace).folder
@@ -111,9 +115,10 @@ async function verify(first,second){
   const row=label=>page.locator('.sidebar .monaco-list-row').filter({hasText:label}).first()
   const picker=page.locator('.quick-input-widget')
   const command=async(title,category='Dev-tool')=>{
+    await picker.waitFor({state:'hidden'})
     await page.keyboard.press('F1')
     await picker.locator('input:visible').first().waitFor()
-    await page.keyboard.insertText(category+' '+title)
+    await picker.locator('input:visible').first().fill('>'+category+' '+title)
     await picker.locator('.monaco-list-row').filter({hasText:category+': '+title}).first().click()
   }
   const line=text=>page.locator('.view-line').filter({hasText:text}).first()
@@ -185,5 +190,6 @@ async function verify(first,second){
   await page.keyboard.press('Enter')
   await page.locator('.tabs-container').getByText('Receipt '+second.id).first().waitFor()
   await frame.getByText(/4200/).first().waitFor()
+  await require('./panel-smoke.cjs')({page,command,row,frame,capture})
   console.log('Desktop VSIX verified with one standalone local dt')
 }

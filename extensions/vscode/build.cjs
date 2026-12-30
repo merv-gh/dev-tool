@@ -4,6 +4,7 @@ const path = require('node:path')
 const os = require('node:os')
 const esbuild = require('esbuild')
 const labels = {
+  'tla-path': 'TLA+ Path',
   'semantic-flow-map': 'Flow Map',
   'semantic-path-trace': 'Path Trace',
   'semantic-snapshot': 'Semantic Comparison',
@@ -68,6 +69,7 @@ async function build(target) {
     {command:'devTool.switchWorkspace',category:'Dev-tool',title:'Switch Workspace…',icon:'$(arrow-swap)'},
     {command:'devTool.runPlaybook',category:'Dev-tool',title:'Run Playbook…',icon:'$(play)'}
   )
+  if(!preview)require('./panels.cjs').contribute(manifest)
   fs.writeFileSync(path.join(target, 'package.json'), JSON.stringify(manifest,null,2))
   esbuild.buildSync({entryPoints:[path.join(__dirname,'extension.ts')], bundle:true, define:{__PREVIEW__:String(!!preview)},
     outfile:path.join(target,'extension.js'), platform:'node', external:['vscode']})

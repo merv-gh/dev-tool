@@ -1,6 +1,7 @@
 import * as vscode from 'vscode'
 import {execFile} from 'node:child_process'
 import {realpathSync} from 'node:fs'
+import {panels} from './panels'
 import {client,Action,Workspace,TaskContext} from './client'
 import {isDeepStrictEqual} from 'node:util'
 import {createHash} from 'node:crypto'
@@ -102,6 +103,8 @@ export function workspaces(context:vscode.ExtensionContext, preview:Preview|unde
   }
   const files=new Files(call,()=>loading)
   const refresh=new vscode.EventEmitter<void>()
+  let listing:Promise<any>|undefined
+  function redraw(){listing=undefined;refresh.fire()}
   async function load(){
     const root=vscode.workspace.workspaceFolders?.[0]?.uri
     const list=await discover()
@@ -110,12 +113,12 @@ export function workspaces(context:vscode.ExtensionContext, preview:Preview|unde
     const saved=context.workspaceState.get<string>('context')
     selected=active?.contexts.find(c=>c.id===saved) || (active?.contexts.length===1?active.contexts[0]:undefined)
     files.task=createHash('sha256').update(JSON.stringify([active?.id,selected?.id])).digest('hex')
-    refresh.fire()
+    redraw()
   }
   let loading:Promise<void>=load()
   loading.catch(()=>{})
   const reload=()=>{loading=load();return loading}
-  const tree=vscode.window.createTreeView<Entry>('devTool.context',{
+  const createView=(section:string)=>vscode.window.createTreeView<Entry>('devTool.'+section,{
     treeDataProvider:{
       onDidChangeTreeData:refresh.event,
       async getChildren(parent) {
@@ -123,12 +126,13 @@ export function workspaces(context:vscode.ExtensionContext, preview:Preview|unde
         try{await loading}catch(error){
           return [{label:(error as Error).message,kind:'retry'}]
         }
+        if(section!=='context' && (!active||!selected))return []
         if(!active)return [{label:'Switch Workspace…',kind:'switch'}]
         if(!selected)return [{label:'Select or create task context…',kind:'select'}]
-        const {notes,playbooks,runs}=await call('list')
+        const {notes,playbooks,runs}=await (listing??=call('list'))
         const group=(label:string,kind:string,names:string[])=>({label,kind:'group',
           children:names.map(file=>({label:preview?file:file.slice(file.indexOf('/')+1),kind,file}))})
-        return [
+        const groups:Entry[]=[
           {label:preview?selected.id.toUpperCase():selected.id,kind:'task'},
           group('Context files','note',notes),
           {...group('Playbooks','playbook',playbooks),children:[
@@ -139,6 +143,10 @@ export function workspaces(context:vscode.ExtensionContext, preview:Preview|unde
             runs.map(({file,label}:any,i:number)=>({file,label:'#'+(runs.length-i)+'  '+label,kind:'run'})) :
             [{kind:'empty',label:'No runs yet'}]}
         ]
+        if(preview)return groups
+        if(section==='playbooks')return groups[2].children!
+        if(section==='runs')return groups[3].children!
+        return [groups[0],...groups[1].children!]
       },
       getTreeItem(row) {
         const item=new vscode.TreeItem(row.label,row.children?vscode.TreeItemCollapsibleState.Expanded:vscode.TreeItemCollapsibleState.None)
@@ -163,6 +171,8 @@ export function workspaces(context:vscode.ExtensionContext, preview:Preview|unde
       }
     }
   })
+  const tree=createView('context')
+  if(!preview)context.subscriptions.push(createView('playbooks'),createView('runs'))
   tree.description=preview?'Offline fixtures':'Live'
   const register=(id:string,fn:(arg?:any)=>Promise<any>)=>context.subscriptions.push(
     vscode.commands.registerCommand('devTool.'+id,async arg=>{
@@ -188,6 +198,48 @@ export function workspaces(context:vscode.ExtensionContext, preview:Preview|unde
   })
   if(!preview){
     register('refresh',reload)
+    register('openNote',async()=>{
+      const file=await vscode.window.showQuickPick((await call('list')).notes as string[],{title:'Open Context File'})
+      if(file)await vscode.commands.executeCommand('devTool.openContext',file)
+    })
+    register('history',async()=>{
+      const runs=(await call('list')).runs as {label:string;file:string}[]
+      const entry=await vscode.window.showQuickPick(runs.map(r=>({...r,description:r.file})),{title:'Open Run Result'})
+      if(entry)await vscode.commands.executeCommand('devTool.openResult',entry.file)
+    })
+    type Step={tool:string;args:Record<string,unknown>}
+    const create=async(step:Step)=>{
+      const task=files.task
+      if(!selected)throw Error('Select a task context first.')
+      const name=await vscode.window.showInputBox({title:'New Playbook · '+selected.id,prompt:'Name using letters, numbers, dashes or underscores'})
+      if(!name||files.task!==task)return
+      const {file}=await call('newPlaybook',{name,step})
+      if(task!==files.task)return
+      redraw()
+      await vscode.commands.executeCommand('devTool.openContext',file)
+    }
+    register('createScript',async()=>create({tool:'find',args:{q:'orders'}}))
+    panels(context,invoke,show,()=>active?.id,async reference=>{
+      const task=files.task
+      const {path}=await call('attach',{reference})
+      if(task!==files.task)return
+      redraw()
+      await vscode.commands.executeCommand('devTool.openContext','notes/'+path)
+    },async step=>{
+      const task=files.task
+      const {playbooks}=await call('list',{all:true})
+      const createLabel='Create new playbook…'
+      const file=await vscode.window.showQuickPick([createLabel,...playbooks] as string[],{title:'Add '+step.tool+' to playbook'})
+      if(!file || task!==files.task)return
+      if(file===createLabel)return create(step)
+      const doc=await vscode.workspace.openTextDocument(files.uri(file))
+      const editor=await vscode.window.showTextDocument(doc,{viewColumn:vscode.ViewColumn.One,preview:false})
+      if(files.task!==task||doc.isDirty)throw Error('Save your current playbook edits first.')
+      const definition=JSON.parse(doc.getText())
+      definition.steps.push(step)
+      if(!await editor.edit(edit=>edit.replace(new vscode.Range(doc.positionAt(0),doc.positionAt(doc.getText().length)),
+        JSON.stringify(definition,null,2)+'\n')))throw Error('Could not insert step')
+    })
     register('selectContext',async()=>{
       await reload()
       if(!active)throw Error('Switch to a registered workspace first.')
@@ -258,18 +310,16 @@ export function workspaces(context:vscode.ExtensionContext, preview:Preview|unde
     await vscode.window.withProgress({location:vscode.ProgressLocation.Window,title:'Running '+file},async()=>{
       const record=await call('run',{file,revision,params})
       if(task!==files.task)return
-      refresh.fire()
+      redraw()
       await result(record.file)
     })
   })
   return async(view:string,label:string)=>{
     try{
-      await loading
-      if(!active)throw Error('Switch to a registered workspace first.')
       const input=await vscode.window.showInputBox({title:label,prompt:'Retained '+view+' result ID or /show/ URL'})
       if(!input)return
       const result=input.trim().split(/[?#]/)[0].split('/').pop()
-      const response=await invoke('view',{view,result,workspace:active.id})
+      const response=await invoke('view',{view,result})
       show(view+'/'+result,response.title,response.html)
     }catch(error){void vscode.window.showErrorMessage((error as Error).message)}
   }
