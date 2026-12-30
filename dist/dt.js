@@ -497,33 +497,41 @@ var require_home_env = __commonJS({
       return values;
     }
     module2.exports = { candidates, environmentFiles, privateFile, readSelected };
-    function linked(root, paired, parse) {
+    var credentials = ["DT_UI_TOKEN", "DT_WORKER_TOKEN", "DT_MODEL_TOKEN"];
+    var managedIds = /* @__PURE__ */ new Set(["lab-ui", "lab-model"]);
+    function applicationTokens(entries, resolve2 = (value) => value) {
+      if (entries === void 0) return [];
+      if (!Array.isArray(entries)) throw Error("server.accessTokens must be a list");
+      return entries.filter((t) => !managedIds.has(resolve2(t?.id)) && !managedIds.has(resolve2(t?.principal)) && !(typeof t?.token === "string" && /\$\{DT_(?:UI|MODEL|WORKER)_TOKEN(?:\}|:-)/i.test(t.token)));
+    }
+    module2.exports.applicationTokens = applicationTokens;
+    function linked(root, paired, parse, { session = false, interpolate } = {}) {
       const source = JSON.parse(fs3.readFileSync(privateFile(root, "config.json"), "utf8").replace(/^\uFEFF/, ""));
-      if (!source.envs || Array.isArray(source.envs) || !Object.keys(source.envs).length || source.execution)
-        throw Error("Expected the original configuration with named environments and no worker settings");
+      if (!source.envs || Array.isArray(source.envs) || !Object.keys(source.envs).length)
+        throw Error("Expected named environments in config.json");
       const files = environmentFiles(root, source);
-      const credentials = ["DT_UI_TOKEN", "DT_WORKER_TOKEN", "DT_MODEL_TOKEN"];
+      function read(file) {
+        const vars = parse(privateFile(root, file));
+        for (const k of Object.keys(vars)) if (credentials.includes(k.toUpperCase())) delete vars[k];
+        return vars;
+      }
       const secrets = {};
       for (const name of [".env.browser", ".env.personal", ".env"])
-        if (fs3.existsSync(path3.join(root, name))) Object.assign(secrets, parse(privateFile(root, name)));
-      if (credentials.some((k) => Object.hasOwn(secrets, k))) throw Error("Use an unpaired source home for application settings");
+        if (fs3.existsSync(path3.join(root, name))) Object.assign(secrets, read(name));
       const envVars = {};
       for (const [name, names] of Object.entries(files)) {
         const vars = {};
-        for (const f of names) Object.assign(vars, parse(privateFile(root, f)));
-        if (credentials.some((k) => Object.hasOwn(vars, k))) throw Error("Pairing credentials cannot come from an environment file");
+        for (const f of names) Object.assign(vars, read(f));
         envVars[name] = vars;
       }
       const lab = paired.server?.accessTokens?.find((t) => t.id === "lab-ui");
       if (!lab || paired.execution?.workers?.lab?.transport !== "openssh" || !lab.envs?.every((n) => Object.hasOwn(source.envs, n)))
         throw Error("Review paired WebUI environment grants before removing a source environment");
-      const managed = paired.server.accessTokens.filter((t) => ["lab-ui", "lab-model"].includes(t.id));
-      const accessTokens = [...source.server?.accessTokens || [], ...managed];
-      if (source.server?.accessTokens?.some((t) => ["lab-ui", "lab-model"].includes(t.id) || ["lab-ui", "lab-model"].includes(t.principal)))
-        throw Error("Source identity conflicts with the paired connection");
-      const targets = { ...source.tests?.targets, ...paired.tests.targets };
-      for (const [id, target] of Object.entries(source.tests?.targets || {}))
-        if (target.worker) throw Error("Use the pairing to configure remote targets");
+      const resolve2 = interpolate && ((value) => interpolate(value, (k) => secrets[k] ?? process.env[k]));
+      const accessTokens = applicationTokens(source.server?.accessTokens, resolve2);
+      if (!session) accessTokens.push(...paired.server.accessTokens.filter((t) => managedIds.has(t.id)));
+      const local = Object.entries(source.tests?.targets || {}).filter(([, target]) => !target?.worker);
+      const targets = { ...Object.fromEntries(local), ...paired.tests.targets };
       const raw = {
         ...source,
         execution: paired.execution,
@@ -17405,7 +17413,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "bdef1a2eb142b44de8ee4f9db4a667ac908b144040730ee904f05525231a1f37",
+      sourceDigest: "c29a4927f8eb07244183257e1993cc68ff421a69dc25b2a95b556a242afb1207",
       machines: [
         {
           id: "IO.atomic-file",
@@ -18828,7 +18836,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/config.js",
-              line: 92,
+              line: 97,
               snippet: "const lifecycle = require('./state-machine').create(require('./lifecycles').config);"
             }
           ],
@@ -93340,7 +93348,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "bdef1a2eb142b44de8ee4f9db4a667ac908b144040730ee904f05525231a1f37";
+      if (true) return "c29a4927f8eb07244183257e1993cc68ff421a69dc25b2a95b556a242afb1207";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -107693,7 +107701,11 @@ var require_config = __commonJS({
     delete process[Symbol.for("dt.native.session")];
     var CONFIG_DIR = path3.resolve(process.env.DT_HOME || process.env.DT_CONFIG_DIR || (BUNDLED ? path3.join(ROOT, "..") : ROOT));
     var workers = require("node:worker_threads");
-    if (session) workers.setEnvironmentData("dt.native.data", session.data);
+    if (session) {
+      workers.setEnvironmentData("dt.native.data", session.data);
+      workers.setEnvironmentData("dt.native.config", session.config);
+    }
+    var connection = workers.getEnvironmentData("dt.native.config");
     var HOME = workers.getEnvironmentData("dt.native.data") || CONFIG_DIR;
     var CONFIG_FILE = path3.join(CONFIG_DIR, "config.json");
     var SECRETS_FILE = path3.join(CONFIG_DIR, ".env");
@@ -107771,7 +107783,7 @@ var require_config = __commonJS({
     var sig = null;
     function signature(active = state) {
       const files = [CONFIG_FILE, SECRETS_FILE, ENVS_FILE, path3.join(CONFIG_DIR, ".env.personal"), path3.join(CONFIG_DIR, ".env.browser")];
-      if (active?.linkedRoot && !session) {
+      if (active?.linkedRoot && !connection) {
         const root = active.linkedRoot;
         files.push(LINK, ...["config.json", ".env", ".env.personal", ".env.browser"].map((f) => path3.join(root, f)));
       }
@@ -107817,20 +107829,21 @@ var require_config = __commonJS({
       if (state) return state;
       lifecycle.to("validating");
       try {
-        const secrets = session ? {} : secretsVars();
+        const secrets = connection ? {} : secretsVars();
         const lookup = (extra = {}) => (k) => extra[k] ?? secrets[k] ?? process.env[k];
         let candidate;
-        if (session || fs3.existsSync(CONFIG_FILE)) {
-          let raw = session?.config || JSON.parse(fs3.readFileSync(CONFIG_FILE, "utf8").replace(/^\uFEFF/, ""));
+        if (connection || fs3.existsSync(CONFIG_FILE)) {
+          let raw = connection || JSON.parse(fs3.readFileSync(CONFIG_FILE, "utf8").replace(/^\uFEFF/, ""));
           let linkedRoot, envVars;
-          if (session || raw?.execution?.workers?.lab && fs3.existsSync(LINK)) {
-            linkedRoot = session ? CONFIG_DIR : fs3.realpathSync(fs3.readFileSync(LINK, "utf8").trim());
-            const source = require_home_env().linked(linkedRoot, raw, parseEnvFile);
+          if (connection || raw?.execution?.workers?.lab && fs3.existsSync(LINK)) {
+            linkedRoot = connection ? CONFIG_DIR : fs3.realpathSync(fs3.readFileSync(LINK, "utf8").trim());
+            const source = require_home_env().linked(linkedRoot, raw, parseEnvFile, { session: !!connection, interpolate });
             for (const k of Object.keys(secrets)) if (!source.credentials.includes(k)) delete secrets[k];
             Object.assign(secrets, source.secrets);
             raw = source.raw;
-            if (session) raw.server.accessTokens = raw.server.accessTokens.filter((t) => !["lab-ui", "lab-model"].includes(t.id));
             envVars = source.envVars;
+          } else if (workers.getEnvironmentData("dt.operatorCommand") && raw?.server?.accessTokens !== void 0) {
+            raw.server.accessTokens = require_home_env().applicationTokens(raw.server.accessTokens, (value) => interpolate(value, lookup()));
           }
           if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Config must be an object");
           if (raw.envs !== void 0 && (!raw.envs || typeof raw.envs !== "object" || Array.isArray(raw.envs))) throw new Error("envs must be an object");
@@ -108208,7 +108221,7 @@ var require_config = __commonJS({
       const c = resolved("server");
       const e = process.env;
       const tokens = accessTokens(session ? [
-        ...c.accessTokens || [],
+        ...require_home_env().applicationTokens(c.accessTokens),
         ...session.config.server.accessTokens.map((t) => ({ ...t, token: t.id === "lab-ui" ? session.ui : session.model }))
       ] : c.accessTokens);
       if (e.DT_NATIVE_URL && load().raw.execution?.workers?.lab) {
@@ -115144,6 +115157,7 @@ var commands = {
   }
 };
 async function main() {
+  if (["test-local", "sync"].includes(process.argv[2])) wt.setEnvironmentData("dt.operatorCommand", true);
   if (process.argv[2] === "test-local") {
     const result2 = await require_terminal_build().run(process.argv.slice(3));
     process.exitCode = result2.code;

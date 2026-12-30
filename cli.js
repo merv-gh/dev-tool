@@ -243,6 +243,8 @@ const commands = {
 };
 
 async function main() {
+  // Catalog refreshes also read the home in worker threads.
+  if (['test-local','sync'].includes(process.argv[2])) wt.setEnvironmentData('dt.operatorCommand',true);
   if(process.argv[2]==='test-local') {
     const result=await require('./lib/terminal-build').run(process.argv.slice(3));
     process.exitCode=result.code;

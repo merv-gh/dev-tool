@@ -27,6 +27,7 @@ test('terminal build reads one original home, streams masked logs and preserves 
   fs.mkdirSync(path.join(home,'envs'),{recursive:true});fs.mkdirSync(project);
   const put=(f,s)=>fs.writeFileSync(path.join(home,f),s);
   put('config.json',JSON.stringify({envs:{dev:{},qa:{envFiles:['envs/common.env','envs/qa.env']}},
+    server:{accessTokens:[{id:'lab-ui',token:'${DT_UI_TOKEN}'}]},
     tests:{env:{ALLOWED:'${BUILD_VAR}'},passEnv:['CUSTOM','DT_WORKER_TOKEN'],args:['--configured'],runnerUrl:'http://127.0.0.1:1'}}));
   put('.env','SECRET_OTHER=unused\nDT_WORKER_TOKEN=nope\n');
   put('envs/common.env','BUILD_VAR=common\nNEXUS_USER=tester\n');

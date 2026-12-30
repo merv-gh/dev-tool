@@ -167,7 +167,7 @@ function resolve(options={},paths=locations()) {
   for(const r of state.routes||[])applyNetwork(config,ui,r.environment,r.policy);
   // Never switch an unavailable default to a live route implicitly.
   config.tests.webuiTarget=Object.hasOwn(config.tests.targets,state.target) ? state.target : 'lab-offline';
-  linked(root,config,()=>({}));
+  linked(root,config,()=>({}),{session:true});
   return {state,config,login,record:paths.file};
 }
 

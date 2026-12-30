@@ -287,9 +287,13 @@ async function main(){
     const app=path.join(home,'original home');
     fs.mkdirSync(path.join(app,'envs'),{recursive:true});
     const vars=fs.readFileSync(path.join(home,'.env'),'utf8').split(/\n/).filter(v=>v.startsWith('LLM_'));
-    fs.writeFileSync(path.join(app,'.env'),vars.join('\n'));
-    fs.writeFileSync(path.join(app,'config.json'),JSON.stringify({envs:{dev:{},qa:{}}}));
-    fs.writeFileSync(path.join(app,'envs','dev.env'),'EXAMPLE=one');
+    fs.writeFileSync(path.join(app,'.env'),[...vars,'DT_UI_TOKEN='+'b'.repeat(64)].join('\n'));
+    fs.writeFileSync(path.join(app,'config.json'),JSON.stringify({envs:{dev:{},qa:{}},server:{accessTokens:[
+      {id:'lab-ui',role:'admin',token:'${DT_UI_TOKEN}'},
+      {id:'lab-model',role:'admin',token:'${DT_MODEL_TOKEN}'},
+      {id:'old-ui',principal:'lab-ui',role:'admin',token:'a'.repeat(64)}
+    ]}}));
+    fs.writeFileSync(path.join(app,'envs','dev.env'),'EXAMPLE=one\nDT_MODEL_TOKEN='+'c'.repeat(64));
     issued='DT_WORKER_TOKEN='+workerKey+'\nDT_UI_TOKEN='+token+'\nDT_MODEL_TOKEN='+get('../.env','DT_MODEL_TOKEN')+'\n';
     // Redirect only the fixture's ssh client to its temporary key and port.
     const bin=path.join(home,'bin');
@@ -311,6 +315,15 @@ async function main(){
    assert.equal(t.defaultTarget,'lab-executor');
    assert.deepEqual(t.access.environments,['dev','qa']);
    assert.equal(t.configuration.current,true);
+   assert.equal(t.access.role,'user');
+   for(const key of ['a','b','c']){
+     const denied=await fetch('http://127.0.0.1:14000/mcp',{method:'POST',
+       headers:{authorization:'Bearer '+key.repeat(64),'content-type':'application/json'},
+       body:JSON.stringify({id:++n,jsonrpc:'2.0',method:'tools/list',params:{}})});
+     await denied.text();
+     assert([401,403].includes(denied.status),'A stale application identity reached MCP');
+   }
+   console.log('Old service credentials rejected at the MCP gateway');
    const record=fs.readFileSync(path.join(home,'state','dev-tool','connection.json'),'utf8');
    assert(!record.includes(workerKey) && !record.includes(token));
    assert(!fs.existsSync(path.join(home,'state','dev-tool','paired')));

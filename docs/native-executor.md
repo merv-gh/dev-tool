@@ -73,6 +73,11 @@ is needed to verify repository access.
 **Who has permission?** Open WebUI users share a connection. Its role
 is independent of the admin role in WebUI. The launcher creates the internal
 identity in memory. Leave `server.accessTokens` alone in your original home.
+While connected, the executor ignores old entries named `lab-ui` or
+`lab-model`, aliases for those accounts and stale `DT_UI_TOKEN`,
+`DT_MODEL_TOKEN` and `DT_WORKER_TOKEN` values in application files. The
+current credentials come from the PC over SSH. Other accounts keep their
+permissions and your files stay unchanged.
 
 | Caller | Permissions |
 | --- | --- |

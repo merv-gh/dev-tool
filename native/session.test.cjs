@@ -30,7 +30,7 @@ function fixture(t) {
   };
   return {temp,paths,legacy,home,config,put,link,edit};
 }
-function application({temp,home},session) {
+function application({temp,home},session,extra='') {
   const file=path.join(temp,'check.cjs');
   fs.writeFileSync(file,`
     const assert=require('node:assert/strict');
@@ -51,6 +51,7 @@ function application({temp,home},session) {
       assert.equal(require(process.cwd()+'/lib/test-targets').defaultTarget(),'lab-executor');
       assert.equal(require(process.cwd()+'/lib/buildenv').remoteGradle('lab-executor','gradle').properties.nexusUser,'private-user');
     });
+    ${extra}
     console.log(JSON.stringify([C.HOME,C.getEnv('qa').kafkaUi]));
   `);
   const env={...process.env,DT_HOME:home,DT_NATIVE_URL:'http://127.0.0.1:12345'};
@@ -74,6 +75,63 @@ test('original home only, SSH credentials stay in memory and settings are read i
   f.put('envs/qa.env','KAFKA=http://changed');
   assert.deepEqual(application(f,prepare(resolve({},paths),rotated)),[home,'http://changed']);
   assert.throws(()=>resolve({pc:'another@pc'},paths),/another home or PC/);
+});
+test('existing service identities, aliases and old keys cannot block startup or shadow the SSH credentials',t=>{
+  const f=fixture(t),{home,paths,config,put}=f;
+  config.server={accessTokens:[
+    {id:'lab-ui',role:'admin',token:'b'.repeat(64)},
+    {id:'lab-model',role:'admin',token:'${DT_MODEL_TOKEN}'},
+    {id:'obsolete',principal:'lab-ui',role:'admin',token:'a'.repeat(64)},
+    {id:'alias',principal:'${OLD_ID}',token:'c'.repeat(64)},
+    {id:'placeholder',token:'${DT_UI_TOKEN}'},
+    {id:'operator',role:'admin',token:'${OPERATOR_KEY}'}
+  ]};
+  config.execution={workers:{obsolete:{transport:'trusted-local'}}};
+  config.tests={targets:{stale:{worker:'obsolete'},localOnly:{kind:'local',reviewed:true}}};
+  const files={
+    'config.json':JSON.stringify(config),
+    '.env':'DT_UI_TOKEN='+'b'.repeat(64)+'\nOLD_ID=lab-model\nOPERATOR_KEY='+'g'.repeat(64),
+    '.env.personal':'DT_WORKER_TOKEN='+'a'.repeat(64),
+    'envs/base.env':'DT_MODEL_TOKEN='+'c'.repeat(64)
+  };
+  for(const [name,value] of Object.entries(files))put(name,value);
+  const verify=`
+    for(let i=0;i<2;i++){
+      assert.deepEqual(C.getServer().accessTokens.map(t=>t.id),['operator','lab-ui','lab-model']);
+      assert.equal(auth('g').role,'admin');
+      for(const key of ['a','b','c'])assert.equal(auth(key),null);
+      assert.equal(auth('e').role,'user');
+      assert.doesNotMatch(JSON.stringify(C.serializeSnapshot()),/a{64}|b{64}|c{64}|DT_(?:UI|MODEL|WORKER)_TOKEN/);
+      assert.equal(C.load().raw.tests.targets.stale,undefined);
+      assert.equal(C.load().raw.tests.targets.localOnly.kind,'local');
+      assert.deepEqual(Object.keys(C.load().raw.execution.workers),['lab']);
+      C.reload();
+    }
+    new (require('node:worker_threads').Worker)(\`
+      const assert=require('node:assert/strict');
+      const config=require(process.cwd()+'/lib/config');
+      assert.deepEqual(config.getServer().accessTokens.map(t=>t.id),['operator']);
+      assert.equal(config.load().raw.tests.webuiTarget,'lab-executor');
+      assert.doesNotMatch(JSON.stringify(config.serializeSnapshot()),/[a-f]{64}/);
+    \`,{eval:true});
+  `;
+  for(const args of [{source:home,pc,network:true},{}])
+    assert.deepEqual(application(f,prepare(resolve(args,paths),rotated),verify),[home,'http://qa']);
+  for(const [name,value] of Object.entries(files))assert.equal(fs.readFileSync(path.join(home,name),'utf8'),value);
+  assert.doesNotMatch(fs.readFileSync(paths.file,'utf8'),/TOKEN|[a-g]{64}|obsolete/);
+});
+test('operator sync runs without WebUI credentials and keeps unrelated token validation',t=>{
+  const {home,config,put}=fixture(t);
+  const env={...process.env,DT_HOME:home,DT_CACHE_DIR:path.join(home,'cache'),DT_LOG:'quiet'};
+  delete env.DT_UI_TOKEN;
+  const sync=()=>execFileSync(process.execPath,['dist/dt.js','sync','index'],{
+    cwd:path.dirname(__dirname),env,encoding:'utf8',stdio:'pipe',timeout:30000});
+  config.server={accessTokens:[{id:'lab-ui',token:'${DT_UI_TOKEN}'}]};
+  put('config.json',JSON.stringify(config));
+  assert.doesNotThrow(sync);
+  config.server.accessTokens.push({id:'another',token:'short'});
+  put('config.json',JSON.stringify(config));
+  assert.throws(sync,/Each access token/);
 });
 test('upgrade keeps existing workspaces and routing without depending on old credentials or configuration',t=>{
   const f=fixture(t),{legacy,paths}=f;
