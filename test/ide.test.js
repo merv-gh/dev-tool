@@ -62,3 +62,29 @@ test('private IPC does not expose IDE operations to the MCP listener',async t=>{
   assert.equal(fs.statSync(socket).mode&0o777,0o600);
   assert.equal((await fetch('http://127.0.0.1:'+srv.address().port+'/ide',{method:'POST'})).status,404);
 });
+test('a pinned script runs through the registry and retains real assertions without replay',async()=>{
+  const id=context+'/amount',file='playbooks/'+id+'.json';
+  const save=value=>T.call('script_save',{id,description:'Amount',steps:[{set:{amount:value},
+    assertions:[{name:'Amount check',path:'amount',op:'equal',value:42}]}]});
+  await save(42);
+  const {revision}=await request({...session,action:'read',file});
+  const run=await request({...session,action:'run',file,revision});
+  const reopen=()=>request({...session,action:'result',...run});
+  assert.equal((await reopen()).ok,true);
+  assert.match((await reopen()).html,/Amount check/);
+  await save(41);
+  await assert.rejects(request({...session,action:'run',file,revision}),/changed/);
+  await assert.rejects(T.call('script_run',{id,expected_revision:revision}),/changed/);
+  assert.equal((await reopen()).stale,true);
+  assert.equal((await request({...session,action:'list'})).runs.length,1);
+  const {revision:updated}=await request({...session,action:'read',file});
+  const failed=await request({...session,action:'run',file,revision:updated});
+  assert.equal((await request({...session,action:'result',...failed})).ok,false);
+  await assert.rejects(request({...session,action:'result',file:'notes/progress.md'}));
+});
+test('retained visualizations require the correct id and renderer',async()=>{
+  const result=require('../lib/results').saveView('table',[{order:'unique-order-123'}]).split('/').pop();
+  const args={workspace,action:'view',result,view:'table'};
+  assert.match((await request(args)).html,/unique-order-123/);
+  await assert.rejects(request({...args,view:'json'}),/matching/);
+});

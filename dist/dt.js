@@ -18474,7 +18474,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "bb34dbbc1d0edeeaadf8811ed573551738b5561d3972a82d91d3455692a367d6",
+      sourceDigest: "fe84bd87a6ca8c63a401b696751a5ad1ce7621f13e61f5049176719e200cea06",
       machines: [
         {
           id: "IO.atomic-file",
@@ -19948,7 +19948,7 @@ var require_self_model_catalog = __commonJS({
           consumers: [
             {
               file: "lib/tools.js",
-              line: 1115,
+              line: 1124,
               snippet: "const activation=require('./state-machine').create(require('./lifecycles').registry,prior?'active':'missing');"
             }
           ],
@@ -95163,7 +95163,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "bb34dbbc1d0edeeaadf8811ed573551738b5561d3972a82d91d3455692a367d6";
+      if (true) return "fe84bd87a6ca8c63a401b696751a5ad1ce7621f13e61f5049176719e200cea06";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -106849,9 +106849,21 @@ var require_tools = __commonJS({
         name: "script_run",
         group: "scripts",
         description: "Run a saved script with params, by id, name or a close name. Returns each step (ok, a short result or the error) and the named results. Browser steps run in dt's own browser session, and the API routes they call are recorded.",
-        input: { id: str("Script id, name or a close name"), params: { type: "object", description: "Param values", additionalProperties: true } },
+        logArgs: ["id", "expected_revision"],
+        input: {
+          id: str("Script id, name or a close name"),
+          params: { type: "object", description: "Param values", additionalProperties: true },
+          expected_revision: str("Optional script_get revision. Requires the exact id and refuses to run changed scripts.")
+        },
         required: ["id"],
-        run: (a) => require_scripts().run(a.id, a.params || {})
+        run: (a) => {
+          const scripts = require_scripts();
+          if (a.expected_revision === void 0) return scripts.run(a.id, a.params || {});
+          const saved = scripts.get(a.id);
+          if (saved.id !== a.id || saved.revision !== a.expected_revision)
+            throw Object.assign(Error("Playbook changed. Reload before running."), { code: "DT_SCRIPT_CONFLICT", statusCode: 409 });
+          return scripts.run(saved, a.params || {});
+        }
       },
       {
         name: "code",
@@ -110233,6 +110245,71 @@ var require_ide = __commonJS({
       if (actual !== id) throw Error("Exact saved playbook required");
       return { definition, revision };
     }
+    function render(view, data, title) {
+      const views = require_views();
+      const definition = views.get(view);
+      if (!definition.builtin) throw Error("Open custom views in Admin");
+      return views.render(view, data, { title }, { definition, metaCsp: true });
+    }
+    async function report(id, file, signal) {
+      if (!/^calls\/[a-zA-Z0-9._-]+\.json$/.test(file)) throw Error("Unknown run");
+      const capture = JSON.parse((await tool("context_read", { id, path: file }, signal)).content);
+      const { arguments: args = {}, result = {}, error } = capture;
+      if (capture.tool !== "script_run") return { html: render("json", capture, capture.tool), title: capture.tool, ok: !!capture.ok };
+      const revision = args.expected_revision;
+      let stale = false;
+      if (revision) {
+        try {
+          stale = (await script(args.id, signal)).revision !== revision;
+        } catch {
+          stale = true;
+        }
+      }
+      const ok = !!capture.ok && result.ok === true;
+      const title = args.id;
+      const steps = result.steps || [];
+      const checks = steps.map((s) => {
+        const tests = (result.tests?.list || []).filter((t) => t.script === s.script && t.step === s.step);
+        const failed = tests.filter((t) => !t.ok);
+        return {
+          step: s.step,
+          source: s.do,
+          name: s.name || "",
+          status: !s.ok ? "Error" : failed.length ? "Failed" : tests.length ? "Passed" : "Completed",
+          checks: tests.map((t) => t.error || t.name).join(" \xB7 ") || s.error || ""
+        };
+      });
+      const cells = steps.map((s, i) => {
+        const value = s.result;
+        let data2;
+        if (value?.response) data2 = { request: value.request, response: value.response };
+        else if (Array.isArray(value?.rows)) data2 = { rows: value.rows };
+        else data2 = { state: value === void 0 ? null : value };
+        return {
+          id: String(i),
+          title: s.name || s.do,
+          kind: s.do,
+          status: checks[i].status,
+          data: data2,
+          error: s.error,
+          step: s
+        };
+      });
+      const data = {
+        id,
+        title,
+        run: capture.startedAt,
+        revision,
+        execution: ok ? "Passed" : "Failed",
+        verdict: stale ? "Previous playbook revision" : "Recorded run",
+        checks,
+        cells,
+        gaps: [error?.message, result.error, ...(result.cleanupErrors || []).map((e) => e.message || String(e))].filter(Boolean),
+        params: args.params,
+        definition: { report: "Captured step previews. Full source coverage depends on the underlying tool." }
+      };
+      return { title, ok, stale, html: render("notebook", data, title) };
+    }
     async function request(input, signal) {
       localOnly();
       const { action, workspace, context: id, file, revision, content } = input;
@@ -110243,6 +110320,11 @@ var require_ide = __commonJS({
         if (typeof input.title !== "string" || !input.title.trim()) throw Error("A context title is required");
         const created = await tool("context_open", { title: input.title, workspaces: [workspace], repositories: [active.repo] }, signal);
         return { id: created.id, title: created.title };
+      }
+      if (action === "view") {
+        const record = require_results().load(input.result);
+        if (!record || record.kind !== "view" || record.view !== input.view) throw Error("No matching retained view. Check its ID and type.");
+        return { title: record.title || record.view, html: render(record.view, record.data, record.title) };
       }
       if (!active.contexts.some((c) => c.id === id)) throw Error("Select a context linked to this workspace");
       if (action === "list") {
@@ -110258,6 +110340,7 @@ var require_ide = __commonJS({
       if (action === "save" && !/^[0-9a-f]{64}$/.test(revision || "")) throw Error("Read before saving");
       if (action === "save" && typeof content !== "string") throw Error("Expected text");
       if (typeof file !== "string") throw Error("File required");
+      if (action === "result") return report(id, file, signal);
       if (file.startsWith("notes/") && !file.startsWith("notes/calls/")) {
         const args = { id, path: file.slice(6) };
         if (action === "read") {
@@ -110271,6 +110354,13 @@ var require_ide = __commonJS({
       if (file.startsWith("playbooks/") && file.endsWith(".json")) {
         const key = file.slice(10, -5);
         const saved = await script(key, signal);
+        if (action === "run") {
+          if (revision !== saved.revision) throw Error("Playbook changed. Reload before running.");
+          const args = { id: key, expected_revision: revision, params: input.params || {} };
+          const response = await tool("context_run", { id, tool: "script_run", arguments: args, summary: key }, signal);
+          if (!response.saved) throw Error("Execution attempted. Could not retain evidence. Check effects before retrying. " + (response.saveError || ""));
+          return { file: response.saved };
+        }
         if (action === "read") return { content: JSON.stringify(saved.definition, null, 2) + "\n", revision: saved.revision };
         if (action === "save") {
           const definition = JSON.parse(content);
