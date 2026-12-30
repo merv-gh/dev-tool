@@ -10,16 +10,7 @@ pub async fn start(file: PathBuf) -> Result<()> {
         "expected a path to config.json"
     );
     let home = path.parent().unwrap();
-    let dir = env::current_exe()?.parent().unwrap().to_path_buf();
-    let script = dir.join("dist/dt.js");
-    let script = if script.exists() {
-        script
-    } else {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../dist/dt.js")
-            .canonicalize()?
-    };
-    let mut node = Command::new("node");
+    let (mut node, script, _runtime) = runtime()?;
     let port = env::var("DT_PORT")
         .unwrap_or_else(|_| "4000".into())
         .parse::<u16>()?;
@@ -50,4 +41,46 @@ pub async fn start(file: PathBuf) -> Result<()> {
         _=tokio::signal::ctrl_c()=>{child.kill().await?;}
     }
     Ok(())
+}
+
+#[cfg(not(feature = "embedded"))]
+fn runtime() -> Result<(Command, PathBuf, Option<tempfile::TempDir>)> {
+    let dir = env::current_exe()?.parent().unwrap().to_path_buf();
+    let script = dir.join("dist/dt.js");
+    let script = if script.exists() {
+        script
+    } else {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../dist/dt.js")
+            .canonicalize()?
+    };
+    Ok((Command::new("node"), script, None))
+}
+
+#[cfg(feature = "embedded")]
+fn runtime() -> Result<(Command, PathBuf, Option<tempfile::TempDir>)> {
+    use std::fs;
+    let assets: &[(&str, &[u8])] = include!(env!("DT_EMBED_MANIFEST"));
+    let root = tempfile::Builder::new().prefix("dt-runtime-").tempdir()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
+    }
+    for (name, data) in assets {
+        let path = root.path().join(name);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, data)?;
+    }
+    let node = root.path().join(format!("node{}", env::consts::EXE_SUFFIX));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok((
+        Command::new(node),
+        root.path().join("dist/dt.js"),
+        Some(root),
+    ))
 }

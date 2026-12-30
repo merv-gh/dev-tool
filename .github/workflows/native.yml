@@ -4,6 +4,11 @@ on:
   pull_request:
     paths:
       - 'native/**'
+      - 'lib/placement.js'
+      - 'lib/personal.js'
+      - 'lib/peer-socket.js'
+      - 'test/independent/**'
+      - 'test/placement.test.js'
       - 'executor*'
       - 'lib/native-runner.js'
       - 'lib/access.js'
@@ -177,3 +182,49 @@ jobs:
             dt-preview-*.tar.gz
             dt-preview-*.sha256
           if-no-files-found: error
+      - name: Build and exercise the standalone laptop executable
+        run: |
+          npm run build:check
+          node native/embed.cjs
+          mkdir personal
+          exe=dt
+          if [ "$RUNNER_OS" = Windows ]; then exe=dt.exe; fi
+          cp native/target/release/$exe personal/$exe
+          DT_BINARY=personal/$exe node --test test/placement.test.js test/independent/personal.cjs native/personal-install.test.cjs
+          mv personal/$exe "personal/dt-$TARGET${exe#dt}"
+          if [ "$RUNNER_OS" = Linux ]; then
+            version=v0-preview
+            if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; fi
+            node native/worker-release.cjs "$version" native/target/x86_64-unknown-linux-musl/release/dt-worker personal
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: personal-${{ matrix.target }}
+          path: personal
+          if-no-files-found: error
+  personal-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [preview, run-docker-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: personal-*
+          merge-multiple: true
+          path: assets
+      - name: Publish personal binaries and the pinned Linux installer
+        working-directory: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          test -s install_worker.sh
+          test -s dt-worker-linux-x64.tar.gz
+          sha256sum * > SHA256SUMS
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" ./*
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes ./*
+          fi
