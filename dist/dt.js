@@ -18474,7 +18474,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "21158653fcf616dc378f6305a25a80ba87fbeac87cbc0aea8b60b21524841cd7",
+      sourceDigest: "bb34dbbc1d0edeeaadf8811ed573551738b5561d3972a82d91d3455692a367d6",
       machines: [
         {
           id: "IO.atomic-file",
@@ -95163,7 +95163,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "21158653fcf616dc378f6305a25a80ba87fbeac87cbc0aea8b60b21524841cd7";
+      if (true) return "bb34dbbc1d0edeeaadf8811ed573551738b5561d3972a82d91d3455692a367d6";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -110180,6 +110180,117 @@ var require_notebook_player = __commonJS({
   }
 });
 
+// lib/ide.js
+var require_ide = __commonJS({
+  "lib/ide.js"(exports2, module2) {
+    var fs3 = require("node:fs");
+    var path3 = require("node:path");
+    var W = require_workspace();
+    var C = require_context();
+    var tool = (name, args, signal) => require_tools().call(name, args, { source: "ide", signal });
+    function localOnly() {
+      const config = require_config();
+      const server = config.getServer();
+      if (config.generation().lastError || server.apiKey || server.accessTokens.length || server.securityProfile !== "local" || require_access().current().scopeKey !== "legacy")
+        throw Error("IDE requires the trusted local configuration");
+    }
+    function root(id) {
+      const meta = W.checkId(id, { recordUse: false });
+      const folder = fs3.realpathSync(meta.path);
+      if (meta.id !== id || path3.dirname(folder) !== fs3.realpathSync(W.WORK) || path3.basename(folder) !== id || !fs3.statSync(folder).isDirectory())
+        throw Error("Workspace directory does not match its saved identity");
+      return folder;
+    }
+    async function workspaces(signal) {
+      const rows = await tool("workspace_list", {}, signal);
+      const links = /* @__PURE__ */ new Map();
+      for (const { context: context2 } of C.indices()) {
+        if (!context2) continue;
+        for (const id of context2.workspaces) {
+          if (!links.has(id)) links.set(id, []);
+          links.get(id).push({ id: context2.id, title: context2.title });
+        }
+      }
+      return rows.filter((w) => w.exists).map((w) => ({
+        id: w.id,
+        repo: w.repo,
+        ref: w.ref,
+        folder: root(w.id),
+        contexts: links.get(w.id) || []
+      }));
+    }
+    async function inventory(id, signal) {
+      const entries = [];
+      let page;
+      do {
+        page = await tool("context_list", { id, recursive: true, offset: entries.length }, signal);
+        entries.push(...page.entries);
+      } while (page.truncated && page.entries.length);
+      return entries.filter((e) => !e.dir);
+    }
+    async function script(id, signal) {
+      const { id: actual, revision, savedAt, requiredParams, ...definition } = await tool("script_get", { id }, signal);
+      if (actual !== id) throw Error("Exact saved playbook required");
+      return { definition, revision };
+    }
+    async function request(input, signal) {
+      localOnly();
+      const { action, workspace, context: id, file, revision, content } = input;
+      if (action === "workspaces") return workspaces(signal);
+      const active = (await workspaces(signal)).find((w) => w.id === workspace);
+      if (!active) throw Error("Workspace unavailable");
+      if (action === "createContext") {
+        if (typeof input.title !== "string" || !input.title.trim()) throw Error("A context title is required");
+        const created = await tool("context_open", { title: input.title, workspaces: [workspace], repositories: [active.repo] }, signal);
+        return { id: created.id, title: created.title };
+      }
+      if (!active.contexts.some((c) => c.id === id)) throw Error("Select a context linked to this workspace");
+      if (action === "list") {
+        const files = await inventory(id, signal);
+        const { scripts } = await tool("script_list", {}, signal);
+        const related = new Set([id, workspace, W.checkId(workspace).service].filter(Boolean));
+        return {
+          notes: files.filter((f) => !f.path.startsWith("calls/")).map((f) => "notes/" + f.path),
+          playbooks: scripts.filter((s) => !s.error && (input.all || related.has(s.id.split("/")[0]))).map((s) => "playbooks/" + s.id + ".json"),
+          runs: files.filter((f) => f.path.startsWith("calls/") && f.path.endsWith(".json")).reverse().map((f) => ({ file: f.path, label: f.summary || f.path }))
+        };
+      }
+      if (action === "save" && !/^[0-9a-f]{64}$/.test(revision || "")) throw Error("Read before saving");
+      if (action === "save" && typeof content !== "string") throw Error("Expected text");
+      if (typeof file !== "string") throw Error("File required");
+      if (file.startsWith("notes/") && !file.startsWith("notes/calls/")) {
+        const args = { id, path: file.slice(6) };
+        if (action === "read") {
+          const r = await tool("context_read", { ...args, encoding: "base64" }, signal);
+          const data = Buffer.from(r.content, "base64");
+          if (data.includes(0) || !Buffer.from(data.toString()).equals(data)) throw Error("Only UTF-8 text files can be edited");
+          return { content: data.toString(), revision: r.revision };
+        }
+        if (action === "save") return tool("context_write", { ...args, content, expected_revision: revision }, signal);
+      }
+      if (file.startsWith("playbooks/") && file.endsWith(".json")) {
+        const key = file.slice(10, -5);
+        const saved = await script(key, signal);
+        if (action === "read") return { content: JSON.stringify(saved.definition, null, 2) + "\n", revision: saved.revision };
+        if (action === "save") {
+          const definition = JSON.parse(content);
+          if (["id", "revision", "savedAt", "requiredParams"].some((k) => Object.hasOwn(definition, k)))
+            throw Error("Script identity and revision are managed by dev-tool");
+          return tool("script_save", {
+            id: key,
+            expected_revision: revision,
+            definition,
+            description: definition.description,
+            steps: definition.steps
+          }, signal);
+        }
+      }
+      throw Error("Unsupported IDE operation");
+    }
+    module2.exports = { request, localOnly };
+  }
+});
+
 // lib/cors.js
 var require_cors = __commonJS({
   "lib/cors.js"(exports2, module2) {
@@ -114863,6 +114974,53 @@ var require_server2 = __commonJS({
       ["GET", "/mcp", true, (req, res) => send(res, 405, { error: "no SSE stream; POST JSON-RPC" }, { allow: "POST" })],
       ["DELETE", "/mcp", true, (req, res) => send(res, 200, {})]
     ];
+    function attachIde(server) {
+      const socket = process.env.DT_IDE_SOCKET;
+      if (!socket) return;
+      const ide = require_ide();
+      ide.localOnly();
+      if (!path3.isAbsolute(socket) || Buffer.byteLength(socket) > 100)
+        throw Error("DT_IDE_SOCKET must be a short absolute Unix socket path");
+      const dir = path3.dirname(socket);
+      fs3.mkdirSync(dir, { mode: 448, recursive: true });
+      const stat = fs3.lstatSync(dir);
+      if (!stat.isDirectory() || stat.uid !== process.getuid() || stat.mode & 63)
+        throw Error("Use a private directory (mode 0700) for DT_IDE_SOCKET");
+      const ipc = httpMod.createServer(async (req, res) => {
+        if (req.url !== "/ide" || req.method !== "POST" || req.headers.origin) return send(res, 403, { error: "IDE request required" });
+        const controller = new AbortController();
+        res.once("close", () => {
+          if (!res.writableEnded) controller.abort();
+        });
+        try {
+          const value = await ide.request(await readJsonBody(req), controller.signal);
+          send(res, 200, { value });
+        } catch (e) {
+          if (!res.destroyed) send(res, e.statusCode || 400, errorPayload(e));
+        }
+      });
+      let closed = false;
+      server.once("close", () => {
+        closed = true;
+        ipc.close();
+      });
+      const listen = () => {
+        if (!closed) ipc.listen(socket, () => fs3.chmodSync(socket, 384));
+      };
+      if (!fs3.existsSync(socket)) return listen();
+      const prior = fs3.lstatSync(socket);
+      if (!prior.isSocket()) throw Error("DT_IDE_SOCKET path is occupied");
+      const probe = require("node:net").connect(socket);
+      probe.once("connect", () => {
+        probe.destroy();
+        throw Error("Another dev-tool is using DT_IDE_SOCKET");
+      });
+      probe.once("error", (e) => {
+        if (e.code !== "ECONNREFUSED" || fs3.lstatSync(socket).ino !== prior.ino) throw e;
+        fs3.unlinkSync(socket);
+        listen();
+      });
+    }
     function start({ port = 4e3, host = "127.0.0.1" } = {}) {
       require_operational_metrics().start();
       const availability = require_tool_availability();
@@ -114988,6 +115146,7 @@ var require_server2 = __commonJS({
         clearInterval(serviceEnvironmentSweep);
         require_service_env_worker().runtime().close();
       });
+      attachIde(server);
       server.listen(port, host, () => console.error(`dt serve: http://${host}:${port}  (mcp: /mcp, admin: /admin)`));
       return server;
     }
@@ -115013,6 +115172,7 @@ var require_server2 = __commonJS({
           if (!res.headersSent) send(res, error.statusCode || 400, errorPayload(error));
         }
       });
+      attachIde(server);
       return server.listen(port, "127.0.0.1", () => {
         console.error("dt MCP http://127.0.0.1:" + port + "/mcp");
         api.ready().catch((error) => {

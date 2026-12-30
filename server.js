@@ -413,6 +413,43 @@ const routes = [
   ['DELETE', '/mcp', true, (req, res) => send(res, 200, {})],
 ];
 
+// Opt-in local IPC. No IDE methods are exposed over TCP or forwarded to WebUI.
+function attachIde(server) {
+  const socket = process.env.DT_IDE_SOCKET;
+  if (!socket) return;
+  const ide = require('./lib/ide');
+  ide.localOnly();
+  if (!path.isAbsolute(socket) || Buffer.byteLength(socket)>100)
+    throw Error('DT_IDE_SOCKET must be a short absolute Unix socket path');
+  const dir = path.dirname(socket);
+  fs.mkdirSync(dir,{mode:0o700,recursive:true});
+  const stat = fs.lstatSync(dir);
+  if (!stat.isDirectory() || stat.uid!==process.getuid() || (stat.mode & 0o077))
+    throw Error('Use a private directory (mode 0700) for DT_IDE_SOCKET');
+  const ipc = httpMod.createServer(async(req,res)=>{
+    if(req.url!=='/ide' || req.method!=='POST' || req.headers.origin) return send(res,403,{error:'IDE request required'});
+    const controller = new AbortController();
+    res.once('close',()=>{if(!res.writableEnded)controller.abort();});
+    try {
+      const value = await ide.request(await readJsonBody(req),controller.signal);
+      send(res,200,{value});
+    } catch(e) { if(!res.destroyed)send(res,e.statusCode||400,errorPayload(e)); }
+  });
+  let closed=false;
+  server.once('close',()=>{closed=true;ipc.close();});
+  const listen=()=>{if(!closed)ipc.listen(socket,()=>fs.chmodSync(socket,0o600));};
+  if(!fs.existsSync(socket))return listen();
+  const prior=fs.lstatSync(socket);
+  if(!prior.isSocket())throw Error('DT_IDE_SOCKET path is occupied');
+  const probe=require('node:net').connect(socket);
+  probe.once('connect',()=>{probe.destroy();throw Error('Another dev-tool is using DT_IDE_SOCKET');});
+  probe.once('error',e=>{
+    if(e.code!=='ECONNREFUSED' || fs.lstatSync(socket).ino!==prior.ino)throw e;
+    fs.unlinkSync(socket);
+    listen();
+  });
+}
+
 function start({ port = 4000, host = '127.0.0.1' } = {}) {
   require('./lib/operational-metrics').start();
   const availability = require('./lib/tool-availability');
@@ -497,6 +534,7 @@ function start({ port = 4000, host = '127.0.0.1' } = {}) {
   const serviceEnvironmentSweep = setInterval(() => require('./lib/service-environments').maintenance().catch(error => console.error('service environments: ' + error.message)), 30000);
   serviceEnvironmentSweep.unref();
   server.once('close', () => { clearInterval(serviceEnvironmentSweep); require('./lib/service-env-worker').runtime().close(); });
+  attachIde(server);
   server.listen(port, host, () => console.error(`dt serve: http://${host}:${port}  (mcp: /mcp, admin: /admin)`));
   return server;
 }
@@ -522,6 +560,7 @@ function personal(port) {
       if(!res.headersSent)send(res,error.statusCode||400,errorPayload(error));
     }
   });
+  attachIde(server);
   return server.listen(port,'127.0.0.1',()=>{
     console.error('dt MCP http://127.0.0.1:'+port+'/mcp');
     api.ready().catch(error=>{console.error(error.message);process.exit(1);});

@@ -1,0 +1,64 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs'), path=require('node:path'), os=require('node:os');
+const home=fs.mkdtempSync(path.join(os.tmpdir(),'dt-ide-'));
+for (const k of Object.keys(process.env)) if(k.startsWith('DT_')) delete process.env[k];
+process.env.DT_HOME=home;
+fs.writeFileSync(path.join(home,'config.json'),JSON.stringify({envs:{dev:{}}}));
+const T=require('../lib/tools'), W=require('../lib/workspace'), {request}=require('../lib/ide');
+let workspace,other,context,session;
+test.before(async()=>{
+  workspace=(await T.call('workspace_create',{name:'payments'})).id;
+  other=(await T.call('workspace_create',{name:'payments'})).id;
+  context=(await request({action:'createContext',workspace,title:'Refund'})).id;
+  session={workspace,context};
+});
+test.after(async()=>{
+  await require('../lib/isolate').stop();
+  await require('../lib/state-store').close();
+  fs.rmSync(home,{recursive:true,force:true});
+});
+test('checkout identity and context links agree with dev-tool',async()=>{
+  const all=await request({action:'workspaces'});
+  assert.equal(all.length,2);
+  assert.equal(all.find(w=>w.id===workspace).folder,fs.realpathSync(W.checkId(workspace).path));
+  assert.deepEqual(all.find(w=>w.id===other).contexts,[]);
+  await assert.rejects(request({workspace:other,context,action:'list'}),/linked/);
+  const file='notes/progress.md';
+  const {revision}=await request({...session,action:'read',file});
+  const save={...session,action:'save',file,revision,content:'Read by MCP'};
+  await request(save);
+  assert.equal((await T.call('context_read',{id:context,path:'progress.md'})).content,save.content);
+  await assert.rejects(request(save),/changed/);
+  await assert.rejects(request({...session,action:'read',file:'notes/../config.json'}));
+  await assert.rejects(request({...session,action:'read',file:'notes/calls/record.json'}));
+});
+test('exact scripts, shared discovery, revision conflicts and nested files',async()=>{
+  for (const id of [context+'/check','unrelated/example'])
+    await T.call('script_save',{id,description:'Check',steps:[{set:{sample:42}}]});
+  const file='playbooks/'+context+'/check.json';
+  assert.deepEqual((await request({...session,action:'list'})).playbooks,[file]);
+  assert.ok((await request({...session,action:'list',all:true})).playbooks.includes('playbooks/unrelated/example.json'));
+  const r=await request({...session,action:'read',file});
+  const save={...session,action:'save',file,revision:r.revision,content:r.content.replace('42','43')};
+  await request(save);
+  assert.equal((await T.call('script_get',{id:context+'/check'})).steps[0].set.sample,43);
+  await assert.rejects(request(save),/changed/);
+  await assert.rejects(request({...session,action:'read',file:'playbooks/check.json'}),/Exact/);
+});
+test('private IPC does not expose IDE operations to the MCP listener',async t=>{
+  const socket=path.join(home,'ide.sock');
+  process.env.DT_IDE_SOCKET=socket;
+  const srv=require('../server').personal(0);
+  t.after(()=>{srv.close();delete process.env.DT_IDE_SOCKET;});
+  await require('node:events').once(srv,'listening');
+  const response=await new Promise((resolve,reject)=>{
+    const req=require('node:http').request({socketPath:socket,method:'POST',path:'/ide'}, res=>{
+      let body='';res.on('data',d=>body+=d);res.on('end',()=>resolve(JSON.parse(body)));
+    });
+    req.on('error',reject);req.end(JSON.stringify({action:'workspaces'}));
+  });
+  assert.equal(response.value.length,2);
+  assert.equal(fs.statSync(socket).mode&0o777,0o600);
+  assert.equal((await fetch('http://127.0.0.1:'+srv.address().port+'/ide',{method:'POST'})).status,404);
+});
