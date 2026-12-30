@@ -369,17 +369,22 @@ async fn dependencies(
     task: &Task,
     stop: &CancellationToken,
 ) -> Result<Option<String>> {
+    #[cfg(not(unix))]
+    {
+        let _ = (root, stop);
+        ensure!(b.routes.is_empty(), "requires a Linux worker");
+    }
     docker(&["network", "create", "--internal", "--label", label, net]).await?;
     let pg_id = if b.postgres {
         Some(start_postgres(net, label, task, None).await?)
     } else {
         None
     };
+    #[cfg(unix)]
     for (i, r) in b.routes.iter().enumerate() {
         ensure!(!task.stop.is_cancelled(), "cancelled");
         let dir = root.parent().unwrap().join(format!("relay-{i}"));
         fs::create_dir(&dir)?;
-        #[cfg(unix)]
         forward(
             &dir.join("route.sock"),
             14200,
@@ -388,14 +393,7 @@ async fn dependencies(
             stop.clone(),
         )
         .await?;
-        #[cfg(not(unix))]
-        {
-            let _ = (r, stop);
-            bail!("requires a Linux worker")
-        }
-        #[cfg(unix)]
         let [memory, cpu] = crate::admission::RELAY.docker_limits();
-        #[cfg(unix)]
         docker(&[
             "run",
             "-d",
@@ -623,6 +621,13 @@ async fn execute(
             .env("PATH", env::var_os("PATH").unwrap_or_default())
             .env("HOME", &cache)
             .env("GRADLE_USER_HOME", cache.join("gradle"));
+        // Windows needs its system directory for Node's platform initialization.
+        #[cfg(windows)]
+        {
+            c.env("SystemRoot", env::var("SystemRoot")?)
+                .env("TEMP", &cache)
+                .env("TMP", &cache);
+        }
         if let Some(java) = env::var_os("JAVA_HOME") {
             c.env("JAVA_HOME", java);
         }

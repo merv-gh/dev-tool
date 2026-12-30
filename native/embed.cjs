@@ -26,7 +26,12 @@ if(process.env.DT_WORKER_RELEASE){
   const digest=require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(dir,archive))).digest('hex');
   assert(fs.readFileSync(path.join(dir,installer),'utf8').includes("sha='"+digest+"'"),'Worker archive and installer must match');
   const bundle=path.join(path.dirname(manifest),'worker.tar');
-  execFileSync('tar',[...(process.platform==='darwin'?['--no-xattrs']:[]),'-cf',bundle,'-C',dir,installer,archive],{env:{...process.env,COPYFILE_DISABLE:'1'}});
+  // GNU tar on Git for Windows treats drive letters in archive paths as remote hosts.
+  const fd=fs.openSync(bundle,'w');
+  try{
+    execFileSync('tar',[...(process.platform==='darwin'?['--no-xattrs']:[]),'-cf','-',installer,archive],
+      {cwd:dir,stdio:['ignore',fd,'inherit'],env:{...process.env,COPYFILE_DISABLE:'1'}});
+  }finally{fs.closeSync(fd);}
   items.push(['worker.tar',bundle]);
 }
 fs.writeFileSync(manifest,'&[\n'+items.map(([dest,src])=>'('+JSON.stringify(dest)+',include_bytes!('+JSON.stringify(src)+')),').join('\n')+'\n]\n');

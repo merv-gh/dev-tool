@@ -75,12 +75,17 @@ async function run(
             .filter({ hasText: new RegExp("^" + text + "$") }),
         })
       : popup.locator("[role=option]").filter({ hasText: text });
-    for (let i = 0; i < 8 && !(await option.count()); i++) {
+    // The enabled registry spans more than nine pages. Detect a stalled cursor.
+    let previous = -1;
+    while (!(await option.count())) {
       const more = popup.getByRole("button", {
         name: "Load more choices",
         exact: true,
       });
       if (!(await more.isVisible())) break;
+      const count = await popup.locator("[role=option]").count();
+      assert.ok(count > previous, "Load more choices did not advance");
+      previous = count;
       await more.click();
       await popup
         .locator(".dt-combo-status")
