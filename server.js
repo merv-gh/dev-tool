@@ -502,10 +502,10 @@ function start({ port = 4000, host = '127.0.0.1' } = {}) {
 // The personal listener deliberately has no admin pages, cookies or story routing.
 function personal(port) {
   const api=require('./lib/personal'), config=require('./lib/config');
-  api.settings();
+  api.activate();
   const server=httpMod.createServer(async(req,res)=>{
     try {
-      if (!['127.0.0.1','localhost'].includes(req.headers.host?.split(':')[0]) || req.headers.origin)
+      if (!['127.0.0.1','localhost','dt-gateway'].includes(req.headers.host?.split(':')[0]) || req.headers.origin)
         return send(res,403,{error:'Use a local MCP client'});
       const url=new URL(req.url,'http://localhost');
       if(url.pathname!=='/mcp')return send(res,404,{error:'Unknown endpoint'});
@@ -520,6 +520,9 @@ function personal(port) {
       if(!res.headersSent)send(res,error.statusCode||400,errorPayload(error));
     }
   });
-  return server.listen(port,'127.0.0.1',()=>console.error('dt MCP http://127.0.0.1:'+port+'/mcp'));
+  return server.listen(port,'127.0.0.1',()=>{
+    console.error('dt MCP http://127.0.0.1:'+port+'/mcp');
+    api.ready().catch(error=>{console.error(error.message);process.exit(1);});
+  });
 }
 module.exports = { start, trusted, personal };

@@ -18,6 +18,10 @@ async function fixture(t,extra={},env={}) {
   write('cache/dev/catalog.txt','pg billing shop.parcel ~2: id int\n');
   write('cache/work/orders.json',{id:'orders',path:path.join(home,'work/orders'),sha:'fixture',project:'T',repo:'orders',createdAt:new Date().toISOString()});
   write('work/orders/test/a.test.cjs',"require('node:test')('fixture',()=>{})");
+  if(extra.execution){
+    const git=(...args)=>require('node:child_process').execFileSync('git',args,{cwd:path.join(home,'work/orders'),env:{PATH:process.env.PATH,HOME:home}});
+    git('init','-q');git('add','test');git('-c','user.name=Test','-c','user.email=test@example.com','commit','-qm','fixture');
+  }
   const server=require('node:net').createServer().listen(0,'127.0.0.1');
   await once(server,'listening');
   const port=server.address().port;
@@ -77,4 +81,38 @@ test('local MCP, registry, cache, real build and restart',async t=>{
 test('refuse protected profile',async t=>{
   const f=await fixture(t,{server:{securityProfile:'team'}});
   await assert.rejects(f.start(),/unprotected local/);
+});
+
+async function sshFixture(t,execution){
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'dt-ssh-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  fs.copyFileSync(path.join(__dirname,'ssh-fixture.cjs'),path.join(dir,'ssh'));
+  fs.chmodSync(path.join(dir,'ssh'),0o755);
+  const f=await fixture(t,{execution},{PATH:dir+path.delimiter+process.env.PATH});
+  await f.start();
+  f.events=()=>fs.readFileSync(path.join(f.home,'events'),'utf8').trim().split('\n').map(s=>JSON.parse(s));
+  for(let n=0;n<100;n++) {
+    if(fs.existsSync(path.join(f.home,'events')) && f.events().length>=Object.keys(execution.workers).length)return f;
+    await delay(50);
+  }
+  assert.fail('SSH connections did not start');
+}
+test('PC default, offline build, laptop network and restart without redispatch',{skip:process.platform==='win32'},async t=>{
+  const f=await sshFixture(t,{workers:{pc:{ssh:'me@pc'}},runOn:'pc',networkVia:'offline'});
+  const selected=await f.call('test_targets');
+  assert.equal(selected.runOn,'pc');
+  assert.equal((await f.call('test_targets',{probe:selected.defaultTarget,profile:'node'})).probe.ready,true);
+  for(const networkVia of ['offline','local']){
+    const result=await f.call('test_run',{workspace:'orders'},networkVia==='local'?{networkVia}:{});
+    assert.equal(result.outcome,'passed',JSON.stringify(result));
+    assert.equal(result.execution.host.worker,'pc');
+    assert.equal(result.execution.networkVia,networkVia);
+    const event=f.events().at(-1);
+    assert.deepEqual(event.files,['test/a.test.cjs']);
+    assert.equal(event.routes,Number(networkVia==='local'));
+  }
+  await f.stop();await f.start();
+  const history=await f.call('test_run',{workspace:'orders',remote_history:true,target:selected.defaultTarget});
+  assert.match(JSON.stringify(history),new RegExp(f.events().find(e=>e.run).run));
+  assert.equal(f.events().filter(e=>e.run).length,2);
 });

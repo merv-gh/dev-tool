@@ -34,6 +34,7 @@ pub async fn start(file: PathBuf) -> Result<()> {
     ] {
         node.env_remove(key);
     }
+    let _peers = crate::coordinator::attach(home, port, &mut node).await?;
     let mut child = node
         .arg(script)
         .arg("personal")

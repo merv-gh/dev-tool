@@ -70,6 +70,7 @@ fn env_stamp(home: &std::path::Path) -> std::io::Result<Option<String>> {
 }
 #[derive(Clone)]
 struct Coordinator {
+    peer: Option<peers::Peer>,
     client: Client,
     home: PathBuf,
     key: String,
@@ -99,9 +100,13 @@ impl Coordinator {
         Ok(())
     }
     fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
+        let (base, key) = match &self.peer {
+            Some(peer) => peer.endpoint(),
+            None => (self.base.clone(), self.key.clone()),
+        };
         self.client
-            .request(method, format!("{}/v1/{path}", self.base))
-            .bearer_auth(&self.key)
+            .request(method, format!("{base}/v1/{path}"))
+            .bearer_auth(key)
             .timeout(Duration::from_secs(30))
     }
     fn unchanged(&self) -> bool {
@@ -125,6 +130,13 @@ impl Coordinator {
         worker: &str,
         bindings: &BTreeMap<String, String>,
     ) -> Result<Vec<(String, Route)>> {
+        if let Some(peer) = &self.peer {
+            ensure!(
+                worker == self.worker && bindings.is_empty(),
+                "invalid personal build"
+            );
+            return peer.routes(worker, name);
+        }
         let target = &self.config["tests"]["targets"][name];
         ensure!(
             worker == self.worker && target["worker"] == worker && target["reviewed"] == true,
@@ -430,6 +442,7 @@ impl Coordinator {
             .await?;
         let total = files.len();
         let ttl = q.timeout_ms.div_ceil(1000).clamp(1, 3600);
+        let downloading = self.peer.is_some() && !routes.is_empty();
         let mut grants = vec![];
         for (name, r) in routes {
             let audit = crate::broker::audit::Audit::begin(self.journal.clone(), &q.run, &name)?;
@@ -456,13 +469,18 @@ impl Coordinator {
             gradle_build_cache: q.tool == Tool::Gradle
                 && self.config["tests"]["targets"][&q.target]["gradleBuildCache"] == true,
             use_image_tool: self.config["tests"]["targets"][&q.target]["useImageTool"] == true,
-            resolve_dependencies: self.config["tests"]["targets"][&q.target]["resolveDependencies"]
-                == true,
+            resolve_dependencies: downloading
+                || self.config["tests"]["targets"][&q.target]["resolveDependencies"] == true,
             bindings: q.bindings,
         };
         let manifest = digest(serde_json::to_vec(&b)?);
         let mut record = json!({"run":run,"scope":b.scope,"worker":q.worker,"manifest":manifest,"expires":b.expires,"target":q.target,"files":total,"revision":b.revision,"uploaded":count,"generation":generation});
-        let file = self.home.join("cache/native-runs").join(&run);
+        let file = self
+            .peer
+            .as_ref()
+            .map(|p| p.receipts.clone())
+            .unwrap_or_else(|| self.home.join("cache/native-runs"))
+            .join(&run);
         ensure!(
             !file.exists() && self.unchanged(),
             "duplicate run or changed configuration"
@@ -1177,6 +1195,31 @@ pub async fn connect() -> Result<()> {
     launch(Some(session)).await
 }
 
+mod peers;
+pub(crate) use peers::attach;
+fn internal_api(c: &Coordinator) -> Router {
+    Router::new()
+        .route("/semantic/{*operation}", get(semantic).post(semantic))
+        .route("/build", post(start))
+        .route("/environment", post(environment))
+        .route("/history/{scope}", get(history))
+        .route("/job/{owner}/{job}", get(job_binding))
+        .route("/executions/{owner}", post(executions))
+        .route(
+            "/execution/{owner}/{job}/{scope}",
+            get(execution).delete(execution),
+        )
+        .route(
+            "/job/{owner}/{job}/{scope}",
+            get(native_job).delete(native_job),
+        )
+        .route("/configuration", get(configuration))
+        .route("/probe", post(probe))
+        .route("/run/{scope}/{run}", get(status).delete(status))
+        .layer(middleware::from_fn_with_state(c.clone(), verify))
+        .with_state(c.clone())
+}
+
 pub async fn up() -> Result<()> {
     launch(None).await
 }
@@ -1275,6 +1318,7 @@ async fn launch(session: Option<Session>) -> Result<()> {
         Some("auto")
     };
     let c = Coordinator {
+        peer: None,
         transfers: Default::default(),
         journal: Dispatches::open(&receipts)?,
         client: Client::builder()
@@ -1301,26 +1345,7 @@ async fn launch(session: Option<Session>) -> Result<()> {
         local,
     };
 
-    let api = Router::new()
-        .route("/semantic/{*operation}", get(semantic).post(semantic))
-        .route("/build", post(start))
-        .route("/environment", post(environment))
-        .route("/history/{scope}", get(history))
-        .route("/job/{owner}/{job}", get(job_binding))
-        .route("/executions/{owner}", post(executions))
-        .route(
-            "/execution/{owner}/{job}/{scope}",
-            get(execution).delete(execution),
-        )
-        .route(
-            "/job/{owner}/{job}/{scope}",
-            get(native_job).delete(native_job),
-        )
-        .route("/configuration", get(configuration))
-        .route("/probe", post(probe))
-        .route("/run/{scope}/{run}", get(status).delete(status))
-        .layer(middleware::from_fn_with_state(c.clone(), verify))
-        .with_state(c.clone());
+    let api = internal_api(&c);
     let internal = TcpListener::bind("127.0.0.1:0").await?;
     let addr = internal.local_addr()?;
     let ui = TcpListener::bind("127.0.0.1:4001").await?;
@@ -1427,6 +1452,7 @@ mod recovery {
     fn fixture(home: &std::path::Path, base: String, config: Value) -> Coordinator {
         let journal = Dispatches::open(&home.join("cache/native-runs")).unwrap();
         Coordinator {
+            peer: None,
             transfers: Default::default(),
             client: Client::builder().no_proxy().build().unwrap(),
             home: home.into(),
