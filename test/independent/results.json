@@ -1,0 +1,1141 @@
+{
+  "base": "525b33159be64ffb4d679547cf39a9daf04f34b1",
+  "candidate": "4a5ab33736292bc2ddb61caa61270e3d3583848e",
+  "nodeVersion": "v24.22.0",
+  "platform": "darwin",
+  "structure": {
+    "base": {
+      "javascript": {
+        "files": 311,
+        "lines": 42630,
+        "environmentReaders": 42,
+        "pairingNames": 0,
+        "modules": {
+          "config": {
+            "importers": 158,
+            "dependencies": 5
+          },
+          "access": {
+            "importers": 106,
+            "dependencies": 3
+          },
+          "tools": {
+            "importers": 47,
+            "dependencies": 102
+          },
+          "test-targets": {
+            "importers": 3,
+            "dependencies": 3
+          },
+          "testrun": {
+            "importers": 15,
+            "dependencies": 29
+          },
+          "jobs": {
+            "importers": 34,
+            "dependencies": 9
+          },
+          "results": {
+            "importers": 61,
+            "dependencies": 8
+          }
+        },
+        "mutuallyReachableWithConfig": 3,
+        "mutuallyReachableWithTools": 211,
+        "withoutTargetPolicy": 3
+      }
+    },
+    "candidate": {
+      "javascript": {
+        "files": 315,
+        "lines": 43898,
+        "environmentReaders": 54,
+        "pairingNames": 8,
+        "modules": {
+          "config": {
+            "importers": 161,
+            "dependencies": 7
+          },
+          "access": {
+            "importers": 113,
+            "dependencies": 3
+          },
+          "tools": {
+            "importers": 50,
+            "dependencies": 105
+          },
+          "test-targets": {
+            "importers": 9,
+            "dependencies": 6
+          },
+          "testrun": {
+            "importers": 15,
+            "dependencies": 30
+          },
+          "jobs": {
+            "importers": 33,
+            "dependencies": 9
+          },
+          "results": {
+            "importers": 62,
+            "dependencies": 8
+          }
+        },
+        "mutuallyReachableWithConfig": 242,
+        "mutuallyReachableWithTools": 242,
+        "withoutTargetPolicy": 3
+      },
+      "rust": {
+        "files": 32,
+        "lines": 11801,
+        "environmentReaders": 6,
+        "pairingNames": 5
+      }
+    }
+  },
+  "rustVersion": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "node": {
+    "total": 87,
+    "passed": 84,
+    "cases": {
+      "identity/anonymous": "pass",
+      "identity/expired": "pass",
+      "identity/disabled": "pass",
+      "identity/reader discovery": "pass",
+      "identity/story pin": "pass",
+      "identity/bound user": "pass",
+      "identity/default permitted env": "pass",
+      "identity/explicit env": "pass",
+      "identity/other tool": "pass",
+      "identity/admin tool": "pass",
+      "identity/admin can list": "pass",
+      "indexed/\"parcel\"": "pass",
+      "indexed/\"PG: CITTÀ\"": "pass",
+      "indexed/\"kafka: sent\"": "pass",
+      "indexed/\"pg: parcel id\"": "pass",
+      "indexed/\"pg: parcel\\tid\"": "pass",
+      "indexed/no match": "pass",
+      "indexed/limited": "pass",
+      "indexed/unknown generation": "pass",
+      "stream/\"parcel\"": "pass",
+      "stream/\"PG: CITTÀ\"": "pass",
+      "stream/\"kafka: sent\"": "pass",
+      "stream/\"pg: parcel id\"": "pass",
+      "stream/\"pg: parcel\\tid\"": "pass",
+      "stream/no match": "pass",
+      "stream/limited": "pass",
+      "stream/unknown generation": "pass",
+      "stream/last unterminated line": "pass",
+      "stream/explicit page size": "pass",
+      "stream/zero uses schema default": {
+        "expected": 50,
+        "actual": 61
+      },
+      "stream/incomplete": "pass",
+      "indexed/only sqlite search": "pass",
+      "indexed/only sqlite find": {
+        "expected": [
+          "kafka parcel.sent 3: id"
+        ],
+        "actual": [
+          "(catalog for archive is empty: call catalog_sync with env=\"archive\" first)"
+        ]
+      },
+      "indexed/history": "pass",
+      "indexed/next-line character": "pass",
+      "indexed/first page": "pass",
+      "indexed/cursor matches v1": "pass",
+      "indexed/continue across ranks": "pass",
+      "indexed/change query": "pass",
+      "indexed/change generation": "pass",
+      "indexed/usage billing:shop.parcel": "pass",
+      "indexed/usage parcel": "pass",
+      "indexed/usage freight": "pass",
+      "indexed/usage other:parcel": "pass",
+      "result/v1 continuation": "pass",
+      "result/empty summary": "pass",
+      "result/page source partial": "pass",
+      "result/whole": "pass",
+      "result/escaped pointer": "pass",
+      "result/utf8 pages": "pass",
+      "result/sum": "pass",
+      "result/min": "pass",
+      "result/max": "pass",
+      "result/avg": "pass",
+      "result/count": "pass",
+      "result/summary": "pass",
+      "result/project": "pass",
+      "result/exact type": "pass",
+      "result/null match": "pass",
+      "result/foreign story": "pass",
+      "result/foreign principal": "pass",
+      "result/absent field": "pass",
+      "result/non numeric": "pass",
+      "result/count with field": "pass",
+      "result/fields plus sum": "pass",
+      "execution/default available": "pass",
+      "execution/no draft": "pass",
+      "execution/create": "pass",
+      "execution/green": "pass",
+      "execution/red": "pass",
+      "execution/list own workspace": "pass",
+      "execution/list independent story": "pass",
+      "execution/reject stale edit": "pass",
+      "execution/rerun all": "pass",
+      "execution/skip": "pass",
+      "execution/todo": {
+        "expected": [
+          "all-tests-skipped",
+          0,
+          0,
+          1
+        ],
+        "actual": [
+          "failed",
+          0,
+          1,
+          0
+        ]
+      },
+      "execution/nested": "pass",
+      "execution/retained cases": "pass",
+      "execution/job only poll": "pass",
+      "execution/job": "pass",
+      "execution/job story": "pass",
+      "execution/workspace story": "pass",
+      "restart/poll original job": "pass",
+      "restart/result": "pass",
+      "restart/workspace": "pass",
+      "reload/revocation": "pass",
+      "reload/unrelated grant": "pass"
+    },
+    "coverage": {
+      "javascript": {
+        "functions": {
+          "hit": 948,
+          "total": 2711,
+          "percent": 35
+        },
+        "selected": {
+          "lib/access.js": {
+            "hit": 22,
+            "total": 23,
+            "percent": 95.7
+          },
+          "lib/config.js": {
+            "hit": 45,
+            "total": 68,
+            "percent": 66.2
+          },
+          "lib/catalog-store.js": {
+            "hit": 17,
+            "total": 24,
+            "percent": 70.8
+          },
+          "lib/results.js": {
+            "hit": 18,
+            "total": 27,
+            "percent": 66.7
+          },
+          "lib/jobs.js": {
+            "hit": 28,
+            "total": 39,
+            "percent": 71.8
+          },
+          "lib/test-targets.js": {
+            "hit": 10,
+            "total": 13,
+            "percent": 76.9
+          },
+          "lib/testrun.js": {
+            "hit": 41,
+            "total": 84,
+            "percent": 48.8
+          },
+          "lib/workspace.js": {
+            "hit": 37,
+            "total": 64,
+            "percent": 57.8
+          },
+          "lib/catalog.js": {
+            "hit": 10,
+            "total": 16,
+            "percent": 62.5
+          },
+          "lib/chat-context.js": {
+            "hit": 11,
+            "total": 18,
+            "percent": 61.1
+          },
+          "lib/tools.js": {
+            "hit": 48,
+            "total": 165,
+            "percent": 29.1
+          }
+        }
+      }
+    },
+    "registered": 359,
+    "called": [
+      "catalog_manage",
+      "catalog_search",
+      "catalog_usage",
+      "find",
+      "job_get",
+      "result_read",
+      "test_run",
+      "test_targets",
+      "workspace_create",
+      "workspace_list",
+      "workspace_read",
+      "workspace_write"
+    ]
+  },
+  "laptop": {
+    "total": 87,
+    "passed": 84,
+    "cases": {
+      "identity/anonymous": "pass",
+      "identity/expired": "pass",
+      "identity/disabled": "pass",
+      "identity/reader discovery": "pass",
+      "identity/story pin": "pass",
+      "identity/bound user": "pass",
+      "identity/default permitted env": "pass",
+      "identity/explicit env": "pass",
+      "identity/other tool": "pass",
+      "identity/admin tool": "pass",
+      "identity/admin can list": "pass",
+      "indexed/\"parcel\"": "pass",
+      "indexed/\"PG: CITTÀ\"": "pass",
+      "indexed/\"kafka: sent\"": "pass",
+      "indexed/\"pg: parcel id\"": "pass",
+      "indexed/\"pg: parcel\\tid\"": "pass",
+      "indexed/no match": "pass",
+      "indexed/limited": "pass",
+      "indexed/unknown generation": "pass",
+      "stream/\"parcel\"": "pass",
+      "stream/\"PG: CITTÀ\"": "pass",
+      "stream/\"kafka: sent\"": "pass",
+      "stream/\"pg: parcel id\"": "pass",
+      "stream/\"pg: parcel\\tid\"": "pass",
+      "stream/no match": "pass",
+      "stream/limited": "pass",
+      "stream/unknown generation": "pass",
+      "stream/last unterminated line": "pass",
+      "stream/explicit page size": "pass",
+      "stream/zero uses schema default": "pass",
+      "stream/incomplete": "pass",
+      "indexed/only sqlite search": "pass",
+      "indexed/only sqlite find": {
+        "expected": [
+          "kafka parcel.sent 3: id"
+        ],
+        "actual": [
+          "(catalog for archive is empty: call catalog_sync with env=\"archive\" first)"
+        ]
+      },
+      "indexed/history": "pass",
+      "indexed/next-line character": {
+        "expected": [],
+        "actual": [
+          {
+            "line": "pg billing shop.parcel ~2: città text, id int"
+          },
+          {
+            "line": "kafka parcel.sent 3: id"
+          },
+          {
+            "line": "pg billing shop.links ~1: id int | used by: svc parcel(read)"
+          }
+        ]
+      },
+      "indexed/first page": "pass",
+      "indexed/cursor matches v1": "pass",
+      "indexed/continue across ranks": "pass",
+      "indexed/change query": "pass",
+      "indexed/change generation": "pass",
+      "indexed/usage billing:shop.parcel": "pass",
+      "indexed/usage parcel": "pass",
+      "indexed/usage freight": "pass",
+      "indexed/usage other:parcel": "pass",
+      "result/v1 continuation": "pass",
+      "result/empty summary": "pass",
+      "result/page source partial": "pass",
+      "result/whole": "pass",
+      "result/escaped pointer": "pass",
+      "result/utf8 pages": "pass",
+      "result/sum": "pass",
+      "result/min": "pass",
+      "result/max": "pass",
+      "result/avg": "pass",
+      "result/count": "pass",
+      "result/summary": "pass",
+      "result/project": "pass",
+      "result/exact type": "pass",
+      "result/null match": "pass",
+      "result/foreign story": "pass",
+      "result/foreign principal": "pass",
+      "result/absent field": "pass",
+      "result/non numeric": "pass",
+      "result/count with field": "pass",
+      "result/fields plus sum": "pass",
+      "execution/default available": "pass",
+      "execution/no draft": "pass",
+      "execution/create": "pass",
+      "execution/green": "pass",
+      "execution/red": "pass",
+      "execution/list own workspace": "pass",
+      "execution/list independent story": "pass",
+      "execution/reject stale edit": "pass",
+      "execution/rerun all": "pass",
+      "execution/skip": "pass",
+      "execution/todo": {
+        "expected": [
+          "all-tests-skipped",
+          0,
+          0,
+          1
+        ],
+        "actual": [
+          "failed",
+          0,
+          1,
+          0
+        ]
+      },
+      "execution/nested": "pass",
+      "execution/retained cases": "pass",
+      "execution/job only poll": "pass",
+      "execution/job": "pass",
+      "execution/job story": "pass",
+      "execution/workspace story": "pass",
+      "restart/poll original job": "pass",
+      "restart/result": "pass",
+      "restart/workspace": "pass",
+      "reload/revocation": "pass",
+      "reload/unrelated grant": "pass"
+    },
+    "coverage": {
+      "javascript": {
+        "functions": {
+          "hit": 885,
+          "total": 2629,
+          "percent": 33.7
+        },
+        "selected": {
+          "lib/access.js": {
+            "hit": 22,
+            "total": 23,
+            "percent": 95.7
+          },
+          "lib/catalog-store.js": {
+            "hit": 5,
+            "total": 18,
+            "percent": 27.8
+          },
+          "lib/results.js": {
+            "hit": 17,
+            "total": 27,
+            "percent": 63
+          },
+          "lib/jobs.js": {
+            "hit": 28,
+            "total": 39,
+            "percent": 71.8
+          },
+          "lib/testrun.js": {
+            "hit": 42,
+            "total": 89,
+            "percent": 47.2
+          },
+          "lib/workspace.js": {
+            "hit": 37,
+            "total": 64,
+            "percent": 57.8
+          },
+          "lib/catalog.js": {
+            "hit": 1,
+            "total": 12,
+            "percent": 8.3
+          },
+          "lib/chat-context.js": {
+            "hit": 4,
+            "total": 14,
+            "percent": 28.6
+          },
+          "lib/native-catalog.js": {
+            "hit": 4,
+            "total": 5,
+            "percent": 80
+          },
+          "lib/tools.js": {
+            "hit": 46,
+            "total": 167,
+            "percent": 27.5
+          },
+          "lib/native-runner.js": {
+            "hit": 3,
+            "total": 29,
+            "percent": 10.3
+          },
+          "lib/test-targets.js": {
+            "hit": 17,
+            "total": 25,
+            "percent": 68
+          },
+          "lib/config.js": {
+            "hit": 44,
+            "total": 72,
+            "percent": 61.1
+          }
+        }
+      },
+      "rust": {
+        "binaries": [
+          "dt"
+        ],
+        "functions": {
+          "hit": 129,
+          "total": 796,
+          "percent": 16.2
+        },
+        "lines": {
+          "hit": 1100,
+          "total": 7190,
+          "percent": 15.3
+        },
+        "files": {
+          "admission.rs": {
+            "hit": 0,
+            "total": 217,
+            "percent": 0
+          },
+          "artifacts.rs": {
+            "hit": 0,
+            "total": 225,
+            "percent": 0
+          },
+          "bin/dt.rs": {
+            "hit": 17,
+            "total": 23,
+            "percent": 73.9
+          },
+          "broker.rs": {
+            "hit": 0,
+            "total": 298,
+            "percent": 0
+          },
+          "broker/audit.rs": {
+            "hit": 0,
+            "total": 47,
+            "percent": 0
+          },
+          "broker/interface.rs": {
+            "hit": 0,
+            "total": 53,
+            "percent": 0
+          },
+          "broker/network.rs": {
+            "hit": 0,
+            "total": 88,
+            "percent": 0
+          },
+          "catalog/index.rs": {
+            "hit": 188,
+            "total": 202,
+            "percent": 93.1
+          },
+          "catalog/mod.rs": {
+            "hit": 250,
+            "total": 289,
+            "percent": 86.5
+          },
+          "catalog/results/coverage.rs": {
+            "hit": 129,
+            "total": 230,
+            "percent": 56.1
+          },
+          "catalog/results/mod.rs": {
+            "hit": 208,
+            "total": 288,
+            "percent": 72.2
+          },
+          "catalog/results/operations.rs": {
+            "hit": 170,
+            "total": 211,
+            "percent": 80.6
+          },
+          "catalog/results/page.rs": {
+            "hit": 45,
+            "total": 69,
+            "percent": 65.2
+          },
+          "catalog/results/stream.rs": {
+            "hit": 43,
+            "total": 50,
+            "percent": 86
+          },
+          "coordinator.rs": {
+            "hit": 40,
+            "total": 1170,
+            "percent": 3.4
+          },
+          "database.rs": {
+            "hit": 0,
+            "total": 262,
+            "percent": 0
+          },
+          "dispatch.rs": {
+            "hit": 0,
+            "total": 372,
+            "percent": 0
+          },
+          "evidence.rs": {
+            "hit": 0,
+            "total": 101,
+            "percent": 0
+          },
+          "jobs.rs": {
+            "hit": 0,
+            "total": 226,
+            "percent": 0
+          },
+          "journal.rs": {
+            "hit": 0,
+            "total": 271,
+            "percent": 0
+          },
+          "leases/docker.rs": {
+            "hit": 0,
+            "total": 268,
+            "percent": 0
+          },
+          "leases/mod.rs": {
+            "hit": 0,
+            "total": 516,
+            "percent": 0
+          },
+          "lib.rs": {
+            "hit": 10,
+            "total": 50,
+            "percent": 20
+          },
+          "pairing.rs": {
+            "hit": 0,
+            "total": 59,
+            "percent": 0
+          },
+          "reports.rs": {
+            "hit": 0,
+            "total": 192,
+            "percent": 0
+          },
+          "repository.rs": {
+            "hit": 0,
+            "total": 67,
+            "percent": 0
+          },
+          "runtime.rs": {
+            "hit": 0,
+            "total": 626,
+            "percent": 0
+          },
+          "semantic.rs": {
+            "hit": 0,
+            "total": 121,
+            "percent": 0
+          },
+          "worker.rs": {
+            "hit": 0,
+            "total": 599,
+            "percent": 0
+          }
+        }
+      }
+    },
+    "registered": 359,
+    "called": [
+      "catalog_manage",
+      "catalog_search",
+      "catalog_usage",
+      "find",
+      "job_get",
+      "result_read",
+      "test_run",
+      "test_targets",
+      "workspace_create",
+      "workspace_list",
+      "workspace_read",
+      "workspace_write"
+    ],
+    "schemaDiff": {
+      "added": [],
+      "removed": [],
+      "changed": [
+        "test_targets",
+        "test_run",
+        "service_env_plan",
+        "service_env_save",
+        "service_env_status",
+        "service_env_request",
+        "tla_path"
+      ],
+      "testRunAdded": [
+        "service_lease",
+        "postgres",
+        "remote_run",
+        "remote_history",
+        "remote_after",
+        "remote_cancel"
+      ],
+      "testRunRemoved": []
+    }
+  },
+  "worker": {
+    "total": 99,
+    "passed": 93,
+    "cases": {
+      "identity/anonymous": "pass",
+      "identity/expired": "pass",
+      "identity/disabled": "pass",
+      "identity/reader discovery": "pass",
+      "identity/story pin": "pass",
+      "identity/bound user": "pass",
+      "identity/default permitted env": "pass",
+      "identity/explicit env": "pass",
+      "identity/other tool": "pass",
+      "identity/admin tool": "pass",
+      "identity/admin can list": "pass",
+      "indexed/\"parcel\"": "pass",
+      "indexed/\"PG: CITTÀ\"": "pass",
+      "indexed/\"kafka: sent\"": "pass",
+      "indexed/\"pg: parcel id\"": "pass",
+      "indexed/\"pg: parcel\\tid\"": "pass",
+      "indexed/no match": "pass",
+      "indexed/limited": "pass",
+      "indexed/unknown generation": "pass",
+      "stream/\"parcel\"": "pass",
+      "stream/\"PG: CITTÀ\"": "pass",
+      "stream/\"kafka: sent\"": "pass",
+      "stream/\"pg: parcel id\"": "pass",
+      "stream/\"pg: parcel\\tid\"": "pass",
+      "stream/no match": "pass",
+      "stream/limited": "pass",
+      "stream/unknown generation": "pass",
+      "stream/last unterminated line": "pass",
+      "stream/explicit page size": "pass",
+      "stream/zero uses schema default": "pass",
+      "stream/incomplete": "pass",
+      "indexed/only sqlite search": "pass",
+      "indexed/only sqlite find": {
+        "expected": [
+          "kafka parcel.sent 3: id"
+        ],
+        "actual": [
+          "(catalog for archive is empty: call catalog_sync with env=\"archive\" first)"
+        ]
+      },
+      "indexed/history": "pass",
+      "indexed/next-line character": {
+        "expected": [],
+        "actual": [
+          {
+            "line": "pg billing shop.parcel ~2: città text, id int"
+          },
+          {
+            "line": "kafka parcel.sent 3: id"
+          },
+          {
+            "line": "pg billing shop.links ~1: id int | used by: svc parcel(read)"
+          }
+        ]
+      },
+      "indexed/first page": "pass",
+      "indexed/cursor matches v1": "pass",
+      "indexed/continue across ranks": "pass",
+      "indexed/change query": "pass",
+      "indexed/change generation": "pass",
+      "indexed/usage billing:shop.parcel": "pass",
+      "indexed/usage parcel": "pass",
+      "indexed/usage freight": "pass",
+      "indexed/usage other:parcel": "pass",
+      "result/v1 continuation": "pass",
+      "result/empty summary": "pass",
+      "result/page source partial": "pass",
+      "result/whole": "pass",
+      "result/escaped pointer": "pass",
+      "result/utf8 pages": "pass",
+      "result/sum": "pass",
+      "result/min": "pass",
+      "result/max": "pass",
+      "result/avg": "pass",
+      "result/count": "pass",
+      "result/summary": "pass",
+      "result/project": "pass",
+      "result/exact type": "pass",
+      "result/null match": "pass",
+      "result/foreign story": "pass",
+      "result/foreign principal": "pass",
+      "result/absent field": "pass",
+      "result/non numeric": "pass",
+      "result/count with field": "pass",
+      "result/fields plus sum": "pass",
+      "execution/default available": "pass",
+      "execution/no draft": "pass",
+      "worker/default for second authorized user": {
+        "expected": true,
+        "actual": false
+      },
+      "worker/explicit grant": "pass",
+      "worker/no host postgres": {
+        "expected": false,
+        "actual": true
+      },
+      "worker/unsupported postgres probe": "pass",
+      "worker/readiness": "pass",
+      "execution/create": "pass",
+      "worker/no laptop": "pass",
+      "worker/restricted": "pass",
+      "execution/green": "pass",
+      "execution/red": "pass",
+      "execution/list own workspace": "pass",
+      "execution/list independent story": "pass",
+      "execution/reject stale edit": "pass",
+      "execution/rerun all": "pass",
+      "execution/skip": "pass",
+      "execution/todo": {
+        "expected": [
+          "all-tests-skipped",
+          0,
+          0,
+          1
+        ],
+        "actual": [
+          "failed",
+          0,
+          1,
+          0
+        ]
+      },
+      "execution/nested": "pass",
+      "execution/retained cases": "pass",
+      "execution/job only poll": "pass",
+      "execution/job": "pass",
+      "execution/job story": "pass",
+      "execution/workspace story": "pass",
+      "worker/history before restart": "pass",
+      "restart/poll original job": "pass",
+      "restart/result": "pass",
+      "restart/workspace": "pass",
+      "worker/history after restart": "pass",
+      "reload/revocation": "pass",
+      "reload/unrelated grant": "pass",
+      "worker/policy change visible": "pass",
+      "worker/stale targets for peer": {
+        "expected": false,
+        "actual": true
+      },
+      "worker/stale probe for peer": "pass"
+    },
+    "coverage": {
+      "javascript": {
+        "functions": {
+          "hit": 883,
+          "total": 2597,
+          "percent": 34
+        },
+        "selected": {
+          "lib/access.js": {
+            "hit": 22,
+            "total": 23,
+            "percent": 95.7
+          },
+          "lib/catalog-store.js": {
+            "hit": 5,
+            "total": 18,
+            "percent": 27.8
+          },
+          "lib/results.js": {
+            "hit": 17,
+            "total": 27,
+            "percent": 63
+          },
+          "lib/jobs.js": {
+            "hit": 28,
+            "total": 39,
+            "percent": 71.8
+          },
+          "lib/testrun.js": {
+            "hit": 32,
+            "total": 81,
+            "percent": 39.5
+          },
+          "lib/workspace.js": {
+            "hit": 38,
+            "total": 64,
+            "percent": 59.4
+          },
+          "lib/catalog.js": {
+            "hit": 1,
+            "total": 12,
+            "percent": 8.3
+          },
+          "lib/chat-context.js": {
+            "hit": 4,
+            "total": 14,
+            "percent": 28.6
+          },
+          "lib/native-catalog.js": {
+            "hit": 4,
+            "total": 5,
+            "percent": 80
+          },
+          "lib/tools.js": {
+            "hit": 47,
+            "total": 167,
+            "percent": 28.1
+          },
+          "lib/native-runner.js": {
+            "hit": 20,
+            "total": 31,
+            "percent": 64.5
+          },
+          "lib/test-targets.js": {
+            "hit": 18,
+            "total": 25,
+            "percent": 72
+          },
+          "lib/config.js": {
+            "hit": 45,
+            "total": 72,
+            "percent": 62.5
+          }
+        }
+      },
+      "rust": {
+        "binaries": [
+          "dt",
+          "dt-worker"
+        ],
+        "functions": {
+          "hit": 386,
+          "total": 798,
+          "percent": 48.4
+        },
+        "lines": {
+          "hit": 3436,
+          "total": 7196,
+          "percent": 47.7
+        },
+        "files": {
+          "admission.rs": {
+            "hit": 149,
+            "total": 217,
+            "percent": 68.7
+          },
+          "artifacts.rs": {
+            "hit": 185,
+            "total": 225,
+            "percent": 82.2
+          },
+          "bin/dt-worker.rs": {
+            "hit": 6,
+            "total": 6,
+            "percent": 100
+          },
+          "bin/dt.rs": {
+            "hit": 17,
+            "total": 23,
+            "percent": 73.9
+          },
+          "broker.rs": {
+            "hit": 7,
+            "total": 298,
+            "percent": 2.3
+          },
+          "broker/audit.rs": {
+            "hit": 0,
+            "total": 47,
+            "percent": 0
+          },
+          "broker/interface.rs": {
+            "hit": 0,
+            "total": 53,
+            "percent": 0
+          },
+          "broker/network.rs": {
+            "hit": 0,
+            "total": 88,
+            "percent": 0
+          },
+          "catalog/index.rs": {
+            "hit": 188,
+            "total": 202,
+            "percent": 93.1
+          },
+          "catalog/mod.rs": {
+            "hit": 250,
+            "total": 289,
+            "percent": 86.5
+          },
+          "catalog/results/coverage.rs": {
+            "hit": 129,
+            "total": 230,
+            "percent": 56.1
+          },
+          "catalog/results/mod.rs": {
+            "hit": 208,
+            "total": 288,
+            "percent": 72.2
+          },
+          "catalog/results/operations.rs": {
+            "hit": 170,
+            "total": 211,
+            "percent": 80.6
+          },
+          "catalog/results/page.rs": {
+            "hit": 45,
+            "total": 69,
+            "percent": 65.2
+          },
+          "catalog/results/stream.rs": {
+            "hit": 43,
+            "total": 50,
+            "percent": 86
+          },
+          "coordinator.rs": {
+            "hit": 693,
+            "total": 1170,
+            "percent": 59.2
+          },
+          "database.rs": {
+            "hit": 12,
+            "total": 262,
+            "percent": 4.6
+          },
+          "dispatch.rs": {
+            "hit": 277,
+            "total": 372,
+            "percent": 74.5
+          },
+          "evidence.rs": {
+            "hit": 93,
+            "total": 101,
+            "percent": 92.1
+          },
+          "jobs.rs": {
+            "hit": 137,
+            "total": 226,
+            "percent": 60.6
+          },
+          "journal.rs": {
+            "hit": 192,
+            "total": 271,
+            "percent": 70.8
+          },
+          "leases/docker.rs": {
+            "hit": 0,
+            "total": 268,
+            "percent": 0
+          },
+          "leases/mod.rs": {
+            "hit": 0,
+            "total": 516,
+            "percent": 0
+          },
+          "lib.rs": {
+            "hit": 45,
+            "total": 50,
+            "percent": 90
+          },
+          "pairing.rs": {
+            "hit": 0,
+            "total": 59,
+            "percent": 0
+          },
+          "reports.rs": {
+            "hit": 113,
+            "total": 192,
+            "percent": 58.9
+          },
+          "repository.rs": {
+            "hit": 0,
+            "total": 67,
+            "percent": 0
+          },
+          "runtime.rs": {
+            "hit": 119,
+            "total": 626,
+            "percent": 19
+          },
+          "semantic.rs": {
+            "hit": 0,
+            "total": 121,
+            "percent": 0
+          },
+          "worker.rs": {
+            "hit": 358,
+            "total": 599,
+            "percent": 59.8
+          }
+        }
+      }
+    },
+    "registered": 359,
+    "called": [
+      "catalog_manage",
+      "catalog_search",
+      "catalog_usage",
+      "find",
+      "job_get",
+      "result_read",
+      "test_run",
+      "test_targets",
+      "workspace_create",
+      "workspace_list",
+      "workspace_read",
+      "workspace_write"
+    ],
+    "schemaDiff": {
+      "added": [],
+      "removed": [],
+      "changed": [
+        "test_targets",
+        "test_run",
+        "service_env_plan",
+        "service_env_save",
+        "service_env_status",
+        "service_env_request",
+        "tla_path"
+      ],
+      "testRunAdded": [
+        "service_lease",
+        "postgres",
+        "remote_run",
+        "remote_history",
+        "remote_after",
+        "remote_cancel"
+      ],
+      "testRunRemoved": [
+        "coverage",
+        "coverage_base",
+        "db",
+        "ddl_path",
+        "fixture_path",
+        "fixture_runtime",
+        "fixture_template",
+        "fixture_bindings",
+        "allow_incomplete",
+        "behavior",
+        "joern",
+        "check",
+        "fix"
+      ]
+    }
+  },
+  "differences": [
+    "stream/zero uses schema default",
+    "indexed/next-line character"
+  ]
+}
