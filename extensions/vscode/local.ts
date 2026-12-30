@@ -7,6 +7,7 @@ import {realpath,stat} from 'node:fs/promises'
 import {setTimeout as delay} from 'node:timers/promises'
 import {client,Action} from './client'
 const {install}=require('./runtime.cjs')
+const {startupFailure}=require('./startup.cjs')
 const key='localConfigFolder'
 const w=vscode.window
 
@@ -88,18 +89,26 @@ export function desktop(context:vscode.ExtensionContext,port:number):Action {
       const env={...process.env,DT_PORT:String(port)}
       for(const name of ['HOME','CONFIG_DIR','CACHE_DIR','REPOS_DIR','PASSPORTS_DIR','PLUGINS_DIR','SCRIPTS_DIR','VIEWS_DIR','WORK_DIR','BUILD_DIR'])
         delete (env as NodeJS.ProcessEnv)['DT_'+name]
-      const proc=child=spawn(exe,['--config',home],{cwd:home,env,stdio:'ignore',windowsHide:true})
+      const proc=child=spawn(exe,['--config',home],{cwd:home,env,stdio:['ignore','ignore','pipe'],windowsHide:true})
       let error:Error|undefined
       proc.once('error',e=>{error=e})
-      proc.once('close',()=>{if(child===proc)child=undefined})
-      for(let i=0;i<200;i++){
-        await delay(150)
-        controller.signal.throwIfAborted()
-        if(error)throw error
-        if(proc.exitCode!==null||proc.signalCode)break
-        if(await listening())return invoke
+      let log='',ended=false
+      const capture=(chunk:string)=>{log=(log+chunk).slice(-8192)}
+      proc.stderr.setEncoding('utf8').on('data',capture)
+      proc.once('close',()=>{ended=true;if(child===proc)child=undefined})
+      try{
+        for(let i=0;i<200;i++){
+          await delay(150)
+          controller.signal.throwIfAborted()
+          if(error)throw error
+          if(ended)break
+          if(await listening())return invoke
+        }
+        throw Error(startupFailure(log,port,proc.exitCode??proc.signalCode))
+      }finally{
+        proc.stderr.off('data',capture)
+        proc.stderr.resume()
       }
-      throw Error('dt could not start on port '+port+'. Check config.json and the local profile, or run dt --config with this folder for diagnostics.')
     }catch(e){await stop();throw e}
     finally{abort=undefined}
   }

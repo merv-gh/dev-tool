@@ -63,8 +63,8 @@ async function main(){
   probe.listen(port,'127.0.0.1')
   await once(probe,'listening')
   await new Promise(resolve=>probe.close(resolve))
-  fs.writeFileSync(config,JSON.stringify({envs:{local:{},empty:{}},tools:{starters:false},files:{test:{path:'${FIXTURE_PATH}'}}}))
-  fs.writeFileSync(path.join(root,'.env'),'FIXTURE_PATH=cache/local/kafka\n')
+  fs.writeFileSync(config,JSON.stringify({envs:{local:{},empty:{}},server:{apiKey:'${DT_API_KEY}'},tools:{starters:false},files:{test:{path:'${FIXTURE_PATH}'}}}))
+  fs.writeFileSync(path.join(root,'.env'),'DT_API_KEY=\nFIXTURE_PATH=cache/local/kafka\n')
   dt=spawn(binary,['--config',config],{env:{...env,DT_PORT:String(port)},stdio:['ignore','ignore','pipe']})
   let log=''
   dt.stderr.on('data',chunk=>{log=(log+chunk).slice(-1000)})

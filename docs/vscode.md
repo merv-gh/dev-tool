@@ -25,6 +25,18 @@ The extension remembers the folder in its local VS Code profile. The existing dt
 
 On later launches the extension starts dt automatically, or reuses the process serving that home. It reports a conflict if another config is already using the port. **Stop Local dt** turns off automatic startup and stops only the process this window started. Closing the owning window also stops that process. For multiple windows or agents that need to stay connected independently of the editor, use a separately managed process.
 
+### Troubleshooting local startup
+
+If setup reports that a server requires authentication, check **Dev Tool › MCP Port** in User Settings. Pick a free port, reload the window and run setup again. The desktop extension checks that port for a running MCP server before starting one.
+
+To check startup independently of your service settings, create a new folder with only this `config.json` and select it in **Set Up Local dt…**.
+
+```json
+{"envs":{"local":{}},"server":{"securityProfile":"local"}}
+```
+
+If this works, check the original profile. Personal mode uses a local config without server credentials, legacy test targets or a runner URL. Keep any protected installation in its own folder. In v0.3.4 the example's `server.apiKey` placeholder prevents startup even with an explicitly blank `DT_API_KEY=`. For a local-only copy with no key, omit that property. Keep database and service credentials in the sibling `.env`.
+
 ### Windows x64
 
 Install `dev-tool-workspaces-win32-x64.vsix` in desktop VS Code for a fully offline installation of dt. The small release VSIX also supports downloading the Windows executable on first use. Choose a folder such as `C:\Users\me\dev-tool`. Spaces are fine. You can paste the path without quotes. Install Git for Windows if you need to create or open Git checkouts. You do not need WSL, Docker, Node or a separate web UI to run dt.

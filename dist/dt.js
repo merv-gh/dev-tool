@@ -18475,7 +18475,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "43d39e22dcc084d77bb5931061f42929cc4a104560b41a303e51b6ce4fbefe62",
+      sourceDigest: "c9487ae61ae3a8e095e0cbaa6097bc49e0923c27e3d96a51c27ca8b64848a58b",
       machines: [
         {
           id: "IO.atomic-file",
@@ -73687,8 +73687,10 @@ var require_personal = __commonJS({
     };
     function settings() {
       const snapshot = C.load(), server = C.getServer();
-      if (snapshot.format !== "config.json" || snapshot.linkedRoot || server.securityProfile !== "local" || server.apiKey || server.accessTokens.length || snapshot.raw.server?.apiKey || snapshot.raw.server?.securityProfile === "team" || C.generation().lastError)
-        throw Error("Personal mode requires an unprotected local config.json. Use the existing launcher for protected profiles.");
+      const key = snapshot.raw.server?.apiKey;
+      const blankTemplate = key === "${DT_API_KEY}" && snapshot.lookup()("DT_API_KEY") === "";
+      const reason = snapshot.format !== "config.json" || C.generation().lastError ? "invalid config.json" : snapshot.linkedRoot ? "linked config" : server.securityProfile !== "local" || snapshot.raw.server?.securityProfile === "team" ? "team security profile" : server.accessTokens.length ? "server.accessTokens" : server.apiKey || key && !blankTemplate ? "server.apiKey or DT_API_KEY" : null;
+      if (reason) throw Error("Personal mode requires an unprotected local config.json (" + reason + "). Use the existing launcher for protected profiles.");
       const tests = C.getTests();
       if (tests.runnerUrl || Object.keys(tests.targets).length)
         throw Error("Legacy test targets and runner URLs require the existing launcher");
@@ -95168,7 +95170,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "43d39e22dcc084d77bb5931061f42929cc4a104560b41a303e51b6ce4fbefe62";
+      if (true) return "c9487ae61ae3a8e095e0cbaa6097bc49e0923c27e3d96a51c27ca8b64848a58b";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");

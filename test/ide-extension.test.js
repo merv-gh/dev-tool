@@ -78,3 +78,28 @@ test('all eleven native views share the same container and expose actions throug
   for(const id of ['compare','addStep','createScript','sync','openNote','history','environment','search','attach'])
     assert.ok(commands.has(command(id)),id);
 });
+
+test('desktop startup reports a safe cause, without config contents or raw process output',()=>{
+  const {startupFailure}=require('../extensions/vscode/startup.cjs');
+  const message=log=>startupFailure('secret=never-show\n'+log+'\nError: MCP server exited',4400,1);
+  assert.match(message('Personal mode requires an unprotected local config.json (server.apiKey or DT_API_KEY).'),/DT_API_KEY/);
+  assert.match(message('Legacy test targets and runner URLs require the existing launcher'),/tests.targets/);
+  assert.match(message('Error: expected value at line 5 column 11'),/config.json at line 5, column 11/);
+  assert.match(message('listen EADDRINUSE'),/Port 4400 is already in use/);
+  assert.doesNotMatch(message('unknown problem'),/never-show|unknown problem|4400/);
+  assert.match(startupFailure('',4400,null),/Timed out/);
+});
+
+test('protected MCP on the desktop port is identified before any launch',async t=>{
+  const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'dt-ide-probe-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const outfile=path.join(dir,'client.cjs');
+  require('esbuild').buildSync({entryPoints:[path.resolve(__dirname,'../extensions/vscode/client.ts')],outfile,platform:'node',bundle:true});
+  const server=require('node:http').createServer((req,res)=>{res.writeHead(403);res.end('secret from another service');});
+  server.listen(0,'127.0.0.1');
+  t.after(()=>server.close());
+  await require('node:events').once(server,'listening');
+  const port=server.address().port;
+  await assert.rejects(require(outfile).client(port,'')('configHome'),err=>
+    err.message.includes('server on port '+port+' requires authentication')&&err.message.includes('devTool.mcpPort')&&!err.message.includes('secret'));
+});

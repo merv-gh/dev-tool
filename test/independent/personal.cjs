@@ -90,6 +90,27 @@ test('local MCP, registry, cache, real build and restart',async t=>{
   await f.stop();await f.start();
   assert.match(JSON.stringify(await f.call('result_read',{id:run.view.split('/').at(-1),all:true})),/passed/);
 });
+test('shipped config and blank example API key start in personal mode',async t=>{
+  const f=await fixture(t);
+  for(const name of ['config.json','.env']){
+    const source=name==='config.json'?'config.example.json':'.env.example';
+    f.write(name,fs.readFileSync(path.resolve(__dirname,'../..',source),'utf8'));
+  }
+  await f.start(f.home);
+  assert.deepEqual((await f.rpc('tools/list')).tools.map(x=>x.name),['dt']);
+});
+test('a configured API key, team profile or access token still requires the protected launcher',async t=>{
+  for(const [server,env] of [
+    [{apiKey:'${DT_API_KEY}'},'DT_API_KEY=fixture-only'],
+    [{apiKey:'fixture-only'},''],
+    [{apiKey:'${OTHER_REQUIRED_KEY}'},''],
+    [{accessTokens:[{id:'viewer',token:'fixture-only-test-token'}]},'']
+  ]){
+    const f=await fixture(t,{server});
+    f.write('.env',env);
+    await assert.rejects(f.start(),/unprotected local/);
+  }
+});
 test('refuse protected profile',async t=>{
   const f=await fixture(t,{server:{securityProfile:'team'}});
   await assert.rejects(f.start(),/unprotected local/);

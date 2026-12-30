@@ -24,6 +24,8 @@ function post(target:RequestOptions, body:object, session?:string):Promise<{data
       res.on('end',()=>{
         try{
           if(res.statusCode===202)return resolve({data:null})
+          if(!target.socketPath&&(body as any).method==='initialize'&&(res.statusCode===401||res.statusCode===403))
+            throw Error('A server on port '+target.port+' requires authentication. Local dt needs its own port. Change devTool.mcpPort in User Settings and reload the window.')
           const data=JSON.parse(Buffer.concat(chunks).toString())
           if(res.statusCode!==200 || data.error)throw Error(data.error?.message||data.error||'dev-tool request failed')
           resolve({data,session:res.headers['mcp-session-id'] as string|undefined})
