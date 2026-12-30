@@ -49,10 +49,10 @@ async function fixture(t,extra={},env={}) {
     }
   }
   t.after(async()=>{await stop();fs.rmSync(home,{recursive:true,force:true});});
-  async function start(){
+  async function start(config=file){
     const clean={PATH:process.env.PATH,HOME:home,TMPDIR:home,DT_PORT:String(port),DT_LOG:'quiet',...env};
     if(process.platform==='win32')Object.assign(clean,{SystemRoot:process.env.SystemRoot,TEMP:os.tmpdir()});
-    child=spawn(binary,['--config',file],{cwd:home,env:clean,stdio:['ignore','ignore','pipe']});
+    child=spawn(binary,['--config',config],{cwd:home,env:clean,stdio:['ignore','ignore','pipe']});
     child.stderr.on('data',d=>{log+=d;});
     for(let i=0;i<250 && child.exitCode===null;i++){
       try {await rpc('ping');return;}catch{await delay(60);}
@@ -61,6 +61,18 @@ async function fixture(t,extra={},env={}) {
   }
   return {url,home,start,stop,call,rpc,write};
 }
+test('config directory and config.json share the same home and sibling .env',async t=>{
+  const f=await fixture(t,{files:{receipts:{type:'local',path:'${RECEIPTS}'}}});
+  f.write('.env','RECEIPTS=./test receipts\n');
+  f.write('test receipts/from-dotenv.txt','ok');
+  for(const name of [f.home,'config.json']){
+    await f.start(name);
+    const home=(await f.rpc('dev-tool/ide',{action:'configHome'})).value;
+    assert.equal(fs.realpathSync(home),fs.realpathSync(f.home));
+    assert.match(JSON.stringify(await f.call('files_list',{store:'receipts'})),/from-dotenv.txt/);
+    await f.stop();
+  }
+});
 test('local MCP, registry, cache, real build and restart',async t=>{
   const f=await fixture(t);
   await f.start();

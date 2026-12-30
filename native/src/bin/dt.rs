@@ -15,7 +15,7 @@ async fn main() -> anyhow::Result<()> {
             println!("{}", dt_executor::nonce());
             Ok(())
         }
-        _ => anyhow::bail!("usage: dt [--config FILE|up|token|init SSH_ALIAS]"),
+        _ => anyhow::bail!("usage: dt [--config FILE_OR_FOLDER|up|token|init SSH_ALIAS]"),
     }
 }
 

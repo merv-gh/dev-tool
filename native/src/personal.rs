@@ -3,13 +3,24 @@ use anyhow::{Context, Result, ensure};
 use std::{env, path::PathBuf};
 use tokio::process::Command;
 
-pub async fn start(file: PathBuf) -> Result<()> {
-    let path = file.canonicalize().context("open config.json")?;
+pub async fn start(input: PathBuf) -> Result<()> {
+    let path = if input.is_dir() {
+        input.join("config.json")
+    } else {
+        input
+    };
     ensure!(
-        path.is_file() && path.file_name().unwrap() == "config.json",
-        "expected a path to config.json"
+        path.is_file() && path.file_name().is_some_and(|name| name == "config.json"),
+        "expected config.json or a folder containing config.json"
     );
-    let home = path.parent().unwrap();
+    // Keep sibling .env files and data with the selected directory even if
+    // config.json itself is a symlink.
+    let directory = env::current_dir()?.join(path);
+    let home = &directory
+        .parent()
+        .unwrap()
+        .canonicalize()
+        .context("open config folder")?;
     let (mut node, script, _runtime) = runtime()?;
     let port = env::var("DT_PORT")
         .unwrap_or_else(|_| "4000".into())
