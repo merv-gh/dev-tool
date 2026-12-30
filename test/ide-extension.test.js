@@ -13,10 +13,42 @@ test('live extension ships all built-in palette commands and no preview data', t
   assert.equal(manifest.devToolPreview,undefined);
   assert.equal(manifest.capabilities.untrustedWorkspaces.supported,false);
   assert.deepEqual(fs.readdirSync(output).sort(),['context.svg','extension.js','package.json']);
+  const port=manifest.contributes.configuration.properties['devTool.mcpPort'];
+  assert.equal(port.default,4000);
+  assert.equal(port.scope,'application');
   const commands=manifest.contributes.commands.map(c=>c.command);
   const views=fs.readdirSync(path.resolve(__dirname,'../web/views')).filter(n=>n.endsWith('.html')).map(n=>'devTool.view.'+n.slice(0,-5));
   assert.deepEqual(commands.filter(c=>c.startsWith('devTool.view.')).sort(),views.sort());
   for(const name of ['switchWorkspace','selectContext','refresh','browseScripts','runPlaybook'])
     assert.ok(commands.includes('devTool.'+name));
   assert.equal(new Set(commands).size,commands.length);
+});
+
+test('desktop client waits for MCP initialization and never replays a dropped run',async t=>{
+  const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'dt-ide-client-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const outfile=path.join(dir,'client.cjs');
+  require('esbuild').buildSync({entryPoints:[path.resolve(__dirname,'../extensions/vscode/client.ts')],
+    outfile,platform:'node',bundle:true});
+  const calls=[];
+  const server=require('node:http').createServer(async(req,res)=>{
+    let body='';
+    for await(const chunk of req)body+=chunk;
+    const {id,method,params}=JSON.parse(body);
+    calls.push([method,params?.action,req.headers['mcp-session-id']]);
+    if(method==='notifications/initialized'){res.writeHead(202);return res.end();}
+    if(params?.action==='run')return res.destroy();
+    res.setHeader('mcp-session-id','local-test');
+    const result=method==='initialize'?{serverInfo:{name:'dt'},capabilities:{experimental:{'dev-tool/ide':{version:1}}}}:{value:[]};
+    res.end(JSON.stringify({jsonrpc:'2.0',id,result}));
+  });
+  server.listen(0,'127.0.0.1');
+  t.after(()=>server.close());
+  await require('node:events').once(server,'listening');
+  const desktop=require(outfile).client(server.address().port,'');
+  await assert.rejects(desktop('run'),/socket hang up|reset/i);
+  assert.deepEqual(await desktop('workspaces'),[]);
+  assert.deepEqual(calls.map(c=>c[0]),['initialize','notifications/initialized','dev-tool/ide',
+    'initialize','notifications/initialized','dev-tool/ide']);
+  assert.deepEqual(calls.filter(c=>c[1]==='run'),[['dev-tool/ide','run','local-test']]);
 });

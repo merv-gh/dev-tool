@@ -1,5 +1,7 @@
 # Dev-tool in code-server
 
+For a local checkout, start with [desktop VS Code and the local dt binary](vscode.md).
+
 Open an existing dev-tool checkout in the native Explorer. Use the Dev-tool sidebar for task files, saved playbooks and recorded runs. A checkout can have several contexts, and a context can link several checkouts.
 
 ![Live code-server showing the checkout, playbook and a failed ledger check](screenshots/workspace-live-run.png)

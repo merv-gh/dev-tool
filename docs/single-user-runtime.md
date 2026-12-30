@@ -12,6 +12,8 @@ Start the laptop binary with the existing config. With no workers configured thi
 dt --config ~/dev-tool/config.json
 ```
 
+The [desktop VS Code extension](vscode.md) connects directly to this process. Install its VSIX once and use **Dev-tool: Switch Workspace…**.
+
 Register `http://127.0.0.1:4000/mcp` as a Streamable HTTP server. Set `DT_PORT` to change the laptop port. This listener serves only MCP. For a retained view, pass its final URL component as `id` to `result_read`. Use the legacy launcher if you want the admin site and HTML views.
 
 To build the standalone executable from this branch, use Rust and an official Node 24 installation with its license file. Run these from the root of a fresh checkout.

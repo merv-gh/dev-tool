@@ -1,7 +1,7 @@
 import * as vscode from 'vscode'
 import {execFile} from 'node:child_process'
 import {realpathSync} from 'node:fs'
-import {invoke,Action,Workspace,TaskContext} from './client'
+import {client,Action,Workspace,TaskContext} from './client'
 import {isDeepStrictEqual} from 'node:util'
 import {createHash} from 'node:crypto'
 
@@ -79,6 +79,7 @@ class Files implements vscode.FileSystemProvider {
 
 export function workspaces(context:vscode.ExtensionContext, preview:Preview|undefined,
   show:(key:string,title:string,html:string)=>void) {
+  const invoke=client(vscode.workspace.getConfiguration('devTool').get<number>('mcpPort',4000))
   let active: Workspace|undefined, selected: TaskContext|undefined
   const discover=async ():Promise<Workspace[]>=>preview?preview.tasks.map(t=>({...t,contexts:[t],repo:'payments',ref:'main'})):invoke('workspaces')
   const call:Action=async(action,args={})=>{
@@ -119,7 +120,9 @@ export function workspaces(context:vscode.ExtensionContext, preview:Preview|unde
       onDidChangeTreeData:refresh.event,
       async getChildren(parent) {
         if(parent)return parent.children||[]
-        await loading
+        try{await loading}catch(error){
+          return [{label:(error as Error).message,kind:'retry'}]
+        }
         if(!active)return [{label:'Switch Workspace…',kind:'switch'}]
         if(!selected)return [{label:'Select or create task context…',kind:'select'}]
         const {notes,playbooks,runs}=await call('list')
@@ -141,7 +144,8 @@ export function workspaces(context:vscode.ExtensionContext, preview:Preview|unde
         const item=new vscode.TreeItem(row.label,row.children?vscode.TreeItemCollapsibleState.Expanded:vscode.TreeItemCollapsibleState.None)
         item.contextValue=row.kind
         const action=(command:string,title:string)=>({command,title,arguments:[row.file]})
-        if(row.kind==='switch')item.command=action('devTool.switchWorkspace','Switch Workspace')
+        if(row.kind==='retry')item.command=action('devTool.refresh','Retry')
+        else if(row.kind==='switch')item.command=action('devTool.switchWorkspace','Switch Workspace')
         else if(row.kind==='select')item.command=action('devTool.selectContext','Select Task Context')
         else if(row.kind==='browse')item.command=action('devTool.browseScripts','Open Saved Playbook')
         else if(row.kind==='task'){
@@ -177,7 +181,8 @@ export function workspaces(context:vscode.ExtensionContext, preview:Preview|unde
     }))
     if(!options.length)throw Error('No checkouts. Create or open a workspace in dev-tool first.')
     const target=await vscode.window.showQuickPick(options,{title:'Switch Workspace',placeHolder:'Choose a task workspace',matchOnDetail:true})
-    if(!target||target.task.id===active?.id)return
+    if(!target)return
+    if(target.task.id===active?.id)return reload()
     requireClean()
     await vscode.commands.executeCommand('vscode.openFolder',vscode.Uri.file(target.task.folder),{forceReuseWindow:true})
   })

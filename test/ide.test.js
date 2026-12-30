@@ -7,6 +7,10 @@ process.env.DT_HOME=home;
 fs.writeFileSync(path.join(home,'config.json'),JSON.stringify({envs:{dev:{}}}));
 const T=require('../lib/tools'), W=require('../lib/workspace'), {request}=require('../lib/ide');
 let workspace,other,context,session;
+const clientPath=path.join(home,'ide-client.cjs');
+require('esbuild').buildSync({entryPoints:[path.resolve(__dirname,'../extensions/vscode/client.ts')],
+  outfile:clientPath,platform:'node',bundle:true});
+const {client}=require(clientPath);
 test.before(async()=>{
   workspace=(await T.call('workspace_create',{name:'payments'})).id;
   other=(await T.call('workspace_create',{name:'payments'})).id;
@@ -46,19 +50,14 @@ test('exact scripts, shared discovery, revision conflicts and nested files',asyn
   await assert.rejects(request(save),/changed/);
   await assert.rejects(request({...session,action:'read',file:'playbooks/check.json'}),/Exact/);
 });
-test('private IPC does not expose IDE operations to the MCP listener',async t=>{
+test('the container client uses its private socket and /ide is never a TCP route',async t=>{
   const socket=path.join(home,'ide.sock');
   process.env.DT_IDE_SOCKET=socket;
   const srv=require('../server').personal(0);
   t.after(()=>{srv.close();delete process.env.DT_IDE_SOCKET;});
   await require('node:events').once(srv,'listening');
-  const response=await new Promise((resolve,reject)=>{
-    const req=require('node:http').request({socketPath:socket,method:'POST',path:'/ide'}, res=>{
-      let body='';res.on('data',d=>body+=d);res.on('end',()=>resolve(JSON.parse(body)));
-    });
-    req.on('error',reject);req.end(JSON.stringify({action:'workspaces'}));
-  });
-  assert.equal(response.value.length,2);
+  // The TCP port is deliberately unused when a socket is set.
+  assert.equal((await client(0,socket)('workspaces')).length,2);
   assert.equal(fs.statSync(socket).mode&0o777,0o600);
   assert.equal((await fetch('http://127.0.0.1:'+srv.address().port+'/ide',{method:'POST'})).status,404);
 });
@@ -145,6 +144,13 @@ test('personal MCP serves desktop VS Code and regular dt calls on one port witho
   const save={...args,action:'save',revision,content:'Desktop edit'};
   assert.ok((await rpc('dev-tool/ide',save)).result.value.revision);
   assert.match((await rpc('dev-tool/ide',save)).error.message,/changed/);
+  const desktop=client(srv.address().port,'');
+  const [inventory,document]=await Promise.all([
+    desktop('list',session),desktop('read',args)
+  ]);
+  assert.ok(inventory.notes.includes(args.file));
+  assert.equal(document.content,save.content);
+  await assert.rejects(desktop('save',save),/changed/);
   const read=await rpc('tools/call',{name:'dt',arguments:{name:'context_read',arguments:{id:context,path:'progress.md'}}});
   assert.equal(JSON.parse(read.result.content[0].text).content,save.content);
   assert.match((await rpc('dev-tool/ide',{action:'workspaces'},{origin:'https://example.invalid'})).error,/local MCP/);
@@ -156,4 +162,5 @@ test('standard server does not offer the personal IDE extension',async t=>{
   const res=await fetch('http://127.0.0.1:'+srv.address().port+'/mcp',{method:'POST',
     headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'dev-tool/ide',params:{action:'workspaces'}})});
   assert.equal((await res.json()).error.code,-32601);
+  await assert.rejects(client(srv.address().port,'')('workspaces'),/desktop-compatible/);
 });

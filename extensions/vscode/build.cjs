@@ -47,6 +47,12 @@ async function build(target) {
     {command:'devTool.refresh',category:'Dev-tool',title:'Refresh Task Context',icon:'$(refresh)'},
     {command:'devTool.browseScripts',category:'Dev-tool',title:'Open Saved Playbook…'}
   )
+  if(!preview) manifest.contributes.configuration={
+    title:'Dev-tool',properties:{
+      'devTool.mcpPort':{type:'integer',scope:'application',default:4000,minimum:1,maximum:65535,
+        description:'Local dt --config MCP port. Reload the window after changing it. Ignored when using the code-server socket.'}
+    }
+  }
   manifest.activationEvents = ['onStartupFinished','onFileSystem:dt-context']
   fs.copyFileSync(path.join(__dirname,'context.svg'),path.join(target,'context.svg'))
   Object.assign(manifest.contributes,{
