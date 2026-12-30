@@ -18474,7 +18474,7 @@ var require_self_model_catalog = __commonJS({
     module2.exports = {
       protocol: "dt.repo-source/v1",
       repo: "dev-tool",
-      sourceDigest: "96904ae9da32f31cba97b5afbfa5573a38c256f8e6c2f85eefe06aafe3bfa3ab",
+      sourceDigest: "1b90ff5dbc826a80023e05594453c05efb9378b44e632a045187a416658e59d8",
       machines: [
         {
           id: "IO.atomic-file",
@@ -95166,7 +95166,7 @@ var require_source_version = __commonJS({
       return ["server.js", "cli.js", ...["lib", "web"].flatMap((dir) => fs3.readdirSync(path3.join(root, dir), { recursive: true }).map((file) => dir + "/" + file.split(path3.sep).join("/")).filter((file) => /\.(js|html|css|md|java)$/.test(file) && !file.startsWith("web/vendor/")))].sort();
     }
     function digest(root = path3.join(__dirname, "..")) {
-      if (true) return "96904ae9da32f31cba97b5afbfa5573a38c256f8e6c2f85eefe06aafe3bfa3ab";
+      if (true) return "1b90ff5dbc826a80023e05594453c05efb9378b44e632a045187a416658e59d8";
       const h = crypto.createHash("sha256");
       for (const file of files(root)) {
         h.update(file).update("\0").update(fs3.readFileSync(path3.join(root, file))).update("\0");
@@ -109466,6 +109466,145 @@ ${source}
   }
 });
 
+// lib/ide-panels.js
+var require_ide_panels = __commonJS({
+  "lib/ide-panels.js"(exports2, module2) {
+    var config = require_config();
+    var results = require_results();
+    var indexed = /* @__PURE__ */ new Set(["pg", "pgfn", "kafka", "consul", "es", "api", "svc", "docs", "site", "repo"]);
+    var scoped = /* @__PURE__ */ new Set([
+      "catalog_sync",
+      "pg_table",
+      "pg_function",
+      "pg_usage",
+      "pg_query",
+      "kafka_topic",
+      "kafka_last",
+      "kafka_lag",
+      "es_search",
+      "es_health",
+      "health",
+      "consul_service",
+      "who_uses",
+      "semantic_index",
+      "semantic_query",
+      "semantic_search",
+      "semantic_trace",
+      "which_analyses_exist",
+      "entry_exits",
+      "tla_path"
+    ]);
+    var globalTools = /* @__PURE__ */ new Set([
+      "api_routes",
+      "api_request_replay",
+      "passport",
+      "files_stores",
+      "files_list",
+      "semantic_capabilities",
+      "joern_service",
+      "joern_compare"
+    ]);
+    function environment(env) {
+      if (!env || !config.envNames().includes(env)) throw Error("Select a configured environment");
+      return env;
+    }
+    function resource(line) {
+      const [kind, first, second, third] = line.split(" ", 4);
+      const base = { kind, line };
+      if (kind === "pg" || kind === "pgfn") {
+        const name = kind === "pgfn" ? second.split("(")[0] : second;
+        return { ...base, db: first, name, key: first + ":" + name, type: kind === "pgfn" ? "Functions" : /\[.*view\]/i.test(line.split(" ~")[0]) ? "Views" : "Tables" };
+      }
+      if (kind === "api") return { ...base, service: first, method: second, name: third, key: [first, second, third].join(" ") };
+      if (kind === "docs") return { ...base, name: [first, second].join(" "), key: [first, second].join(" ") };
+      return { ...base, name: first, key: first };
+    }
+    async function catalog({ env, kind, q = "", cursor, generation }, tool, signal) {
+      environment(env);
+      if (kind && !indexed.has(kind)) throw Error("Unknown catalog kind");
+      if (typeof q !== "string") throw Error("Expected catalog search text");
+      const query = kind ? q + " " + kind + ":" : q;
+      const page = await tool("catalog_search", {
+        env,
+        q: query.trim(),
+        limit: 100,
+        ...cursor ? { cursor, generation } : {}
+      }, signal);
+      return {
+        generation: page.generation,
+        cursor: page.nextCursor,
+        gaps: page.gaps,
+        items: page.results.map((r) => resource(r.line))
+      };
+    }
+    function storage(env) {
+      const indexer = require_indexer();
+      const { pg, kafka, es, consul, index, confluence } = indexer.status(environment(env));
+      return {
+        sources: indexer.WHAT,
+        stats: { index, pg: pg.map(({ host, ...db }) => db), kafka, es, consul, confluence },
+        disk: results.storage()
+      };
+    }
+    function output(value, title, render) {
+      const id = results.referenceId(value?.view || value?.analysisView || value?.traceView);
+      const saved = id && results.load(id);
+      const view = saved?.kind === "view" ? saved.view : Array.isArray(saved?.rows) ? "table" : "json";
+      const data = saved?.kind === "view" ? saved.data : view === "table" ? { rows: saved.rows } : value;
+      if (saved?.truncated) title += " \xB7 truncated";
+      return { title, view, html: render(view, data, title) };
+    }
+    async function request(input, tool, render, signal) {
+      const { action, env, name, args = {} } = input;
+      switch (action) {
+        case "environments":
+          return config.envNames();
+        case "storage":
+          return storage(env);
+        case "catalog":
+          return catalog(input, tool, signal);
+        case "inspect": {
+          const title = input.title || "Catalog";
+          return { title, html: render("json", input.data, title) };
+        }
+        case "compare": {
+          const { item, other } = input;
+          if (!indexed.has(item.kind)) throw Error("Choose a catalog object");
+          const read = async (target) => {
+            const lines = [];
+            let cursor, generation;
+            do {
+              const page = await catalog({ env: target, kind: item.kind, q: item.name, cursor, generation }, tool, signal);
+              lines.push(...page.items.filter((r) => r.key === item.key).map((r) => r.line));
+              cursor = page.cursor;
+              generation = page.generation;
+              if (page.gaps?.length && cursor == null && page.items.length >= 100) throw Error("Rebuild the index for a complete comparison");
+            } while (cursor);
+            return lines;
+          };
+          const title = item.key + " \xB7 " + env + " \u2194 " + other;
+          const [first, last] = await Promise.all([read(env), read(other)]);
+          return { title, html: render("list-diff", { first, last, labels: [env, other] }, title) };
+        }
+        case "panelTool": {
+          if (!scoped.has(name) && !globalTools.has(name)) throw Error("Unknown sidebar tool");
+          if (!args || typeof args !== "object" || Array.isArray(args)) throw Error("Expected tool arguments");
+          const params = { ...args };
+          delete params.env;
+          if (scoped.has(name)) params.env = environment(env);
+          const value = await tool(name, params, signal);
+          const title = name + (scoped.has(name) ? " \xB7 " + env : "");
+          if (name === "catalog_sync" && value.state === "running") return { job: value.job, running: true };
+          return output(value, title, render);
+        }
+        default:
+          throw Error("Unknown panel operation");
+      }
+    }
+    module2.exports = { request, resource };
+  }
+});
+
 // lib/ide.js
 var require_ide = __commonJS({
   "lib/ide.js"(exports2, module2) {
@@ -109592,18 +109731,36 @@ var require_ide = __commonJS({
       localOnly();
       const { action, workspace, context: id, file, revision, content } = input;
       if (action === "workspaces") return workspaces(signal);
+      if (["environments", "storage", "catalog", "inspect", "compare", "panelTool"].includes(action))
+        return require_ide_panels().request(input, tool, render, signal);
+      if (action === "view") {
+        const record = require_results().load(input.result);
+        if (!record || record.kind !== "view" || record.view !== input.view) throw Error("No matching retained view. Check its ID and type.");
+        return { title: record.title || record.view, html: render(record.view, record.data, record.title) };
+      }
       const active = checkout(workspace);
       if (action === "createContext") {
         if (typeof input.title !== "string" || !input.title.trim()) throw Error("A context title is required");
         const created = await tool("context_open", { title: input.title, workspaces: [workspace], repositories: [active.repo] }, signal);
         return { id: created.id, title: created.title };
       }
-      if (action === "view") {
-        const record = require_results().load(input.result);
-        if (!record || record.kind !== "view" || record.view !== input.view) throw Error("No matching retained view. Check its ID and type.");
-        return { title: record.title || record.view, html: render(record.view, record.data, record.title) };
-      }
       if (!id || !C.linkedToWorkspace(id, workspace)) throw Error("Select a context linked to this workspace");
+      if (action === "attach") {
+        const filename = "references/" + require("node:crypto").randomUUID() + ".json";
+        return tool("context_write", {
+          id,
+          path: filename,
+          content: JSON.stringify(input.reference, null, 2) + "\n",
+          summary: "Catalog reference",
+          expected_revision: null
+        }, signal);
+      }
+      if (action === "newPlaybook") {
+        if (!/^[a-zA-Z0-9_-]+$/.test(input.name || "")) throw Error("Choose a simple playbook name");
+        const key = id + "/" + input.name;
+        await tool("script_save", { id: key, description: input.name, steps: [input.step], expected_revision: null }, signal);
+        return { file: "playbooks/" + key + ".json" };
+      }
       if (action === "list") {
         const files = await inventory(id, signal);
         const { scripts } = await tool("script_list", {}, signal);
